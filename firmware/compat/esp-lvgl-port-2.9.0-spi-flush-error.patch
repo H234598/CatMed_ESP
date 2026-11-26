@@ -1,0 +1,53 @@
+--- a/include/esp_lvgl_port_disp.h
++++ b/include/esp_lvgl_port_disp.h
+@@ -15,6 +15,10 @@
+ #include "esp_lcd_panel_ops.h"
+ #include "lvgl.h"
+ 
++#if LVGL_VERSION_MAJOR >= 9
++#define ESP_LVGL_PORT_SPI_FLUSH_RECOVERY_OPT_IN 1
++#endif
++
+ #if LVGL_VERSION_MAJOR == 8
+ #include "esp_lvgl_port_compatibility.h"
+ #endif
+@@ -67,4 +67,5 @@
+         unsigned int sw_rotate: 1;   /*!< Use software rotation (slower) or PPA if available */
+ #if LVGL_VERSION_MAJOR >= 9
+         unsigned int swap_bytes: 1;  /*!< Swap bytes in RGB565 (16-bit) color format before send to LCD driver */
++        unsigned int spi_flush_recovery: 1; /*!< Opt in only for a live serialized SPI panel IO */
+ #endif
+--- a/src/lvgl9/esp_lvgl_port_disp.c
++++ b/src/lvgl9/esp_lvgl_port_disp.c
+@@ -73,4 +73,5 @@
+     struct {
+         unsigned int monochrome: 1;  /* True, if display is monochrome and using 1bit for 1px */
+         unsigned int swap_bytes: 1;  /* Swap bytes in RGB656 (16-bit) before send to LCD driver */
++        unsigned int spi_flush_recovery: 1; /* Only an explicitly bound SPI IO may drain */
+         unsigned int full_refresh: 1;   /* Always make the whole screen redrawn */
+@@ -340,4 +341,5 @@
+     disp_ctx->rotation.mirror_y = disp_cfg->rotation.mirror_y;
+     disp_ctx->flags.swap_bytes = disp_cfg->flags.swap_bytes;
+     disp_ctx->flags.sw_rotate = disp_cfg->flags.sw_rotate;
++    disp_ctx->flags.spi_flush_recovery = disp_cfg->flags.spi_flush_recovery;
+     disp_ctx->current_rotation = LV_DISPLAY_ROTATION_0;
+@@ -757,4 +759,18 @@ static void lvgl_port_flush_callback(lv_display_t *drv, const lv_area_t *area, uint8_t *color_map)
+         }
+     } else {
+-        esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
++        esp_err_t draw_result;
++        draw_result = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
++        if (draw_result != ESP_OK && disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_OTHER &&
++                disp_ctx->flags.spi_flush_recovery && disp_ctx->io_handle != NULL) {
++            /* Pinned IDF 6.1 SPI IO: a rejected final color segment has no
++             * completion callback. Drain accepted segments on this live,
++             * serialized IO before returning LVGL's DMA buffer. */
++            ESP_LOGE(TAG, "partial panel draw failed: %s", esp_err_to_name(draw_result));
++            esp_err_t drain_result = esp_lcd_panel_io_tx_param(disp_ctx->io_handle, -1, NULL, 0);
++            if (drain_result == ESP_OK) {
++                lv_disp_flush_ready(drv);
++            } else {
++                ESP_LOGE(TAG, "partial panel drain failed: %s", esp_err_to_name(drain_result));
++            }
++        }
+     }

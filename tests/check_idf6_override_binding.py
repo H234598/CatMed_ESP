@@ -61,10 +61,17 @@ for target in (selected_target,):
     rejects(lock, original_read(lock) + b" ", target)
     print(target, "valid and changed original lock rejected")
 
-for name in compat.OVERRIDE_TREE_HASHES:
+for name in compat._override_hashes(selected_target, False):
     manifest = root / name / "idf_component.yml"
     rejects(manifest, original_read(manifest) + b" ")
     print(name, "changed complete tree rejected")
+
+port_patch = repo / "firmware/compat/esp-lvgl-port-2.9.0-spi-flush-error.patch"
+rejects(port_patch, original_read(port_patch) + b" ")
+print("changed pinned SPI port patch rejected")
+public_cfg = root / compat.DIAGNOSTIC_PORT / "include/esp_lvgl_port_disp.h"
+rejects(public_cfg, original_read(public_cfg) + b" ")
+print("changed public SPI opt-in configuration rejected")
 
 lwip = idf / "components/lwip/lwip"
 # The argv selects a fixed SDK object from the fixture checkout.

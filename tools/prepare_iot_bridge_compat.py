@@ -147,6 +147,17 @@ DIAGNOSTIC_MANIFEST = "katmed_c3_diagnostic_port"
 DIAGNOSTIC_COMPAT = Path(__file__).resolve().parents[1] / "firmware/compat"
 
 
+def _spi_port_manifest():
+    recipe = json.loads((DIAGNOSTIC_COMPAT / "esp-lvgl-port-2.9.0-spi-flush-error.json").read_text())
+    patch = DIAGNOSTIC_COMPAT / recipe["patch"]
+    sdk_recipe = json.loads((DIAGNOSTIC_COMPAT / "idf-6.1-lwip-napt-hooks.json").read_text())
+    if (recipe.get("schema") != 1 or recipe.get("targets") != sorted(ORIGINAL_LOCK_HASHES) or
+            recipe.get("sdk_commit") != sdk_recipe["idf_commit"] or
+            hashlib.sha256(patch.read_bytes()).hexdigest() != recipe["patch_sha256"]):
+        raise ValueError("Pinned SPI port patch binding differs")
+    return recipe, patch
+
+
 def _diagnostic_manifest():
     return json.loads((DIAGNOSTIC_COMPAT / "esp-lvgl-port-2.9.0-c3-diagnostic.json").read_text())
 
@@ -159,29 +170,55 @@ def _diagnostic_adapter(recipe):
 
 
 def _override_hashes(target, development001):
+    recipe, _ = _spi_port_manifest()
     if not development001:
-        return OVERRIDE_TREE_HASHES
+        return {**OVERRIDE_TREE_HASHES, DIAGNOSTIC_PORT: recipe["prepared_inventory_sha256"]}
     if target != "esp32c3":
         raise ValueError("Development001 port requires ESP32-C3")
-    recipe = _diagnostic_manifest()
-    _diagnostic_adapter(recipe)
-    return {**OVERRIDE_TREE_HASHES, DIAGNOSTIC_PORT: recipe["prepared_inventory_sha256"]}
+    diagnostic = _diagnostic_manifest()
+    _diagnostic_adapter(diagnostic)
+    if diagnostic.get("base_patch") != recipe["patch"] or diagnostic.get("base_inventory_sha256") != recipe["prepared_inventory_sha256"]:
+        raise ValueError("Development001 port base patch binding differs")
+    return {**OVERRIDE_TREE_HASHES, DIAGNOSTIC_PORT: diagnostic["prepared_inventory_sha256"]}
 
 
-def _prepare_diagnostic_port(path, component):
-    recipe = _diagnostic_manifest()
-    if (str(component.version) != recipe["version"] or
-            component.component_hash != recipe["registry_component_hash"]):
-        raise ValueError("Development001 port registry version or component hash differs")
-    if (_inventory_hash(path) != recipe["registry_inventory_sha256"] or
-            hashlib.sha256((path / "license.txt").read_bytes()).hexdigest() != recipe["license_sha256"]):
-        raise ValueError("Development001 port original inventory or license differs")
-    delta = _diagnostic_adapter(recipe)
-    # Apply only the reviewed adapter, in the unpublished build-local fetch.
+def _apply_spi_port_patch(path, delta):
     env = {name: val for name, val in os.environ.items() if not name.startswith("GIT_")}
     env["GIT_CEILING_DIRECTORIES"] = str(path.parent)
     subprocess.run([_git_executable(), "apply", "--whitespace=nowarn", "-"],  # nosec B603
                    cwd=path, input=delta, env=env, check=True)
+
+
+def _prepare_spi_port(path, component, development001=False):
+    recipe, patch = _spi_port_manifest()
+    if (str(component.version) != recipe["version"] or
+            component.component_hash != recipe["registry_component_hash"]):
+        raise ValueError("Pinned SPI port registry version or component hash differs")
+    if (_inventory_hash(path) != recipe["registry_inventory_sha256"] or
+            hashlib.sha256((path / "license.txt").read_bytes()).hexdigest() != recipe["license_sha256"] or
+            hashlib.sha256((path / recipe["public_cfg"]).read_bytes()).hexdigest() != recipe["public_cfg_sha256_before"] or
+            hashlib.sha256((path / recipe["source"]).read_bytes()).hexdigest() != recipe["source_sha256_before"]):
+        raise ValueError("Pinned SPI port original inventory, config, source or license differs")
+    _apply_spi_port_patch(path, patch.read_bytes())
+    if (_inventory_hash(path) != recipe["prepared_inventory_sha256"] or
+            hashlib.sha256((path / recipe["public_cfg"]).read_bytes()).hexdigest() != recipe["public_cfg_sha256_after"] or
+            hashlib.sha256((path / recipe["source"]).read_bytes()).hexdigest() != recipe["source_sha256_after"]):
+        raise ValueError("Pinned SPI port prepared inventory differs")
+    if development001:
+        diagnostic = _diagnostic_manifest()
+        _diagnostic_adapter(diagnostic)
+        if (diagnostic["version"] != recipe["version"] or
+                diagnostic["registry_component_hash"] != recipe["registry_component_hash"] or
+                diagnostic["base_patch"] != recipe["patch"] or
+                diagnostic["base_inventory_sha256"] != recipe["prepared_inventory_sha256"]):
+            raise ValueError("Development001 port base patch binding differs")
+        _apply_spi_port_patch(path, _diagnostic_adapter(diagnostic))
+        if _inventory_hash(path) != diagnostic["prepared_inventory_sha256"]:
+            raise ValueError("Development001 port prepared inventory differs")
+
+
+def _prepare_diagnostic_port(path, component):
+    _prepare_spi_port(path, component, development001=True)
 
 
 def _inventory_hash(root: Path) -> str:
@@ -266,8 +303,6 @@ def verify_override_end_state(root: Path, idf: Path, target: str, lock: Path, *,
         raise ValueError("Original target registry lock differs from reviewed binding")
     hashes = _override_hashes(target, development001)
     if not before_prepare:
-        if not development001 and ((root / DIAGNOSTIC_PORT).exists() or (root / DIAGNOSTIC_PORT).is_symlink()):
-            raise ValueError("Unexpected Development001 port in a normal override tree")
         for name, expected in hashes.items():
             if _inventory_hash(root / name) != expected:
                 raise ValueError(f"Override end tree differs: {name}")
@@ -335,7 +370,7 @@ def prepare_override_root(root: Path, idf: Path, target: str, lock: Path, *, dev
             elif name == "espressif__iot_bridge":
                 prepare(path)
             elif name == DIAGNOSTIC_PORT:
-                _prepare_diagnostic_port(path, component)
+                _prepare_spi_port(path, component, development001)
             else:
                 prepare_lvgl_compat.prepare(path)
             if _inventory_hash(path) != expected:
@@ -366,7 +401,7 @@ def _verify_registry_checkout(name, component, current, initial, firmware, graph
 def _verify_dependency_checkout(name, current, initial, root, firmware, graph, lock, development001):
     component = name.replace("/", "__")
     diagnostic = component == DIAGNOSTIC_PORT and development001
-    if component not in OVERRIDE_TREE_HASHES and not diagnostic:
+    if component not in OVERRIDE_TREE_HASHES and component != DIAGNOSTIC_PORT:
         _verify_registry_checkout(name, component, current, initial, firmware, graph)
         return
 
@@ -375,10 +410,11 @@ def _verify_dependency_checkout(name, current, initial, root, firmware, graph, l
         raise ValueError(f"Override lock path differs: {name}")
     if Path(graph[component]["dir"]).resolve() != path:
         raise ValueError(f"Override graph path differs: {name}")
-    if diagnostic:
-        recipe = _diagnostic_manifest()
+    if component == DIAGNOSTIC_PORT:
+        recipe, _ = _spi_port_manifest()
         if initial["version"] != recipe["version"] or initial["component_hash"] != recipe["registry_component_hash"]:
-            raise ValueError("Development001 port lock origin differs")
+            raise ValueError("Pinned SPI port lock origin differs")
+    if diagnostic:
         lock_path = Path(os.path.abspath(lock.parent / current["source"]["path"]))
         if lock_path != path or Path(graph[component]["dir"]) != path:
             raise ValueError("Development001 port path aliases its prepared component")

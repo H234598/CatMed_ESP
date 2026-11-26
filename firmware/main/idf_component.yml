@@ -4,7 +4,9 @@ dependencies:
   lvgl/lvgl:
     version: "==9.6.0"
     override_path: "${KATMED_BUILD_OVERRIDES}/lvgl__lvgl"
-  espressif/esp_lvgl_port: "==2.9.0"
+  espressif/esp_lvgl_port:
+    version: "==2.9.0"
+    override_path: "${KATMED_BUILD_OVERRIDES}/espressif__esp_lvgl_port"
   espressif/esp_lcd_gc9a01: "==2.0.4"
   espressif/esp_lcd_touch: "==1.2.1"
   dannybackx/acmeclient:

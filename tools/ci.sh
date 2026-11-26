@@ -147,6 +147,9 @@ elif [[ "$mode" == host ]]; then
     ln -sf "$(command -v cmake)" "$host_bootstrap/bootstrap/bin/cmake"
     ln -sf "$(command -v ninja)" "$host_bootstrap/bootstrap/bin/ninja"
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_c3_alarm_render/check_alarm_panel_transfer.sh "$repo/build-ci-c3-alarm-panel-transfer"
+    spi_flush_scratch=$(mktemp -d "${TMPDIR:-/tmp}/katmed-ci-spi-flush.XXXXXXXX")
+    bash tests/host_c3_alarm_render/check_spi_flush_error.sh \
+        "$repo/firmware/build-c3/katmed-overrides/espressif__esp_lvgl_port" "$spi_flush_scratch"
     KATMED_TOOLS_DIR="$host_bootstrap" KATMED_BOARD_CACHE_BUILD_DIR="$repo/build-ci-board-cache" KATMED_BOARD_CACHE_ONLY_BRIGHTNESS=1 bash tests/host_board_cache_review/check_board_main_ui.sh
     KATMED_BOARD_CACHE_BUILD_DIR="$repo/build-ci-board-cache" KATMED_TEST_BUILD_DIR="$repo/build-ci-board-cache/c3-health" bash tests/host_board_cache_review/check_c3_touch_health.sh
     bash tests/host_reset_physical/check.sh

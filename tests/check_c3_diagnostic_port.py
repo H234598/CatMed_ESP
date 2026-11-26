@@ -26,6 +26,15 @@ PROJECT_DESCRIPTION = "project_description.json"
 DEFAULTS = "sdkconfig.defaults;boards/c3.defaults;security.defaults;boards/c3.security.defaults;boards/c3.development001.defaults"
 
 
+def check_manifest_binding() -> None:
+    expected = {"version": "==2.9.0",
+                "override_path": "${KATMED_BUILD_OVERRIDES}/espressif__esp_lvgl_port"}
+    regular = yaml.safe_load((REPO / "firmware/main/idf_component.yml").read_text())["dependencies"][PORT]
+    diagnostic = yaml.safe_load((REPO / "firmware/compat/katmed_c3_diagnostic_port/idf_component.yml").read_text())["dependencies"][PORT]
+    if regular != expected or diagnostic != expected:
+        raise ValueError("Regular and Development001 port resolver requirements differ")
+
+
 def check_callers(build: Path) -> None:
     description = json.loads((build / PROJECT_DESCRIPTION).read_text())
     graph = description["build_component_info"]
@@ -83,15 +92,16 @@ def check_inputs(build: Path) -> None:
     def verify():
         compat.verify_override_end_state(root, idf, TARGET, lock, development001=True)
 
+    override_tree_differs = "Override end tree differs"
     verify()
     rejected(lambda: compat.verify_override_end_state(root, idf, "esp32c6", build / "override-c6.lock",
                                                       development001=True), "requires ESP32-C3")
-    rejected(lambda: compat.verify_override_end_state(root, idf, TARGET, lock), "in a normal override tree")
+    rejected(lambda: compat.verify_override_end_state(root, idf, TARGET, lock), override_tree_differs)
     read, glob = Path.read_bytes, Path.rglob
     with patch.object(Path, "read_bytes", lambda path: read(path) + b"\n" if path == header else read(path)):
-        rejected(verify, "Override end tree differs")
+        rejected(verify, override_tree_differs)
     with patch.object(Path, "rglob", lambda path, pattern: (p for p in glob(path, pattern) if p != header)):
-        rejected(verify, "Override end tree differs")
+        rejected(verify, override_tree_differs)
     adapter = compat.DIAGNOSTIC_COMPAT / "esp-lvgl-port-2.9.0-c3-diagnostic.patch"
     with patch.object(Path, "read_bytes", lambda path: read(path) + b"\n" if path == adapter else read(path)):
         rejected(verify, "port adapter differs")
@@ -156,6 +166,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     build = parser.parse_args().build.resolve()
+    check_manifest_binding()
     check_callers(build)
     check_linked_provider(build)
     check_inputs(build)

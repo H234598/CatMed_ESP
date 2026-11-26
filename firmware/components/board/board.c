@@ -774,7 +774,12 @@ BoardResult board_init(lv_display_t **display)
         .hres = LCD_WIDTH, .vres = LCD_HEIGHT,
         .color_format = LV_COLOR_FORMAT_RGB565,
         .rotation = {.mirror_x = PANEL_MIRROR_X_AT_ZERO},
+#ifdef ESP_LVGL_PORT_SPI_FLUSH_RECOVERY_OPT_IN
+        /* panel_io came from esp_lcd_new_panel_io_spi above. */
+        .flags = {.buff_dma = true, .swap_bytes = true, .spi_flush_recovery = true},
+#else
         .flags = {.buff_dma = true, .swap_bytes = true},
+#endif
     };
     lv_display = lvgl_port_add_disp(&disp_cfg);
     if (!lv_display) goto fail;

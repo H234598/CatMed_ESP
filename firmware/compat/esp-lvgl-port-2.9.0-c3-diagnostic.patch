@@ -59,23 +59,20 @@
      lv_disp_flush_ready(disp_drv);
      return false;
  }
-@@ -755,7 +764,16 @@
-             xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
-         }
-     } else {
+@@ -760,3 +769,12 @@
+         esp_err_t draw_result;
 +#if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
-+        (void)lvgl_port_c3_alarm_probe_draw(drv, disp_ctx->io_handle,
++        draw_result = lvgl_port_c3_alarm_probe_draw(drv, disp_ctx->io_handle,
 +            disp_ctx->panel_handle, offsetx1, offsety1,
 +            offsetx2 + 1, offsety2 + 1, color_map,
 +            disp_ctx->flags.swap_bytes,
 +            disp_ctx->current_rotation == LV_DISPLAY_ROTATION_0 &&
 +                !disp_ctx->flags.sw_rotate);
 +#else
-         esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
+-        draw_result = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
++        draw_result = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
 +#endif
-     }
- 
-     if (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_RGB || (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_DSI
+         if (draw_result != ESP_OK && disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_OTHER &&
 --- /dev/null
 +++ b/include/esp_lvgl_port_c3_alarm_probe.h
 @@ -0,0 +1,43 @@
