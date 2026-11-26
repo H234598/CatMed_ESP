@@ -1844,8 +1844,163 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
 }
 #endif
 
+static bool mesh_welcome_visible;
+static uint64_t mesh_welcome_id;
+
+static void mesh_welcome_status(void *context, KatmedInteractionStatus *out,
+                                uint64_t now_ms)
+{
+    (void)context;
+    *out = (KatmedInteractionStatus){.greeting_visible = mesh_welcome_visible,
+                                     .greeting_id = mesh_welcome_id,
+                                     .greeting_until_ms = now_ms + 1000};
+}
+
+static lv_obj_t *find_canvas(lv_obj_t *node)
+{
+    if (lv_obj_check_type(node, &lv_canvas_class)) return node;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(node); ++i) {
+        lv_obj_t *found = find_canvas(lv_obj_get_child(node, i));
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static int check_mesh_welcome_layout(int width, int height)
+{
+    assert((width == 240 && height == 240) ||
+           (width == 172 && height == 320) ||
+           (width == 320 && height == 172));
+    Host host = {.width = width, .height = height};
+    host.frame = calloc((size_t)width * height, sizeof(*host.frame));
+    uint16_t *buffer = calloc((size_t)width * 80, sizeof(*buffer));
+    assert(host.frame && buffer);
+    lv_init();
+    lv_display_t *display = lv_display_create(width, height);
+    assert(display);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, buffer, NULL, (uint32_t)width * 80 * 2,
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush);
+    lv_display_set_user_data(display, &host);
+    UiServices services = {.context = &host, .interaction_status = mesh_welcome_status};
+    ui_set_services(&services);
+    katmed_i18n_select(KATMED_LANG_DE);
+    AppState state = {0};
+    LocalSettings local = {.orientation = width > height ? ORIENTATION_90 : ORIENTATION_0};
+    ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
+    ui_render(&state, &local, BACKGROUND, &clock);
+    lv_obj_t *screen = lv_screen_active();
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    size_t base_count = 0, base_bytes = 0;
+#endif
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        mesh_welcome_visible = true;
+        mesh_welcome_id = cycle + 1;
+        clock.monotonic_ms += 100;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        lv_obj_update_layout(screen);
+        lv_obj_t *canvas = find_canvas(screen);
+        lv_obj_t *subtitle = find_label(screen, "Neues Gerät im Mesh");
+        lv_obj_t *welcome = find_label(screen, "Herzlich willkommen");
+        assert(canvas && subtitle && welcome && !find_label(screen, "Telacore"));
+        const int scale = lv_image_get_scale(canvas);
+        assert(scale > 256);
+        if (width > height) assert(scale > 512);
+        lv_area_t subtitle_area, welcome_area;
+        lv_obj_get_coords(subtitle, &subtitle_area);
+        lv_obj_get_coords(welcome, &welcome_area);
+        const int top = lv_obj_get_y(canvas);
+        const int bottom = top + (32 * scale + 255) / 256;
+        assert(top >= 0 && top < height / 3);
+        assert(bottom + 8 <= subtitle_area.y1);
+        assert(subtitle_area.y2 < welcome_area.y1 && welcome_area.y2 < height);
+        assert(subtitle_area.x1 >= 0 && subtitle_area.x2 < width);
+        assert(welcome_area.x1 >= 0 && welcome_area.x2 < width);
+        if (width == 240) {
+            const lv_area_t rows[] = {subtitle_area, welcome_area};
+            for (unsigned row = 0; row < 2; ++row) {
+                const int xs[] = {rows[row].x1, rows[row].x2};
+                const int ys[] = {rows[row].y1, rows[row].y2};
+                for (unsigned x = 0; x < 2; ++x)
+                    for (unsigned y = 0; y < 2; ++y) {
+                        const int dx = xs[x] - 120, dy = ys[y] - 120;
+                        assert(dx * dx + dy * dy <= 120 * 120);
+                    }
+            }
+        }
+
+        const lv_image_dsc_t *image = lv_canvas_get_image(canvas);
+        assert(image && image->header.cf == LV_COLOR_FORMAT_A8);
+        const uint8_t *mask = image->data;
+        int source_min = 104, source_max = -1;
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 104; ++x)
+                if (mask[y * image->header.stride + x]) {
+                    if (x < source_min) source_min = x;
+                    if (x > source_max) source_max = x;
+                }
+        assert(source_min >= 0 && source_min < source_max && source_max < 104);
+        int pen = 2;
+        for (const char *ch = "Telacore"; *ch; ++ch) {
+            lv_font_glyph_dsc_t glyph;
+            assert(lv_font_get_glyph_dsc(&katmed_font_26, &glyph, *ch, 0));
+            bool ink = false;
+            for (int y = 0; y < 32 && !ink; ++y)
+                for (int x = LV_MAX(0, pen + glyph.ofs_x);
+                     x < LV_MIN(104, pen + glyph.ofs_x + glyph.box_w); ++x)
+                    if (mask[y * image->header.stride + x]) ink = true;
+            assert(ink && "every existing glyph must be in the mask");
+            pen += glyph.adv_w;
+        }
+
+        lv_refr_now(display);
+        const uint16_t background = host.frame[0];
+        int min_x = width, max_x = -1;
+        for (int y = top; y < subtitle_area.y1; ++y)
+            for (int x = 0; x < width; ++x)
+                if (host.frame[y * width + x] != background) {
+                    if (x < min_x) min_x = x;
+                    if (x > max_x) max_x = x;
+                    if (width == 240) {
+                        const int dx = x - 120, dy = y - 120;
+                        assert(dx * dx + dy * dy <= 120 * 120);
+                    }
+                }
+        const int minimum = width == 240 ? 155 : width == 172 ? 135 : 190;
+        assert(max_x - min_x + 1 >= minimum);
+        const int expected_min = width / 2 + (source_min - 52) * scale / 256;
+        const int expected_max = width / 2 + (source_max - 52) * scale / 256;
+        assert(abs(min_x - expected_min) <= 5 && abs(max_x - expected_max) <= 5);
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+        assert(surface_allocation_failures == 0);
+#endif
+        mesh_welcome_visible = false;
+        clock.monotonic_ms += 100;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        lv_refr_now(display);
+        assert(!find_canvas(screen) && !find_label(screen, "Herzlich willkommen"));
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+        size_t after_count, after_bytes;
+        surface_live_requests(&after_count, &after_bytes);
+        if (cycle == 0) {
+            base_count = after_count;
+            base_bytes = after_bytes;
+        } else assert(after_count == base_count && after_bytes == base_bytes);
+        assert(surface_allocation_failures == 0);
+#endif
+    }
+    lv_display_delete(display);
+    lv_deinit();
+    free(buffer);
+    free(host.frame);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && strcmp(argv[1], "mesh-welcome-layout") == 0)
+        return check_mesh_welcome_layout(atoi(argv[2]), atoi(argv[3]));
 #if defined(KATMED_SURFACE_ALLOC_ACCOUNTING) && LV_MEM_SIZE == (34 * 1024U)
     if (argc == 2 && strcmp(argv[1], "settings-rotation-scroll") == 0)
         return check_settings_rotation_scroll(SETTINGS_SCROLL_STANDARD);

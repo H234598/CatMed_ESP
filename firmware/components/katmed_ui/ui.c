@@ -2288,6 +2288,11 @@ static uint64_t notice_id(unsigned kind)
            ui.interaction.completion_id : kind == 3 ? ui.interaction.greeting_id : 0;
 }
 
+static void welcome_mask_delete(lv_event_t *event)
+{
+    free(lv_event_get_user_data(event));
+}
+
 static void update_interaction(uint64_t now)
 {
     if (ui.services.interaction_status)
@@ -2344,20 +2349,103 @@ static void update_interaction(uint64_t now)
             lv_obj_set_style_bg_opa(ui.notice, LV_OPA_COVER, 0);
             bool round = ui.width == 240;
             int w = round ? 170 : ui.width-20;
-            lv_obj_t *title = label(ui.notice, kind == 3 ? "Telacore" :
-                                   kind == 1 ? T("Fertig?") : T("Absender ist fertig"), w);
-            lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_font(title, kind == 3 ? &katmed_font_26 : &katmed_font_14, 0);
-            lv_obj_set_pos(title, (ui.width-w)/2, ui.height/2-55);
             if (kind == 3) {
+                const char *word = "Telacore";
+                const int title_y = round ? 40 : ui.height < 200 ? 18 : 44;
                 lv_obj_t *text = label(ui.notice, T("Neues Gerät im Mesh"), w);
                 lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(text, (ui.width-w)/2, ui.height/2-12);
-                text = label(ui.notice, T("Herzlich willkommen"), w);
-                lv_obj_set_style_text_font(text, &katmed_font_12, 0);
-                lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(text, (ui.width-w)/2, ui.height/2+25);
+                lv_obj_t *welcome = label(ui.notice, T("Herzlich willkommen"), w);
+                lv_obj_set_style_text_font(welcome, &katmed_font_12, 0);
+                lv_obj_set_style_text_align(welcome, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_update_layout(ui.notice);
+                const int text_h = lv_obj_get_height(text);
+                int title_w = ui.width - 20;
+                if (round) {
+                    /* The title's upper edge is the narrowest C3 chord. */
+                    const int radius = ui.width / 2 - 3;
+                    const int dy = ui.height / 2 - title_y;
+                    int half = 0;
+                    while ((half + 1) * (half + 1) + dy * dy <= radius * radius)
+                        ++half;
+                    title_w = 2 * half;
+                }
+                enum { MASK_W = 104, MASK_H = 32 };
+                int content_bottom = ui.height - 12;
+                if (round) {
+                    const int radius = ui.width / 2 - 3;
+                    int dy = 0;
+                    while ((dy + 1) * (dy + 1) + (w / 2) * (w / 2) <= radius * radius)
+                        ++dy;
+                    content_bottom = ui.height / 2 + dy;
+                }
+                int title_h = content_bottom - title_y -
+                    text_h - lv_obj_get_height(welcome) - 16;
+                int scale = LV_MIN(title_w * 256 / MASK_W, title_h * 256 / MASK_H);
+                lv_obj_t *canvas = NULL;
+                const size_t mask_bytes = LV_CANVAS_BUF_SIZE(MASK_W, MASK_H, 8,
+                                                             LV_DRAW_BUF_STRIDE_ALIGN);
+                void *mask = scale > 256 ? malloc(mask_bytes) : NULL;
+                if (mask) {
+                    canvas = lv_canvas_create(ui.notice);
+                    if (canvas && lv_obj_add_event_cb(canvas, welcome_mask_delete,
+                                                      LV_EVENT_DELETE, mask)) {
+                        lv_canvas_set_buffer(canvas, mask, MASK_W, MASK_H, LV_COLOR_FORMAT_A8);
+                        if (lv_canvas_get_image(canvas)) {
+                            memset(mask, 0, mask_bytes);
+                            lv_layer_t layer;
+                            lv_canvas_init_layer(canvas, &layer);
+                            lv_draw_label_dsc_t draw;
+                            lv_draw_label_dsc_init(&draw);
+                            draw.text = word;
+                            draw.font = &katmed_font_26;
+                            draw.color = lv_color_white();
+                            draw.text_static = 1;
+                            const lv_area_t area = {2, 0, MASK_W - 1, MASK_H - 1};
+                            lv_draw_label(&layer, &draw, &area);
+                            lv_canvas_finish_layer(canvas, &layer);
+                            bool drawn = false;
+                            const lv_image_dsc_t *image = lv_canvas_get_image(canvas);
+                            for (int y = 0; y < MASK_H && !drawn; ++y)
+                                for (int x = 0; x < MASK_W && !drawn; ++x)
+                                    drawn = image->data[y * image->header.stride + x] != 0;
+                            if (drawn) {
+                                lv_obj_set_style_image_recolor(canvas, lv_color_white(), 0);
+                                lv_obj_set_style_image_recolor_opa(canvas, LV_OPA_COVER, 0);
+                                lv_image_set_pivot(canvas, MASK_W / 2, 0);
+                                lv_image_set_scale(canvas, (uint32_t)scale);
+                                lv_obj_set_pos(canvas, (ui.width - MASK_W) / 2, title_y);
+                            } else {
+                                lv_obj_delete(canvas);
+                                canvas = NULL;
+                            }
+                        } else {
+                            lv_obj_delete(canvas);
+                            canvas = NULL;
+                        }
+                    } else {
+                        if (canvas) lv_obj_delete(canvas);
+                        free(mask);
+                        canvas = NULL;
+                    }
+                }
+                if (!canvas) {
+                    lv_obj_t *title = label(ui.notice, word, title_w);
+                    lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
+                    lv_obj_set_style_text_font(title, &katmed_font_26, 0);
+                    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+                    lv_obj_set_pos(title, (ui.width - title_w) / 2, title_y);
+                    scale = 256;
+                }
+                const int text_y = title_y + (MASK_H * scale + 255) / 256 + 8;
+                lv_obj_set_pos(text, (ui.width-w)/2, text_y);
+                lv_obj_set_pos(welcome, (ui.width-w)/2,
+                               text_y + text_h + 8);
             } else {
+                lv_obj_t *title = label(ui.notice, kind == 1 ? T("Fertig?") :
+                                       T("Absender ist fertig"), w);
+                lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_style_text_font(title, &katmed_font_14, 0);
+                lv_obj_set_pos(title, (ui.width-w)/2, ui.height/2-55);
                 lv_obj_t *yes = button(ui.notice, kind == 1 ? T("Ja") : "OK", 62, 32, NULL, NULL);
                 lv_obj_set_pos(yes, ui.width/2-(kind == 1 ? 68 : 31), ui.height/2+15);
                 if (kind == 1) {
