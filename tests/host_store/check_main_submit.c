@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE 1
 #endif
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
@@ -10,9 +11,20 @@
 
 #include <sys/time.h>
 static unsigned fake_wall_sets;
-static int fake_settimeofday(const struct timeval *value, const struct timezone *zone) {
-    (void)value;(void)zone;++fake_wall_sets;return 0;
+static unsigned fail_wall_set_on;
+static struct timeval fake_wall={.tv_sec=1600000000};
+static bool probe_setup_marker;
+static void assert_provisional_marker(void);
+static int fake_gettimeofday(struct timeval *value, void *zone) {
+    (void)zone;*value=fake_wall;return 0;
 }
+static int fake_settimeofday(const struct timeval *value, const struct timezone *zone) {
+    (void)zone;++fake_wall_sets;
+    if (probe_setup_marker) assert_provisional_marker();
+    if (fake_wall_sets==fail_wall_set_on) return -1;
+    fake_wall=*value;return 0;
+}
+#define gettimeofday fake_gettimeofday
 #define settimeofday fake_settimeofday
 #define KATMED_TEST_WIFI_CONFIG 1
 #define KATMED_FULL_STACK 1
@@ -21,6 +33,7 @@ static int fake_settimeofday(const struct timeval *value, const struct timezone 
 #define KATMED_TEST_MAIN_SOURCE "../../firmware/main/main.c"
 #endif
 #include KATMED_TEST_MAIN_SOURCE
+static void assert_provisional_marker(void) {assert(manual_clock_marker==0);}
 #ifdef KATMED_TEST_PRE_COHERENCE
 /* Baseline Main has no published snapshot. This no-op only lets the NEW
  * fixture invoke its old real readers; it supplies no policy or data. */
@@ -43,6 +56,8 @@ static uint8_t committed[KATMED_STORE_BLOB_MAX];
 static size_t committed_length;
 static unsigned writes;
 static bool fail_commit;
+static unsigned fail_commit_on_write;
+static unsigned commit_then_unknown_on_write;
 static bool probe_display_write;
 static bool language_owner_probe;
 static bool probe_physical_clock;
@@ -151,6 +166,7 @@ static bool emergency_processing_probe;
 static StoreResult test_write(void *context, const uint8_t *data, size_t length)
 {
     (void)context;
+    if (probe_setup_marker) assert_provisional_marker();
     if(probe_display_write){
         KatmedDisplaySettings snapshot;KatmedNightCopyStatus night;
         display_settings(&runtime,&snapshot);night_copy_status(&runtime,&night);
@@ -169,9 +185,10 @@ static StoreResult test_write(void *context, const uint8_t *data, size_t length)
     }
 #endif
     ++writes;
-    if (fail_commit) return STORE_COMMIT_UNKNOWN;
+    if (fail_commit || writes==fail_commit_on_write) return STORE_COMMIT_UNKNOWN;
     memcpy(committed, data, length);
     committed_length = length;
+    if (writes==commit_then_unknown_on_write) return STORE_COMMIT_UNKNOWN;
     if(probe_physical_intent){
         probe_physical_intent=false;
         assert(submit_ui_dispatch(&runtime,&interleaved_intent)==UI_SUBMIT_QUEUED);
@@ -1263,6 +1280,304 @@ static void test_emergency_owner(void)
 
 #endif
 
+static void setup_with_existing_manual_marker(KatmedConfigRequest *save)
+{
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    commit_then_unknown_on_write=0;probe_setup_marker=false;
+    fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+    fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    assert(store_request_setup(&runtime.store)==STORE_OK);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    assert(accept_manual_clock(&runtime,"2026-10-23T12:00") &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
+    fake_microseconds+=1000000;
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && reply.setup.configured && reply.setup.setup_open);
+    *save=(KatmedConfigRequest){.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save->revision,sizeof(save->revision),"%s",reply.snapshot.revision);
+    save->setup.mode=STORE_NETWORK_OFFLINE;
+    snprintf(save->setup.local_datetime,sizeof(save->setup.local_datetime),"2026-10-23T14:25");
+}
+
+static void assert_sw_boot_skips_untrusted_wall(void)
+{
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store_ready && runtime.store.record.provision.configured &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_OFFLINE &&
+           ESP_RST_SW!=ESP_RST_POWERON);
+    /* Exercise the app_main software-boot trust condition with the retained RTC marker. */
+    if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready &&
+       runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
+        struct timeval wall;
+        assert(gettimeofday(&wall,NULL)==0);
+        assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),
+            (int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER));
+        ClockSample sample=clock_sample(runtime.boot_domain);
+        if(apply_time_sample(&runtime,&sample)) runtime.utc_source=3;
+    }
+    assert(!runtime.time.utc_known && runtime.utc_source==0);
+}
+
+static void test_setup_marker_rollback_failures(void)
+{
+    for (unsigned failure=0; failure<5; ++failure) {
+        KatmedConfigRequest save;
+        setup_with_existing_manual_marker(&save);
+        const AppState old_state=runtime.state;
+        const KatmedTime old_time=runtime.time;
+        const struct timeval old_wall=fake_wall;
+        const unsigned old_writes=writes, old_wall_sets=fake_wall_sets;
+        if (failure==1 || failure==2)
+            runtime.time_sequence=runtime.time_sequence_end; /* Force ID reservation failure. */
+        if (failure) fail_commit_on_write=writes+1;
+        if (failure==0) fail_wall_set_on=fake_wall_sets+1;
+        if (failure==2 || failure==4) fail_wall_set_on=fake_wall_sets+2;
+        probe_setup_marker=true;
+        KatmedConfigResponse reply={0};config_execute(&runtime,&save,&reply);
+        probe_setup_marker=false;fail_commit_on_write=0;fail_wall_set_on=0;
+        assert(reply.status==(failure==0 ? KATMED_CONFIG_TIME_UNAVAILABLE :
+               KATMED_CONFIG_COMMIT_UNKNOWN) &&
+               writes==old_writes+(failure ? 1u : 0u) &&
+               fake_wall_sets==old_wall_sets+(failure ? 2u : 1u) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               runtime.utc_source==3 && runtime.setup_ap && !runtime.reboot_required &&
+               manual_clock_marker==((failure==2 || failure==4) ? 0 : MANUAL_CLOCK_MARKER));
+        if (failure==2 || failure==4) {
+            assert(fake_wall.tv_sec!=old_wall.tv_sec);
+            assert_sw_boot_skips_untrusted_wall();
+        } else assert(fake_wall.tv_sec==old_wall.tv_sec);
+    }
+}
+
+static void test_setup_save_clock_transaction(void)
+{
+    for (unsigned variant=0; variant<2; ++variant) {
+        const uint8_t mode=variant ? STORE_NETWORK_MESH_ONLY : STORE_NETWORK_OFFLINE;
+        committed_length=0;fail_commit=false;fail_commit_on_write=0;
+        fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+        fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+        initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+        assert(start_runtime_network(&runtime) && runtime.setup_ap && fake_web_enabled);
+        KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+        KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && reply.setup.setup_open &&
+               !reply.setup.configured && reply.setup.clock_required);
+        KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+        save.setup.mode=mode;
+        snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+        if (mode==STORE_NETWORK_MESH_ONLY) {
+            save.setup.group_action=2;save.setup.group[0]=1;save.setup.secret[0]=2;
+        }
+        const StoreProvision old_provision=runtime.store.record.provision;
+        const AppState old_state=runtime.state;
+        const KatmedTime old_time=runtime.time;
+        const struct timeval old_wall=fake_wall;
+        const unsigned before=writes;
+        fail_wall_set_on=fake_wall_sets+1;
+        config_execute(&runtime,&save,&reply);fail_wall_set_on=0;
+        assert(reply.status==KATMED_CONFIG_TIME_UNAVAILABLE && writes==before &&
+               fake_wall_sets==1 && fake_wall.tv_sec==old_wall.tv_sec &&
+               !runtime.reboot_required && runtime.setup_ap &&
+               !memcmp(&runtime.store.record.provision,&old_provision,sizeof(old_provision)) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               manual_clock_marker==0 && runtime.utc_source==0);
+
+        /* Reject the nonpersistent TIME_SYNC event after settimeofday succeeds. */
+        runtime.state.has_time_sync=true;
+        runtime.state.last_time_sync=runtime.state.clock;
+        runtime.state.last_time_sync.utc_valid=true;
+        runtime.state.last_time_sync.utc_ms=INT64_C(1792758300000);
+        runtime.state.last_time_sync.quality=CLOCK_HOLDOVER;
+        runtime.state.last_time_sync_id=runtime.boot;
+        const AppState rejected_state=runtime.state;
+        const unsigned app_before=writes, wall_before=fake_wall_sets;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_TIME_UNAVAILABLE &&
+               writes==app_before+1 && fake_wall_sets==wall_before+2 &&
+               fake_wall.tv_sec==old_wall.tv_sec &&
+               !memcmp(&runtime.state,&rejected_state,sizeof(rejected_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               !runtime.store.record.provision.configured &&
+               !runtime.reboot_required && manual_clock_marker==0 && runtime.utc_source==0 &&
+               store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_OK);
+        runtime.state=old_state;
+        const unsigned stale_before=writes, stale_wall=fake_wall_sets;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_STALE && writes==stale_before &&
+               fake_wall_sets==stale_wall);
+        config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && !reply.setup.configured &&
+               reply.setup.clock_required);
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+
+        if (mode==STORE_NETWORK_MESH_ONLY) {
+            save.setup.group[0]=0;save.setup.secret[0]=0;
+            const unsigned rejected_before=writes, rejected_wall=fake_wall_sets;
+            config_execute(&runtime,&save,&reply);
+            assert(reply.status==KATMED_CONFIG_INVALID && writes==rejected_before &&
+                   fake_wall_sets==rejected_wall+2 && fake_wall.tv_sec==old_wall.tv_sec &&
+                   !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+                   !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+                   !runtime.store.record.provision.configured && !runtime.reboot_required &&
+                   manual_clock_marker==0 && runtime.utc_source==0);
+            fail_wall_set_on=fake_wall_sets+2;
+            config_execute(&runtime,&save,&reply);fail_wall_set_on=0;
+            assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN &&
+                   !runtime.store.record.provision.configured &&
+                   !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+                   !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+                   !runtime.reboot_required && manual_clock_marker==0 && runtime.utc_source==0);
+            fake_wall=old_wall; /* Simulate external recovery of the failed wall-clock rollback. */
+            save.setup.group[0]=1;save.setup.secret[0]=2;
+        }
+
+        /* The reserved ID is durable; only this setup write has an uncertain result. */
+        const unsigned commit_before=writes, commit_wall=fake_wall_sets;
+        fail_commit_on_write=writes+1;
+        config_execute(&runtime,&save,&reply);fail_commit_on_write=0;
+        assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==commit_before+1 &&
+               fake_wall_sets==commit_wall+2 && fake_wall.tv_sec==old_wall.tv_sec &&
+               !memcmp(&runtime.store.record.provision,&old_provision,sizeof(old_provision)) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               !runtime.reboot_required && runtime.setup_ap &&
+               manual_clock_marker==0 && runtime.utc_source==0 &&
+               store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_UNAVAILABLE);
+
+        /* Reopen the committed blob after the uncertain result, then retry. */
+        initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+        assert(!runtime.store.record.provision.configured && manual_clock_marker==0 &&
+               !clock_sample(runtime.boot_domain).utc_valid);
+        assert(start_runtime_network(&runtime) && runtime.setup_ap && fake_web_enabled);
+        config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && reply.setup.setup_open &&
+               !reply.setup.configured && reply.setup.clock_required);
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+               runtime.setup_ap && runtime.store.record.provision.configured &&
+               runtime.store.record.provision.network_mode==mode &&
+               runtime.utc_source==3 && manual_clock_marker==MANUAL_CLOCK_MARKER &&
+               clock_sample(runtime.boot_domain).quality==CLOCK_HOLDOVER);
+        if (mode==STORE_NETWORK_MESH_ONLY)
+            assert(runtime.store.record.provision.group[0]==1 &&
+                   runtime.store.record.provision.secret[0]==2);
+        runtime.reboot_required=false;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_STALE);
+    }
+    /* A configured group with synthetic shared data rejects a new binding. */
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    fake_microseconds=1000000;fake_wall=(struct timeval){.tv_sec=1600000000};
+    manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    runtime.store.record.shared.image_seconds=8u*3600u;
+    StoreProvision bound={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY,
+                          .group={1},.secret={2}};
+    assert(store_save_setup(&runtime.store,&bound)==STORE_OK);
+    assert(store_request_setup(&runtime.store)==STORE_OK);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && reply.setup.configured && reply.setup.setup_open);
+    KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_MESH_ONLY;save.setup.group_action=2;
+    save.setup.group[0]=3;save.setup.secret[0]=4;
+    snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+    const AppState prior_state=runtime.state;
+    const KatmedTime prior_time=runtime.time;
+    const struct timeval prior_wall=fake_wall;
+    const StoreProvision prior_provision=runtime.store.record.provision;
+    const unsigned bound_before=writes, bound_wall=fake_wall_sets;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_STALE && writes==bound_before+1 &&
+           fake_wall_sets==bound_wall+2 && fake_wall.tv_sec==prior_wall.tv_sec &&
+           !memcmp(&runtime.state,&prior_state,sizeof(prior_state)) &&
+           !memcmp(&runtime.time,&prior_time,sizeof(prior_time)) &&
+           !memcmp(&runtime.store.record.provision,&prior_provision,sizeof(prior_provision)) &&
+           runtime.store.record.bound_group[0]==1 &&
+           runtime.setup_ap && !runtime.reboot_required &&
+           manual_clock_marker==0 && runtime.utc_source==0 &&
+           store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_OK);
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store.record.provision.group[0]==1 &&
+           runtime.store.record.provision.secret[0]==2);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    config_execute(&runtime,&get,&reply);
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.group[0]=1;save.setup.secret[0]=2;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+           runtime.store.record.provision.group[0]==1 &&
+           runtime.store.record.provision.secret[0]==2 &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER);
+    /* Online setup retains its store-only path and does not set a manual clock. */
+    committed_length=0;fake_microseconds=1000000;manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK);
+    save=(KatmedConfigRequest){.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_ONLINE;save.setup.group_action=2;
+    save.setup.group[0]=1;save.setup.secret[0]=2;
+    snprintf(save.setup.ssid,sizeof(save.setup.ssid),"synthetic");
+    snprintf(save.setup.password,sizeof(save.setup.password),"test-only");
+    snprintf(save.setup.time_source,sizeof(save.setup.time_source),"time.test");
+    const unsigned online_wall=fake_wall_sets;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_ONLINE &&
+           runtime.store.record.wifi_profile_count==1 &&
+           fake_wall_sets==online_wall && !runtime.time.utc_known &&
+           manual_clock_marker==0 && runtime.utc_source==0);
+    puts("setup save clock transaction: offline/mesh failures, rollback, reopen, retry passed");
+}
+
+static void test_setup_commit_unknown_after_write(void)
+{
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    commit_then_unknown_on_write=0;probe_setup_marker=false;
+    fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+    fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && !reply.setup.configured);
+    KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_OFFLINE;
+    snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+    const AppState old_state=runtime.state;
+    const KatmedTime old_time=runtime.time;
+    const struct timeval old_wall=fake_wall;
+    const unsigned before=writes;
+    commit_then_unknown_on_write=writes+2; /* ID reservation, then setup blob. */
+    probe_setup_marker=true;
+    config_execute(&runtime,&save,&reply);
+    probe_setup_marker=false;commit_then_unknown_on_write=0;
+    assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==before+2 &&
+           runtime.store.uncertain && !runtime.store.record.provision.configured &&
+           !runtime.reboot_required && runtime.setup_ap &&
+           !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+           !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+           fake_wall.tv_sec==old_wall.tv_sec && manual_clock_marker==0 &&
+           runtime.utc_source==0);
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store.record.provision.configured &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_OFFLINE &&
+           manual_clock_marker==0 && !runtime.time.utc_known);
+}
+
 static void test_independent_system_datetime(void)
 {
     committed_length=0;fail_commit=false;fake_microseconds=1000000;fake_wall_sets=0;
@@ -1320,14 +1635,64 @@ static void test_independent_system_datetime(void)
     snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
     snprintf(set.value,sizeof(set.value),"2026-10-23T16:00");
     const KatmedTime previous=runtime.time;
+    const struct timeval previous_wall=fake_wall;
+    const unsigned failure_writes=writes, failure_wall_sets=fake_wall_sets;
+    const uint32_t failure_trace=runtime.store.backend_commit_failures;
+    fake_microseconds+=1000000;
+    runtime.time_sequence=runtime.time_sequence_end;
     fail_commit=true;config_execute(&runtime,&set,&reply);fail_commit=false;
-    assert(reply.status!=KATMED_CONFIG_OK && !memcmp(&previous,&runtime.time,sizeof(previous)));
+    assert(reply.status==KATMED_CONFIG_INVALID && writes==failure_writes+1 &&
+           runtime.store.backend_commit_failures==failure_trace+1 &&
+           runtime.store.uncertain && fake_wall_sets==failure_wall_sets+2 &&
+           fake_wall.tv_sec==previous_wall.tv_sec &&
+           !memcmp(&previous,&runtime.time,sizeof(previous)) &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
     puts("independent system datetime: owner/CAS/getter/DST/failure/profile isolation passed; wall clock is fake");
+}
+
+static void test_independent_system_datetime_failed_rollback(void)
+{
+    KatmedConfigRequest setup_save;
+    setup_with_existing_manual_marker(&setup_save);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK);
+    KatmedConfigRequest set={.operation=KATMED_CONFIG_SAVE,
+                             .field=KATMED_CONFIG_SYSTEM_DATETIME};
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    snprintf(set.value,sizeof(set.value),"2026-10-23T16:00");
+    const AppState old_state=runtime.state;
+    const KatmedTime old_time=runtime.time;
+    const struct timeval old_wall=fake_wall;
+    const unsigned before=writes, before_wall=fake_wall_sets;
+    const uint32_t before_failures=runtime.store.backend_commit_failures;
+    runtime.time_sequence=runtime.time_sequence_end;
+    fail_commit_on_write=writes+1;
+    fail_wall_set_on=fake_wall_sets+2;
+    probe_setup_marker=true;
+    config_execute(&runtime,&set,&reply);
+    probe_setup_marker=false;fail_commit_on_write=0;fail_wall_set_on=0;
+    assert(reply.status==KATMED_CONFIG_INVALID && writes==before+1 &&
+           runtime.store.backend_commit_failures==before_failures+1 &&
+           runtime.store.uncertain && fake_wall_sets==before_wall+2 &&
+           fake_wall.tv_sec!=old_wall.tv_sec &&
+           !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+           !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+           manual_clock_marker==0 && runtime.utc_source==3);
+    assert_sw_boot_skips_untrusted_wall();
 }
 
 int main(int argc, char **argv)
 {
-    if(argc==2 && !strcmp(argv[1],"system_datetime")){test_independent_system_datetime();return 0;}
+    if(argc==2 && !strcmp(argv[1],"system_datetime")){
+        test_independent_system_datetime();
+        test_independent_system_datetime_failed_rollback();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"setup_save_clock")){
+        test_setup_save_clock_transaction();
+        test_setup_marker_rollback_failures();
+        test_setup_commit_unknown_after_write();return 0;
+    }
 #ifdef KATMED_TEST_EMERGENCY_UI
     if(argc==2 && !strcmp(argv[1],"emergency_owner")){test_emergency_owner();return 0;}
 #endif

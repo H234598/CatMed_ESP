@@ -1211,7 +1211,10 @@ static void config_preview_token(const char *revision,
     (void)snprintf(out,KATMED_CONFIG_PREVIEW_TOKEN_MAX,"%016" PRIx64,hash);
 }
 
-static bool accept_manual_clock(Runtime *rt, const char *text) {
+static bool accept_manual_clock_capture(Runtime *rt, const char *text,
+                                        struct timeval *previous_wall, bool *restore_failed,
+                                        bool publish_trust) {
+    if (restore_failed) *restore_failed=false;
     int64_t utc;
     if (!rt || !text || app_parse_local_datetime(text,&utc)!=APP_OK) return false;
     KatmedTime previous=rt->time;
@@ -1219,13 +1222,25 @@ static bool accept_manual_clock(Runtime *rt, const char *text) {
     ClockSample sample=katmed_time_sample(&rt->time,monotonic_ms());
     struct timeval old_wall;
     if(gettimeofday(&old_wall,NULL)!=0) {rt->time=previous;return false;}
+    if (previous_wall) *previous_wall=old_wall;
     struct timeval wall={.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
-    if (settimeofday(&wall,NULL)!=0) {rt->time=previous;return false;}
-    if (!apply_time_sample(rt,&sample)) {
-        (void)settimeofday(&old_wall,NULL);rt->time=previous;return false;
+    const uint32_t old_marker=manual_clock_marker;
+    manual_clock_marker=0;
+    if (settimeofday(&wall,NULL)!=0) {
+        manual_clock_marker=old_marker;rt->time=previous;return false;
     }
-    manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;
+    if (!apply_time_sample(rt,&sample)) {
+        const bool restored=settimeofday(&old_wall,NULL)==0;
+        if (restored) manual_clock_marker=old_marker;
+        else if (restore_failed) *restore_failed=true;
+        rt->time=previous;return false;
+    }
+    if (publish_trust) {manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;}
     return true;
+}
+
+static bool accept_manual_clock(Runtime *rt, const char *text) {
+    return accept_manual_clock_capture(rt,text,NULL,NULL,true);
 }
 
 static bool start_setup_ap(Runtime *rt) {
@@ -1347,9 +1362,41 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
             memcpy(p.password,request->setup.password,password);p.password_length=password;
             memcpy(p.time_source,request->setup.time_source,source);p.time_source_length=source;
         }
+        struct timeval previous_wall={0};
+        KatmedTime previous_time=rt->time;
+        const uint8_t previous_source=rt->utc_source;
+        const uint32_t previous_marker=manual_clock_marker;
+        /* Main is the sole owner of this path; keep the AppState copy off its stack. */
+        static AppState previous_state;
+        if(mode!=STORE_NETWORK_ONLINE) {
+            bool restore_failed=false;
+            previous_state=rt->state;
+            manual_clock_marker=0;
+            if(!accept_manual_clock_capture(rt,request->setup.local_datetime,&previous_wall,&restore_failed,false)) {
+                memset(&p,0,sizeof(p));
+                if (!restore_failed) manual_clock_marker=previous_marker;
+                response->status=restore_failed || rt->store.uncertain ?
+                    KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_TIME_UNAVAILABLE;
+                return;
+            }
+        }
         StoreResult saved=store_save_setup(&rt->store,&p);memset(&p,0,sizeof(p));
-        if(saved!=STORE_OK) {response->status=saved==STORE_STALE?KATMED_CONFIG_STALE:saved==STORE_INVALID?KATMED_CONFIG_INVALID:KATMED_CONFIG_COMMIT_UNKNOWN;return;}
-        if(mode!=STORE_NETWORK_ONLINE && !accept_manual_clock(rt,request->setup.local_datetime)) {response->status=KATMED_CONFIG_COMMIT_UNKNOWN;return;}
+        if(saved!=STORE_OK) {
+            bool restore_failed=false;
+            if(mode!=STORE_NETWORK_ONLINE) {
+                restore_failed=settimeofday(&previous_wall,NULL)!=0;
+                rt->state=previous_state;rt->time=previous_time;
+                rt->utc_source=previous_source;
+                manual_clock_marker=restore_failed ? 0 : previous_marker;
+            }
+            response->status=restore_failed ? KATMED_CONFIG_COMMIT_UNKNOWN :
+                saved==STORE_STALE?KATMED_CONFIG_STALE:
+                saved==STORE_INVALID?KATMED_CONFIG_INVALID:KATMED_CONFIG_COMMIT_UNKNOWN;
+            return;
+        }
+        if(mode!=STORE_NETWORK_ONLINE) {
+            manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;
+        }
         rt->reboot_required=true;rt->reboot_due_ms=monotonic_ms()+1000u;
         response->status=KATMED_CONFIG_OK;return;
     }
