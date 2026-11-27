@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
   -I"$test_dir/stubs" -I"$test_dir/../../firmware/components/katmed_web/include" \
   -I"$test_dir/../../firmware/components/katmed_config_bridge/include" \
+  -I"$test_dir/../../firmware/components/katmed_core/include" \
   -I"$test_dir/../../firmware/components/katmed_web" \
   "$test_dir/check_wifi_callbacks.c" \
   "$test_dir/../../firmware/components/katmed_web/katmed_web_wifi.c" \
@@ -25,6 +26,7 @@ gcc -std=c11 -Wall -Wextra -Werror \
 gcc -std=c11 -Wall -Wextra -Werror -DKATMED_WEB_WIFI_TEST_WIPE_OBSERVER \
   -I"$test_dir/stubs" -I"$test_dir/../../firmware/components/katmed_web/include" \
   -I"$test_dir/../../firmware/components/katmed_config_bridge/include" \
+  -I"$test_dir/../../firmware/components/katmed_core/include" \
   -I"$test_dir/../../firmware/components/katmed_web" \
   "$test_dir/check_wifi_reset_routes.c" "$test_dir/stubs/cJSON.c" \
   "$test_dir/../../firmware/components/katmed_web/katmed_web_wifi.c" \
