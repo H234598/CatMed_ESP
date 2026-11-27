@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "mbedtls/md.h"
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #endif
 
@@ -54,7 +55,7 @@ typedef struct {
     bool acme;
     bool seen;
 } FileIdentity;
-static FileIdentity file_ids[MAX_FILES];
+static FileIdentity *file_ids;
 static size_t file_id_count;
 static uint8_t nvs_digests[9][32];
 static size_t nvs_lengths[9];
@@ -580,6 +581,18 @@ bool katmed_source_export(const KatmedSourceExportSink *sink)
         atomic_flag_clear_explicit(&source_reader, memory_order_release);
         return false;
     }
+#ifdef ESP_PLATFORM
+    FileIdentity *ids = heap_caps_malloc(sizeof(FileIdentity) * MAX_FILES,
+                                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    FileIdentity *ids = malloc(sizeof(FileIdentity) * MAX_FILES);
+#endif
+    if (!ids) {
+        sink->finish(sink->context, false);
+        atomic_flag_clear_explicit(&source_reader, memory_order_release);
+        return false;
+    }
+    file_ids = ids;
     size_t content = 0;
     uint16_t mask = 0;
     bool acme_present = false;
@@ -628,7 +641,13 @@ bool katmed_source_export(const KatmedSourceExportSink *sink)
     }
     sink->finish(sink->context, ok);
     wipe((uint8_t *)sorted_names, sizeof(sorted_names));
-    wipe((uint8_t *)file_ids, sizeof(file_ids));
+    wipe((uint8_t *)ids, sizeof(FileIdentity) * MAX_FILES);
+    file_ids = NULL;
+#ifdef ESP_PLATFORM
+    heap_caps_free(ids);
+#else
+    free(ids);
+#endif
     wipe((uint8_t *)nvs_digests, sizeof(nvs_digests));
     wipe((uint8_t *)nvs_lengths, sizeof(nvs_lengths));
     file_id_count = 0;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the production source adapter against mock NVS and real POSIX files."""
+import argparse
 from pathlib import Path
 import json
 import os
@@ -7,6 +8,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+parser = argparse.ArgumentParser()
+parser.add_argument("--source", type=Path,
+                    default=ROOT / "firmware/components/katmed_security/katmed_source_export.c")
+args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     os.umask(0o077)
     root = Path(base) / "store"
@@ -42,7 +47,8 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
         "-I", str(ROOT / "tests/host_source_export/stubs"),
         "-I", str(ROOT / "firmware/components/katmed_security/include"),
         str(ROOT / "tests/host_source_export/check.c"),
-        str(ROOT / "firmware/components/katmed_security/katmed_source_export.c"),
+        str(args.source),
+        "-Wl,--wrap=malloc", "-Wl,--wrap=free",
         "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary), str(fixture), str(logical)], check=True)

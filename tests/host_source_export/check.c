@@ -11,6 +11,37 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* The ESP32-C3 records occupy 7680 bytes; the host's size_t alignment
+ * makes the same 128 records occupy 9216 bytes on a 64-bit ABI. */
+_Static_assert(sizeof(size_t) == 4u || sizeof(size_t) == 8u,
+               "unsupported host size_t width");
+#define FILE_IDENTITY_BYTES (sizeof(size_t) == 8u ? 9216u : 7680u)
+static unsigned identity_allocations, identity_frees;
+static bool fail_identity_allocation;
+static void *live_identity_allocation;
+void *__real_malloc(size_t size);
+void __real_free(void *ptr);
+void *__wrap_malloc(size_t size)
+{
+    if (size != FILE_IDENTITY_BYTES) return __real_malloc(size);
+    ++identity_allocations;
+    assert(live_identity_allocation == NULL);
+    if (fail_identity_allocation) return NULL;
+    live_identity_allocation = __real_malloc(size);
+    assert(live_identity_allocation);
+    return live_identity_allocation;
+}
+void __wrap_free(void *ptr)
+{
+    if (ptr == live_identity_allocation && ptr != NULL) {
+        const unsigned char *bytes = ptr;
+        for (size_t i = 0; i < FILE_IDENTITY_BYTES; ++i) assert(bytes[i] == 0);
+        live_identity_allocation = NULL;
+        ++identity_frees;
+    }
+    __real_free(ptr);
+}
+
 typedef struct { const char *ns; const char *key; const unsigned char *data; size_t size; int type; } Entry;
 static const unsigned char state[] = { 'K', 'M', 'S', 'T', 10, 0 };
 static const unsigned char history[] = { 'K', 'M', 'H', '2' };
@@ -33,11 +64,13 @@ static Entry entries[] = {
     { "netif_ip_info", "WIFI_STA_check", bridge_check, 1, NVS_TYPE_U8 }
 };
 static unsigned entry_count = 5;
+static unsigned nvs_scan_calls;
 struct MockIterator { unsigned index; };
 static struct MockIterator iterator;
 
 esp_err_t nvs_entry_find(const char *partition, const char *ns, int type, nvs_iterator_t *out)
 {
+    ++nvs_scan_calls;
     assert(strcmp(partition, "nvs") == 0 && ns == NULL && type == NVS_TYPE_ANY);
     iterator.index = 0;
     *out = entry_count ? &iterator : NULL;
@@ -92,7 +125,7 @@ esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *out)
 }
 void nvs_close(nvs_handle_t handle) { assert(handle > 0); }
 
-typedef struct { unsigned files, mutations; size_t bytes; bool finished; bool success; bool reject; unsigned reject_at; char paths[128][80]; const char *output; FILE *stream; unsigned checks, abort_after, mutate_at_check, denied_writes; bool test_writer, direct_acme_change, late_acme_change, late_image_change, late_nvs_change, seal_during_export; } Result;
+typedef struct { unsigned files, mutations, end_calls; size_t bytes; bool finished; bool success; bool reject; unsigned reject_at; char paths[128][80]; const char *output; FILE *stream; unsigned checks, abort_after, mutate_at_check, denied_writes; bool test_writer, direct_acme_change, late_acme_change, late_image_change, late_nvs_change, seal_during_export, reenter_finish; } Result;
 static const unsigned char changed_state[] = { 'X', 'M', 'S', 'T', 10, 0 };
 static atomic_bool race_wait_in_begin, race_worker_attempted;
 static pthread_barrier_t race_barrier;
@@ -164,6 +197,7 @@ static bool bytes(void *ctx, const uint8_t *data, size_t length)
 static bool end(void *ctx)
 {
     Result *r = ctx;
+    ++r->end_calls;
     if (r->stream) { assert(fclose(r->stream) == 0); r->stream = NULL; }
     if (r->late_acme_change &&
         strcmp(r->paths[r->files - 1], "littlefs/acme/renewal.json") == 0) {
@@ -191,6 +225,14 @@ static void finish(void *ctx, bool success)
     assert(!r->finished);
     r->finished = true;
     r->success = success;
+    if (r->reenter_finish) {
+        Result nested = {0};
+        KatmedSourceExportSink sink = { &nested, begin, bytes, end, finish, NULL };
+        unsigned allocations = identity_allocations;
+        assert(!katmed_source_export(&sink));
+        assert(nested.finished && !nested.success && nested.files == 0);
+        assert(identity_allocations == allocations && live_identity_allocation != NULL);
+    }
 }
 static bool keep_going(void *ctx)
 {
@@ -524,8 +566,32 @@ int main(int argc, char **argv)
     katmed_source_snapshot_boot_window_open();
     Result denied = {0};
     KatmedSourceExportSink bounded = { &denied, begin, bytes, end, finish, keep_going };
+    unsigned allocations = identity_allocations, frees = identity_frees;
     assert(!katmed_source_snapshot_boot(&bounded, busy));
     assert(denied.finished && !denied.success && denied.files == 0);
+    assert(identity_allocations == allocations && identity_frees == frees);
+
+    /* An admitted boot export must allocate before touching NVS or emitting. */
+    Result no_memory = {0};
+    bounded.context = &no_memory;
+    unsigned reads = nvs_scan_calls;
+    fail_identity_allocation = true;
+    assert(!katmed_source_snapshot_boot(&bounded, idle));
+    fail_identity_allocation = false;
+    assert(no_memory.finished && !no_memory.success && no_memory.files == 0 &&
+           no_memory.bytes == 0 && no_memory.end_calls == 0 && no_memory.checks == 0);
+    assert(identity_allocations == allocations + 1 && identity_frees == frees &&
+           live_identity_allocation == NULL && nvs_scan_calls == reads);
+    assert(katmed_source_writer_enter());
+    katmed_source_writer_leave();
+
+    Result after_no_memory = { .reenter_finish = true };
+    bounded.context = &after_no_memory;
+    assert(katmed_source_snapshot_boot(&bounded, idle));
+    assert(after_no_memory.finished && after_no_memory.success &&
+           after_no_memory.files == 13 && after_no_memory.end_calls == 13);
+    assert(identity_allocations == allocations + 2 && identity_frees == frees + 1 &&
+           live_identity_allocation == NULL);
 
     pthread_t worker;
     assert(pthread_create(&worker, NULL, competing_writer, NULL) == 0);
@@ -535,6 +601,7 @@ int main(int argc, char **argv)
     katmed_source_writer_leave(); /* Foreign leave cannot release worker's lease. */
     katmed_source_writer_leave();
     denied = (Result){0};
+    bounded.context = &denied;
     assert(!katmed_source_snapshot_boot(&bounded, idle));
     assert(denied.finished && !denied.success && denied.files == 0);
     assert(pthread_mutex_lock(&writer_mutex) == 0);
@@ -569,8 +636,18 @@ int main(int argc, char **argv)
 
     Result cancelled = { .abort_after = 12 };
     bounded.context = &cancelled;
+    allocations = identity_allocations;
+    frees = identity_frees;
     assert(!katmed_source_snapshot_boot(&bounded, idle));
-    assert(cancelled.finished && !cancelled.success);
+    assert(cancelled.finished && !cancelled.success && cancelled.checks == 12);
+    assert(identity_allocations == allocations + 1 && identity_frees == frees + 1 &&
+           live_identity_allocation == NULL);
+    Result after_cancel = {0};
+    bounded.context = &after_cancel;
+    assert(katmed_source_snapshot_boot(&bounded, idle));
+    assert(after_cancel.finished && after_cancel.success && after_cancel.files == 13);
+    assert(identity_allocations == allocations + 2 && identity_frees == frees + 2 &&
+           live_identity_allocation == NULL);
     assert(katmed_source_writer_enter());
     katmed_source_writer_leave();
     Result sink_failure = { .reject_at = 4 };
@@ -656,8 +733,10 @@ int main(int argc, char **argv)
     katmed_source_snapshot_boot_window_close();
     Result replay = {0};
     bounded.context = &replay;
+    allocations = identity_allocations;
     assert(!katmed_source_snapshot_boot(&bounded, idle));
     assert(replay.finished && !replay.success && replay.files == 0);
+    assert(identity_allocations == allocations);
     /* Even a window that could not open because of an early writer must
      * become permanently sealed when boot proceeds. */
     katmed_source_test_set_state(0u);
