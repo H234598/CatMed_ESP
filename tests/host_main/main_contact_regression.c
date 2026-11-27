@@ -37,6 +37,27 @@ static unsigned render_trace_begin[KATMED_RENDER_INNER_COUNT];
 static unsigned render_trace_end[KATMED_RENDER_INNER_COUNT];
 static bool render_trace_open[KATMED_RENDER_INNER_COUNT];
 static uint8_t render_trace_lock_success;
+static bool board_backlight_enabled = true;
+static unsigned board_backlight_changes;
+StoreResult store_get_status(const Store *store, bool *configured,
+                             uint8_t *pending_count, StoreResult *last_error)
+{
+    assert(store == &runtime.store && store->open && !store->uncertain);
+    assert(!configured && !pending_count && !last_error);
+    return STORE_OK;
+}
+BoardResult board_set_backlight(bool enabled)
+{
+    assert(board_backlight_enabled != enabled);
+    board_backlight_enabled = enabled;
+    ++board_backlight_changes;
+    return BOARD_OK;
+}
+BoardResult board_set_brightness(uint8_t percent)
+{
+    assert(percent >= 1 && percent <= 100);
+    return BOARD_OK;
+}
 void katmed_config_render_inner(KatmedRenderInnerPhase phase, bool begin,
                                 uint8_t outcome)
 {
@@ -57,7 +78,10 @@ void katmed_config_render_inner(KatmedRenderInnerPhase phase, bool begin,
             render_trace_lock_success = outcome;
     }
 }
-bool lvgl_port_lock(uint32_t timeout) { assert(timeout == 100); return !lock_fails; }
+bool lvgl_port_lock(uint32_t timeout) {
+    assert(timeout == (render_trace_open[KATMED_RENDER_INNER_LVGL_LOCK] ? 100u : 10u));
+    return !lock_fails;
+}
 void lvgl_port_unlock(void) {}
 static UiSubmitResult submit(void *ctx, const UiRequest *req) {
     (void)ctx;
@@ -92,6 +116,121 @@ static void dispatch(bool down, int x, bool valid, uint64_t ms,
            render_trace_end[KATMED_RENDER_INNER_UI_RENDER]);
     if (fail)
         assert(render_trace_begin[KATMED_RENDER_INNER_UI_RENDER] == ui_begin);
+}
+static void night_clock_correction(void)
+{
+    /* 2026-11-27: 21:30 UTC = 22:30 CET, 13:00 UTC = 14:00 CET.
+     * 2026-11-27 23:30 UTC = 2026-11-28 00:30 CET. */
+    const int64_t utc_night = INT64_C(1795815000000);
+    const int64_t utc_day = INT64_C(1795784400000);
+    const int64_t utc_next_night = INT64_C(1795822200000);
+    LocalDateTime local;
+    assert(app_berlin_local_time(utc_night, &local) == APP_OK &&
+           local.hour == 22 && local.minute == 30);
+    assert(app_berlin_local_time(utc_day, &local) == APP_OK &&
+           local.hour == 14 && local.minute == 0);
+    assert(app_berlin_local_time(utc_next_night, &local) == APP_OK &&
+           local.hour == 0 && local.minute == 30);
+
+    runtime.store_ready = true;
+    runtime.store.open = true;
+    runtime.store.record.display = katmed_display_defaults();
+    runtime.store.record.display.night_enabled = true;
+    runtime.display_policy.awake = true;
+    runtime.backlight_applied = true;
+    runtime.brightness_applied = runtime.store.record.display.brightness;
+    runtime.state.alarm_active = false;
+    test_state.alarm_active = false;
+    ClockSample clock = {.monotonic_ms = 1000, .domain = 1,
+                         .utc_ms = utc_night, .utc_valid = true,
+                         .quality = CLOCK_SYNCHRONIZED};
+    ui_render(&test_state, &test_local, CLOCK, &clock);
+
+    display_policy_step(&runtime, &clock);
+    assert(!runtime.display_policy.awake && !runtime.backlight_applied);
+    assert(!board_backlight_enabled && board_backlight_changes == 1);
+    assert(runtime.display_policy.wake_until_ms == 0);
+
+    /* A corrected clock must switch the physical light before any touch. */
+    clock.monotonic_ms = 1020;
+    clock.utc_ms = utc_day;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(board_backlight_changes == 2 && runtime.display_policy.wake_until_ms == 0);
+    clock.monotonic_ms = 1040;
+    clock.utc_ms = utc_night;
+    display_policy_step(&runtime, &clock);
+    assert(!runtime.display_policy.awake && !board_backlight_enabled);
+    assert(board_backlight_changes == 3 && runtime.display_policy.wake_until_ms == 0);
+
+    dispatch(true, 90, true, 1100, false, false);
+    assert(runtime.display_policy.awake && runtime.display_policy.consume_contact);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+    dispatch(false, 90, true, 1120, false, false);
+    assert(!runtime.display_policy.consume_contact && !commits);
+    clock.monotonic_ms = 1121;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.backlight_applied && board_backlight_enabled);
+    assert(board_backlight_changes == 4);
+
+    /* UTC corrections change the local night decision, not the wake deadline. */
+    clock.monotonic_ms = 2000;
+    clock.utc_ms = utc_day;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+    clock.monotonic_ms = 3000;
+    clock.utc_ms = utc_next_night;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+
+    clock.monotonic_ms = 4000;
+    clock.utc_valid = false;
+    clock.utc_ms = 0;
+    clock.quality = CLOCK_UNAVAILABLE;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+    clock.monotonic_ms = 5000;
+    clock.utc_ms = utc_next_night;
+    clock.utc_valid = true;
+    clock.quality = CLOCK_SYNCHRONIZED;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+
+    clock.monotonic_ms = 901099;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(runtime.display_policy.wake_until_ms == 901100);
+    clock.monotonic_ms = 901100;
+    display_policy_step(&runtime, &clock);
+    assert(!runtime.display_policy.awake && !runtime.backlight_applied);
+    assert(!board_backlight_enabled && board_backlight_changes == 5);
+    assert(runtime.display_policy.wake_until_ms == 0);
+
+    clock.monotonic_ms = 901200;
+    clock.utc_valid = false;
+    clock.utc_ms = 0;
+    clock.quality = CLOCK_UNAVAILABLE;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(board_backlight_changes == 6 && runtime.display_policy.wake_until_ms == 0);
+    clock.monotonic_ms = 901300;
+    clock.utc_ms = utc_next_night;
+    clock.utc_valid = true;
+    clock.quality = CLOCK_SYNCHRONIZED;
+    display_policy_step(&runtime, &clock);
+    assert(!runtime.display_policy.awake && !board_backlight_enabled);
+    assert(board_backlight_changes == 7 && runtime.display_policy.wake_until_ms == 0);
+    clock.monotonic_ms = 901400;
+    clock.utc_ms = utc_day;
+    display_policy_step(&runtime, &clock);
+    assert(runtime.display_policy.awake && board_backlight_enabled);
+    assert(board_backlight_changes == 8 && runtime.display_policy.wake_until_ms == 0);
+    assert(commits == 0);
+    puts("night clock correction: Berlin visibility, 15-minute monotonic touch wake and board backlight PASS");
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -200,10 +339,11 @@ int main(int argc, char **argv) {
     }
     bool night = strcmp(argv[1],"night_wake") == 0;
     bool night_held_alarm_end = strcmp(argv[1], "night_held_alarm_end") == 0;
+    bool night_clock = strcmp(argv[1], "night_clock_correction") == 0;
     bool movement = strcmp(argv[1], "lost_move") == 0;
     bool round_switch = strcmp(argv[1], "round_switch") == 0;
     bool round_switch_due = strcmp(argv[1], "round_switch_due") == 0;
-    assert(night || night_held_alarm_end || movement || round_switch || round_switch_due ||
+    assert(night || night_held_alarm_end || night_clock || movement || round_switch || round_switch_due ||
            strcmp(argv[1], "lost_error") == 0);
     lv_init();
     lv_display_t *display = lv_display_create(240, 240);
@@ -217,6 +357,12 @@ int main(int argc, char **argv) {
     test_local.clock_style = DIGITAL_LARGE;
     ClockSample clock = {.domain = 1};
     ui_render(&test_state, &test_local, ALARM, &clock);
+    if (night_clock) {
+        night_clock_correction();
+        lv_display_delete(display);
+        lv_deinit();
+        return 0;
+    }
     if (night_held_alarm_end) {
         KatmedDisplaySettings settings = katmed_display_defaults();
         settings.night_enabled = true;

@@ -60,6 +60,7 @@ g++ -Wl,--gc-sections "${out_dir}/main_contact_regression.o" "${out_dir}/ui.o" \
     "${objects[@]}" "${build_dir}/lvgl/liblvgl.a" -lm -o "${out_dir}/check_main_contact"
 "${out_dir}/check_main_contact" night_wake
 "${out_dir}/check_main_contact" night_held_alarm_end
+"${out_dir}/check_main_contact" night_clock_correction
 timeout 20s "${out_dir}/check_main_contact" lost_error
 timeout 20s "${out_dir}/check_main_contact" lost_move
 timeout 20s "${out_dir}/check_main_contact" round_switch
