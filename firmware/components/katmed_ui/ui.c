@@ -2869,7 +2869,15 @@ void ui_render(const AppState *state, const LocalSettings *local,
     if (alarm_started && ui.reset_stage && !reset_abandon()) return;
     bool round_changed = ui.have_state && ui.state.alarm_active && state->alarm_active &&
                          !same_round(ui.state.round, state->round);
+    /* Mesh can apply a confirmation before this render. Compare the accepted
+     * model with the active round that actually interrupted local Morse. */
+    const bool remote_morse_confirmed = ui.morse_alarm_paused && ui.view == ALARM && ui.have_state &&
+        ui.state.alarm_active && ui.state.start_reason != START_BOOT &&
+        !state->alarm_active && state->has_last_confirmation &&
+        same_round(ui.state.round, state->last_confirmed_round);
     if (round_changed && ui.touch_down) ui.reject_contact = true;
+    if (round_changed) ui.morse_alarm_confirmed = false;
+    if (remote_morse_confirmed) ui.morse_alarm_confirmed = true;
     if ((round_changed || alarm_started) && ui.feedback)
         lv_obj_set_hidden(ui.feedback, true);
     ui.state = *state;
