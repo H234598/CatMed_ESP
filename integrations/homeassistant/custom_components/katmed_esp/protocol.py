@@ -1,4 +1,4 @@
-"""Bounded, read-only HA snapshot contract (firmware agreement pending)."""
+"""Bounded, read-only HA snapshot v1 contract for the firmware endpoint."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import ipaddress
