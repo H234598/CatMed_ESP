@@ -172,6 +172,17 @@ KatmedMeshFrame latest_kind(KatmedMeshKind kind){
     }
     assert(false);return {};
 }
+KatmedNightMessage night_report_since(size_t first,EventId id){
+    for(size_t i=first;i<sent.size();++i){
+        KatmedMeshFrame frame{};KatmedNightMessage report{};
+        if(katmed_mesh_wire_decode(sent[i].data(),sent[i].size(),
+            provision.group,provision.secret,&frame) && frame.kind==MESH_NIGHT &&
+            frame.recipient==99 && katmed_night_decode(frame.payload,frame.payload_length,&report) &&
+            report.op==4 && report.id.device==id.device && report.id.epoch==id.epoch &&
+            report.id.sequence==id.sequence)return report;
+    }
+    assert(false);return {};
+}
 }
 
 esp_err_t esp_event_loop_create_default(){startup_platform_done=true;return ESP_OK;}
@@ -467,6 +478,199 @@ int main(int argc,char **argv){
         advance_now(now.monotonic_ms+10001);katmed_mesh_poll(&now);katmed_mesh_night_status(&status);
         assert(status.finished && status.acknowledged==0 && status.expected==1); // missing ACK never success
         std::puts("night-copy authenticated actual adapter: explicit action, ACK, replay, foreign group and timeout OK");return 0;
+    }
+    if(argc==2 && (!std::strcmp(argv[1],"night_lost_report") ||
+                   !std::strcmp(argv[1],"night_rejected_reorder") ||
+                   !std::strcmp(argv[1],"night_older_completion"))) {
+        level=ROOT;katmed_mesh_poll(&now);
+        const auto challenge=latest_kind(MESH_HELLO);
+        std::memcpy(current_local_nonce,challenge.session_nonce,16);
+        auto hello=peer_frame(MESH_HELLO,1);
+        assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+            hello.payload,sizeof(hello.payload),&hello.payload_length));
+        inject(hello);katmed_mesh_poll(&now);assert(katmed_mesh_connected());
+        if(!std::strcmp(argv[1],"night_older_completion")){
+            auto second=peer_frame(MESH_HELLO,1);
+            second.id.device=100;second.sender=100;
+            for(unsigned i=0;i<16;++i)second.session_nonce[i]=uint8_t(i+60);
+            assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+                second.payload,sizeof(second.payload),&second.payload_length));
+            inject(second);katmed_mesh_poll(&now);
+        }
+        auto settings=katmed_display_defaults();settings.night_enabled=true;
+        settings.night_start=1260;
+        auto request=peer_frame(MESH_NIGHT,2);
+        KatmedNightMessage message{};message.op=1;message.id={99,5,400};
+        message.settings=settings;
+        assert(katmed_night_encode(&message,request.payload));
+        request.payload_length=KATMED_NIGHT_BYTES;
+        KatmedNightCopyStatus status{};
+        if(!std::strcmp(argv[1],"night_lost_report")) {
+            const unsigned before=memory.commits;
+            const size_t first_send=sent.size();
+            inject(request);katmed_mesh_poll(&now);
+            assert(memory.commits==before+1);
+            auto report=night_report_since(first_send,message.id);
+            assert(report.op==4 && report.id.device==99 && report.id.sequence==400 &&
+                   report.finished && report.expected==1 && report.acknowledged==1 && report.rejected==0);
+            katmed_mesh_night_status(&status);
+            assert(status.finished && !status.active && status.expected==1 && status.acknowledged==1);
+            /* The network drops this final report. Root starts a distinct job. */
+            assert(katmed_mesh_copy_night(now.monotonic_ms)==MESH_ACCEPTED);
+            katmed_mesh_night_status(&status);
+            assert(status.active && status.expected==1 && status.acknowledged==0 && status.rejected==0);
+            const unsigned after_b=memory.commits;
+            const size_t retry_send=sent.size();
+            request.session_counter=3;inject(request);katmed_mesh_poll(&now);
+            assert(memory.commits==after_b);
+            report=night_report_since(retry_send,message.id);
+            assert(report.op==4 && report.id.device==99 && report.id.sequence==400 &&
+                   report.finished && report.expected==1 && report.acknowledged==1 && report.rejected==0);
+            katmed_mesh_night_status(&status);
+            assert(status.active && status.expected==1 && status.acknowledged==0 && status.rejected==0);
+            message.id.sequence=399;request.session_counter=4;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t old_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            const auto old=night_report_since(old_send,message.id);
+            assert(old.finished && old.expected==1 && old.acknowledged==0 && old.rejected==1);
+            assert(memory.commits==after_b);
+            message.id.sequence=400;request.session_counter=5;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t known_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            report=night_report_since(known_send,message.id);
+            assert(report.finished && report.expected==1 && report.acknowledged==1 && report.rejected==0);
+            assert(memory.commits==after_b);
+            std::puts("night lost final report: A replay returns A completion, no second write, B unchanged PASS");
+        } else if(!std::strcmp(argv[1],"night_rejected_reorder")) {
+            assert(katmed_mesh_copy_night(now.monotonic_ms)==MESH_ACCEPTED);
+            katmed_mesh_poll(&now);
+            auto apply=latest_kind(MESH_NIGHT);KatmedNightMessage a{};
+            assert(apply.recipient==99 && katmed_night_decode(apply.payload,apply.payload_length,&a));
+            assert(a.op==2 && a.id.device==11);
+            const unsigned after_a=memory.commits;
+            const size_t first_rejection=sent.size();
+            inject(request);katmed_mesh_poll(&now);
+            assert(memory.commits==after_a);
+            auto rejected=night_report_since(first_rejection,message.id);
+            assert(rejected.op==4 && rejected.id.device==99 && rejected.id.sequence==400 &&
+                   rejected.finished && rejected.expected==1 && rejected.acknowledged==0 && rejected.rejected==1);
+            auto ack=peer_frame(MESH_NIGHT,3);a.op=3;a.expected=1;a.acknowledged=1;a.finished=true;
+            assert(katmed_night_encode(&a,ack.payload));ack.payload_length=KATMED_NIGHT_BYTES;
+            inject(ack);katmed_mesh_poll(&now);katmed_mesh_night_status(&status);
+            assert(status.finished && !status.active && status.expected==1 &&
+                   status.acknowledged==1 && status.rejected==0);
+            const size_t retry_rejection=sent.size();
+            request.session_counter=4;inject(request);katmed_mesh_poll(&now);
+            assert(memory.commits==after_a);
+            rejected=night_report_since(retry_rejection,message.id);
+            assert(rejected.op==4 && rejected.id.device==99 && rejected.id.sequence==400 &&
+                   rejected.finished && rejected.expected==1 && rejected.acknowledged==0 && rejected.rejected==1);
+            katmed_mesh_night_status(&status);
+            assert(status.finished && status.expected==1 && status.acknowledged==1 && status.rejected==0);
+            message.id.sequence=401;request.session_counter=5;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t later_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            const auto later=night_report_since(later_send,message.id);
+            assert(later.finished && later.expected==1 && later.acknowledged==1 && later.rejected==0);
+            assert(memory.commits==after_a+1);
+            message.id.sequence=400;request.session_counter=6;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t old_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            rejected=night_report_since(old_send,message.id);
+            assert(rejected.finished && rejected.expected==1 && rejected.acknowledged==0 && rejected.rejected==1);
+            assert(memory.commits==after_a+1);
+            std::puts("night rejected reorder: B remains rejected after A ACK, no B write PASS");
+        } else {
+            const unsigned before=memory.commits;
+            inject(request);katmed_mesh_poll(&now);
+            assert(memory.commits==before+1);
+            katmed_mesh_night_status(&status);
+            assert(status.active && status.expected==2 && status.acknowledged==1 && status.rejected==0);
+            auto apply=latest_kind(MESH_NIGHT);KatmedNightMessage a{};
+            assert(apply.recipient==100 && katmed_night_decode(apply.payload,apply.payload_length,&a));
+            assert(a.op==2 && a.id.device==99 && a.id.sequence==400);
+            message.id.sequence=401;request.session_counter=3;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t rejected_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            auto rejected=night_report_since(rejected_send,message.id);
+            assert(rejected.finished && rejected.expected==1 && rejected.acknowledged==0 && rejected.rejected==1);
+            message.id.sequence=400;request.session_counter=4;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t active_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            const auto progress=night_report_since(active_send,message.id);
+            assert(!progress.finished && progress.expected==2 && progress.acknowledged==1 && progress.rejected==0);
+            auto ack=peer_frame(MESH_NIGHT,2);ack.id.device=100;ack.sender=100;
+            for(unsigned i=0;i<16;++i)ack.session_nonce[i]=uint8_t(i+60);
+            a.op=3;a.expected=1;a.acknowledged=1;a.finished=true;
+            assert(katmed_night_encode(&a,ack.payload));ack.payload_length=KATMED_NIGHT_BYTES;
+            inject(ack);katmed_mesh_poll(&now);katmed_mesh_night_status(&status);
+            assert(status.finished && !status.active && status.expected==2 &&
+                   status.acknowledged==2 && status.rejected==0);
+            message.id.sequence=401;request.session_counter=5;
+            assert(katmed_night_encode(&message,request.payload));
+            const size_t retry_send=sent.size();inject(request);katmed_mesh_poll(&now);
+            rejected=night_report_since(retry_send,message.id);
+            assert(rejected.finished && rejected.expected==1 && rejected.acknowledged==0 && rejected.rejected==1);
+            assert(memory.commits==before+1);
+            std::puts("night older completion: A progress and ACK preserve newer B rejection PASS");
+        }
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"night_factory_reset_epoch")) {
+        auto old_settings=katmed_display_defaults();
+        old_settings.night_enabled=true;old_settings.night_start=1180;
+        const EventId old_id{99,9,400};
+        assert(store_apply_night_copy(&store,&old_settings,old_id)==STORE_OK);
+        assert(store.record.last_night_copy.device==99 && store.record.last_night_copy.epoch==9);
+        Store durable{};StoreRecovery durable_recovery{};
+        assert(store_open(&durable,backend,11,catalog,75,&durable_recovery)==STORE_OK);
+        assert(durable.record.last_night_copy.device==99 && durable.record.last_night_copy.epoch==9 &&
+               durable.record.display.night_start==1180);
+        level=ROOT;katmed_mesh_poll(&now);
+        auto challenge=latest_kind(MESH_HELLO);
+        std::memcpy(current_local_nonce,challenge.session_nonce,16);
+        auto hello=peer_frame(MESH_HELLO,1);
+        assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+            hello.payload,sizeof(hello.payload),&hello.payload_length));
+        inject(hello);katmed_mesh_poll(&now);assert(katmed_mesh_connected());
+        auto changed=peer_frame(MESH_HELLO,2);
+        for(unsigned i=0;i<16;++i)changed.session_nonce[i]=uint8_t(i+60);
+        assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+            changed.payload,sizeof(changed.payload),&changed.payload_length));
+        inject(changed);katmed_mesh_poll(&now);
+        assert(!katmed_mesh_connected());
+        challenge=latest_kind(MESH_HELLO);
+        assert(std::memcmp(current_local_nonce,challenge.session_nonce,16)!=0);
+        std::memcpy(current_local_nonce,challenge.session_nonce,16);
+        auto fresh=peer_frame(MESH_HELLO,1);
+        for(unsigned i=0;i<16;++i)fresh.session_nonce[i]=uint8_t(i+60);
+        assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+            fresh.payload,sizeof(fresh.payload),&fresh.payload_length));
+        inject(fresh);katmed_mesh_poll(&now);assert(katmed_mesh_connected());
+        auto new_settings=katmed_display_defaults();
+        new_settings.night_enabled=true;new_settings.night_start=960;
+        KatmedNightMessage message{};message.op=1;message.id={99,1,1};
+        message.settings=new_settings;
+        auto request=peer_frame(MESH_NIGHT,2);
+        for(unsigned i=0;i<16;++i)request.session_nonce[i]=uint8_t(i+60);
+        request.payload_length=KATMED_NIGHT_BYTES;
+        assert(katmed_night_encode(&message,request.payload));
+        const unsigned before=memory.commits;
+        const size_t first_send=sent.size();inject(request);katmed_mesh_poll(&now);
+        const auto report=night_report_since(first_send,message.id);
+        assert(report.finished && report.expected==1 && report.acknowledged==1 && report.rejected==0);
+        assert(memory.commits==before+1 && store.record.display.night_start==960 &&
+               store.record.last_night_copy.device==99 && store.record.last_night_copy.epoch==1 &&
+               store.record.last_night_copy.sequence==1);
+        KatmedNightCopyStatus status{};katmed_mesh_night_status(&status);
+        assert(status.finished && !status.active && status.expected==1 && status.acknowledged==1);
+        request.session_counter=3;
+        const size_t retry_send=sent.size();inject(request);katmed_mesh_poll(&now);
+        const auto duplicate=night_report_since(retry_send,message.id);
+        assert(duplicate.finished && duplicate.expected==1 && duplicate.acknowledged==1 && duplicate.rejected==0);
+        assert(memory.commits==before+1);
+        std::puts("night factory reset epoch: fresh nonce/echo admits lower epoch once PASS");
+        return 0;
     }
     #include "check_names_engine.inc"
     #include "check_names_recovery.inc"

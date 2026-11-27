@@ -10,11 +10,12 @@ struct NightJob {
     uint8_t count=0;
 };
 NightJob night;
-EventId night_seen[KATMED_MESH_PEERS]{};
+struct NightReceipt {uint64_t device=0;KatmedNightMessage report{};};
+NightReceipt night_seen[KATMED_MESH_PEERS]{};
 static_assert(sizeof(Context)+sizeof(MeshHistory)+sizeof(katmed::Interaction)+sizeof(EventId)+KATMED_MESH_PEERS*(sizeof(uint64_t)+sizeof(bool))+2*sizeof(uint64_t)+sizeof(night)+sizeof(night_seen)<=16384,"Mesh including night-copy state remains within existing 16KiB static budget");
 void night_cancel(){
     if(night.status.active){night.status.active=false;night.status.finished=true;night.status.membership_known=false;}
-    std::memset(night_seen,0,sizeof(night_seen));
+    for(auto &slot:night_seen)slot=NightReceipt{};
 }
 bool night_send(uint64_t destination,KatmedNightMessage message){
     EventId id{};if(!next_event_id(id))return false;
@@ -28,9 +29,24 @@ KatmedNightMessage night_message(uint8_t op){
         m.rejected=night.status.rejected;m.finished=night.status.finished;}
     return m;
 }
+bool night_not_newer(EventId id,EventId previous){
+    return previous.device==id.device &&
+        (id.epoch<previous.epoch || (id.epoch==previous.epoch && id.sequence<=previous.sequence));
+}
+void night_remember(int index,uint64_t device,const KatmedNightMessage &report){
+    if(index<0)return;
+    auto &slot=night_seen[index];
+    // A late completion of an older job must not replace a newer rejection.
+    if(slot.device!=device || !night_not_newer(report.id,slot.report.id)){
+        slot.device=device;slot.report=report;
+    }else if(id_equal(slot.report.id,report.id))slot.report=report;
+}
 void night_report(){
-    if(night.origin && night.origin!=ctx.services.store->record.device)
-        (void)night_send(night.origin,night_message(4));
+    if(night.origin && night.origin!=ctx.services.store->record.device){
+        const auto report=night_message(4);
+        if(root())night_remember(status_peer(night.origin),night.origin,report);
+        (void)night_send(night.origin,report);
+    }
 }
 bool night_begin_root(EventId id,uint64_t origin,KatmedDisplaySettings settings,uint64_t now){
     const StoreResult saved=store_apply_night_copy(ctx.services.store,&settings,id);
@@ -48,15 +64,22 @@ bool night_begin_root(EventId id,uint64_t origin,KatmedDisplaySettings settings,
 void night_receive(const KatmedMeshFrame &f,uint64_t now){
     KatmedNightMessage m{};if(!katmed_night_decode(f.payload,f.payload_length,&m))return;
     if(root() && m.op==1 && m.id.device==f.sender){
-        if(id_equal(m.id,night.id)){night_report();return;}
         const int index=status_peer(f.sender);if(index<0)return;
-        const EventId previous=night_seen[index];
-        const bool old=previous.device==m.id.device &&
-            (m.id.epoch<previous.epoch || (m.id.epoch==previous.epoch && m.id.sequence<=previous.sequence));
-        if(old || night.status.active || !night_begin_root(m.id,f.sender,m.settings,now)){
-            m.op=4;m.expected=1;m.acknowledged=0;m.rejected=1;m.finished=true;(void)night_send(f.sender,m);return;
+        auto &slot=night_seen[index];
+        if(slot.device!=f.sender)slot=NightReceipt{};
+        if(id_equal(m.id,slot.report.id)){
+            (void)night_send(f.sender,slot.report);return;
         }
-        night_seen[index]=m.id;return;
+        if(night.status.active && night.origin==f.sender && id_equal(m.id,night.id)){
+            night_report();return;
+        }
+        const bool old=night_not_newer(m.id,slot.report.id);
+        if(old || night.status.active || !night_begin_root(m.id,f.sender,m.settings,now)){
+            m.op=4;m.expected=1;m.acknowledged=0;m.rejected=1;m.finished=true;
+            if(!old)night_remember(index,f.sender,m);
+            (void)night_send(f.sender,m);return;
+        }
+        night_remember(index,f.sender,night_message(4));return;
     }
     if(!root() && m.op==2 && f.sender==ctx.coordinator_device){
         const StoreResult saved=store_apply_night_copy(ctx.services.store,&m.settings,m.id);

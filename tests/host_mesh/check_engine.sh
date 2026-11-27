@@ -33,6 +33,10 @@ fi
 "$out" night_interleave
 "$out" night_solo
 "$out" night_copy
+"$out" night_lost_report
+"$out" night_rejected_reorder
+"$out" night_older_completion
+"$out" night_factory_reset_epoch
 "$out" night_leaf
 "$out" mesh_only
 "$out" offline
