@@ -41,6 +41,10 @@ flags=(-std=c11 -Wall -Wextra -Werror -Wno-unused-variable
 cc "${flags[@]}" -c "${repo_dir}/firmware/components/katmed_ui/ui.c" -o "${out_dir}/ui.o"
 cc "${flags[@]}" -c "${repo_dir}/tests/host_main/main_contact_regression.c" \
     -o "${out_dir}/main_contact_regression.o"
+g++ -std=c++17 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"${repo_dir}/firmware/components/katmed_core/include" \
+    -I"${repo_dir}/firmware/components/katmed_store/include" \
+    -c "${repo_dir}/firmware/components/katmed_store/katmed_store.cpp" -o "${out_dir}/store.o"
 
 object_root="${build_dir}/CMakeFiles/check_ui_surface.dir${repo_dir}/firmware/components"
 objects=(
@@ -55,12 +59,14 @@ objects=(
     "${object_root}/katmed_ui/katmed_font_26.c.o"
     "${object_root}/katmed_ui/katmed_font_i18n_12.c.o"
     "${object_root}/katmed_ui/katmed_font_i18n_14.c.o"
-    "${object_root}/katmed_core/katmed_core.cpp.o")
+    "${object_root}/katmed_core/katmed_core.cpp.o"
+    "${out_dir}/store.o")
 g++ -Wl,--gc-sections "${out_dir}/main_contact_regression.o" "${out_dir}/ui.o" \
-    "${objects[@]}" "${build_dir}/lvgl/liblvgl.a" -lm -o "${out_dir}/check_main_contact"
+    "${objects[@]}" "${build_dir}/lvgl/liblvgl.a" -lm -lz -o "${out_dir}/check_main_contact"
 "${out_dir}/check_main_contact" night_wake
 "${out_dir}/check_main_contact" night_held_alarm_end
 "${out_dir}/check_main_contact" night_clock_correction
+"${out_dir}/check_main_contact" night_copy_display
 timeout 20s "${out_dir}/check_main_contact" lost_error
 timeout 20s "${out_dir}/check_main_contact" lost_move
 timeout 20s "${out_dir}/check_main_contact" round_switch
@@ -78,7 +84,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"${repo_dir}/firmware/components/katmed_mesh/include" \
     -c "${repo_dir}/tests/host_main/interaction_adapter.cpp" -o "${out_dir}/interaction-adapter.o"
 g++ -Wl,--gc-sections "${out_dir}/main-real.o" "${out_dir}/interaction-adapter.o" \
-    "${out_dir}/ui.o" "${objects[@]}" "${build_dir}/lvgl/liblvgl.a" -lm \
+    "${out_dir}/ui.o" "${objects[@]}" "${build_dir}/lvgl/liblvgl.a" -lm -lz \
     -o "${out_dir}/check_main_real_adapter"
 "${out_dir}/check_main_real_adapter" interaction_real_adapter
 

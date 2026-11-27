@@ -39,13 +39,8 @@ static bool render_trace_open[KATMED_RENDER_INNER_COUNT];
 static uint8_t render_trace_lock_success;
 static bool board_backlight_enabled = true;
 static unsigned board_backlight_changes;
-StoreResult store_get_status(const Store *store, bool *configured,
-                             uint8_t *pending_count, StoreResult *last_error)
-{
-    assert(store == &runtime.store && store->open && !store->uncertain);
-    assert(!configured && !pending_count && !last_error);
-    return STORE_OK;
-}
+static uint8_t board_brightness;
+static unsigned board_brightness_changes;
 BoardResult board_set_backlight(bool enabled)
 {
     assert(board_backlight_enabled != enabled);
@@ -56,6 +51,8 @@ BoardResult board_set_backlight(bool enabled)
 BoardResult board_set_brightness(uint8_t percent)
 {
     assert(percent >= 1 && percent <= 100);
+    board_brightness = percent;
+    ++board_brightness_changes;
     return BOARD_OK;
 }
 void katmed_config_render_inner(KatmedRenderInnerPhase phase, bool begin,
@@ -232,6 +229,105 @@ static void night_clock_correction(void)
     assert(commits == 0);
     puts("night clock correction: Berlin visibility, 15-minute monotonic touch wake and board backlight PASS");
 }
+/* Only the storage medium is simulated. Store encodes and commits its record. */
+static struct {
+    uint8_t bytes[KATMED_STORE_BLOB_MAX];
+    size_t length;
+    unsigned writes;
+} night_blob;
+
+static StoreResult night_blob_read(void *context, uint8_t *out, size_t *length)
+{
+    (void)context;
+    if (!night_blob.length) return STORE_NOT_FOUND;
+    assert(*length >= night_blob.length);
+    memcpy(out, night_blob.bytes, night_blob.length);
+    *length = night_blob.length;
+    return STORE_OK;
+}
+
+static StoreResult night_blob_write(void *context, const uint8_t *data, size_t length)
+{
+    (void)context;
+    assert(length > 0 && length <= sizeof(night_blob.bytes));
+    memcpy(night_blob.bytes, data, length);
+    night_blob.length = length;
+    ++night_blob.writes;
+    return STORE_OK;
+}
+
+static void night_copy_display(void)
+{
+    const StoreBackend backend = {NULL, night_blob_read, night_blob_write};
+    const uint8_t catalog[KATMED_CATALOG_BYTES] = {1};
+    StoreRecovery recovery;
+    assert(store_open(&runtime.store, backend, 1, catalog, 0, &recovery) == STORE_OK);
+    const KatmedDisplaySettings local = {37, true, 23 * 60, 7 * 60};
+    assert(store_set_display(&runtime.store, &local) == STORE_OK);
+    runtime.store_ready = true;
+    runtime.backlight_applied = true;
+    test_state.alarm_active = false;
+
+    /* 2026-11-27 21:30 UTC = 22:30 Berlin. The local schedule starts at 23:00. */
+    ClockSample clock = {.domain = 1, .monotonic_ms = 100,
+                         .utc_ms = INT64_C(1795815000000), .utc_valid = true,
+                         .quality = CLOCK_SYNCHRONIZED};
+    ui_render(&test_state, &test_local, CLOCK, &clock);
+    display_policy_step(&runtime, &clock);
+    assert(board_backlight_enabled && board_backlight_changes == 0);
+    assert(board_brightness == local.brightness && board_brightness_changes == 1);
+
+    /* The accepted copy moves 22:30 into the night window. The next step
+     * must see the committed interval on the same Store used by Main. */
+    const KatmedDisplaySettings first = {81, true, 22 * 60, 6 * 60};
+    const unsigned writes = night_blob.writes;
+    assert(store_apply_night_copy(&runtime.store, &first, (EventId){2, 1, 1}) == STORE_OK);
+    assert(night_blob.writes == writes + 1 && board_backlight_enabled);
+    clock.monotonic_ms = 120;
+    clock.utc_ms += 20;
+    display_policy_step(&runtime, &clock);
+    assert(!board_backlight_enabled && board_backlight_changes == 1);
+    assert(runtime.store.record.display.brightness == local.brightness);
+    assert(board_brightness == local.brightness && board_brightness_changes == 1);
+
+    dispatch(true, 90, true, 200, false, false);
+    const uint64_t deadline = 900200;
+    assert(runtime.display_policy.consume_contact &&
+           runtime.display_policy.wake_until_ms == deadline);
+    dispatch(false, 90, true, 220, false, false);
+    clock.monotonic_ms = 240;
+    clock.utc_ms += 120;
+    display_policy_step(&runtime, &clock);
+    assert(board_backlight_enabled && board_backlight_changes == 2);
+
+    /* Both intervals include the whole remaining wake window (22:30 to 22:45). */
+    const KatmedDisplaySettings second = {92, true, 21 * 60, 5 * 60};
+    assert(store_apply_night_copy(&runtime.store, &second, (EventId){2, 1, 2}) == STORE_OK);
+    assert(night_blob.writes == writes + 2);
+    assert(runtime.store.record.display.night_enabled &&
+           runtime.store.record.display.night_start == second.night_start &&
+           runtime.store.record.display.night_end == second.night_end);
+    clock.monotonic_ms = 260;
+    clock.utc_ms += 20;
+    display_policy_step(&runtime, &clock);
+    assert(board_backlight_enabled && board_backlight_changes == 2);
+    assert(runtime.display_policy.wake_until_ms == deadline);
+
+    clock.utc_ms += (int64_t)(deadline - 1 - clock.monotonic_ms);
+    clock.monotonic_ms = deadline - 1;
+    display_policy_step(&runtime, &clock);
+    assert(board_backlight_enabled && board_backlight_changes == 2);
+    assert(runtime.display_policy.wake_until_ms == deadline);
+    ++clock.utc_ms;
+    ++clock.monotonic_ms;
+    display_policy_step(&runtime, &clock);
+    assert(!board_backlight_enabled && board_backlight_changes == 3);
+    assert(runtime.display_policy.wake_until_ms == 0 && commits == 0);
+    assert(runtime.store.record.display.brightness == local.brightness);
+    assert(board_brightness == local.brightness && board_brightness_changes == 1);
+    puts("night_copy_display: Store commits, next-step backlight, local brightness and original touch deadline PASS");
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
 #ifdef KATMED_REAL_INTERACTION_ADAPTER
@@ -340,10 +436,12 @@ int main(int argc, char **argv) {
     bool night = strcmp(argv[1],"night_wake") == 0;
     bool night_held_alarm_end = strcmp(argv[1], "night_held_alarm_end") == 0;
     bool night_clock = strcmp(argv[1], "night_clock_correction") == 0;
+    bool night_copy = strcmp(argv[1], "night_copy_display") == 0;
     bool movement = strcmp(argv[1], "lost_move") == 0;
     bool round_switch = strcmp(argv[1], "round_switch") == 0;
     bool round_switch_due = strcmp(argv[1], "round_switch_due") == 0;
-    assert(night || night_held_alarm_end || night_clock || movement || round_switch || round_switch_due ||
+    assert(night || night_held_alarm_end || night_clock || night_copy ||
+           movement || round_switch || round_switch_due ||
            strcmp(argv[1], "lost_error") == 0);
     lv_init();
     lv_display_t *display = lv_display_create(240, 240);
@@ -357,8 +455,9 @@ int main(int argc, char **argv) {
     test_local.clock_style = DIGITAL_LARGE;
     ClockSample clock = {.domain = 1};
     ui_render(&test_state, &test_local, ALARM, &clock);
-    if (night_clock) {
-        night_clock_correction();
+    if (night_clock || night_copy) {
+        if (night_clock) night_clock_correction();
+        else night_copy_display();
         lv_display_delete(display);
         lv_deinit();
         return 0;
