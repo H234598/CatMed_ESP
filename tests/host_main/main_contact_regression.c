@@ -199,10 +199,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     bool night = strcmp(argv[1],"night_wake") == 0;
+    bool night_held_alarm_end = strcmp(argv[1], "night_held_alarm_end") == 0;
     bool movement = strcmp(argv[1], "lost_move") == 0;
     bool round_switch = strcmp(argv[1], "round_switch") == 0;
     bool round_switch_due = strcmp(argv[1], "round_switch_due") == 0;
-    assert(night || movement || round_switch || round_switch_due ||
+    assert(night || night_held_alarm_end || movement || round_switch || round_switch_due ||
            strcmp(argv[1], "lost_error") == 0);
     lv_init();
     lv_display_t *display = lv_display_create(240, 240);
@@ -216,6 +217,49 @@ int main(int argc, char **argv) {
     test_local.clock_style = DIGITAL_LARGE;
     ClockSample clock = {.domain = 1};
     ui_render(&test_state, &test_local, ALARM, &clock);
+    if (night_held_alarm_end) {
+        KatmedDisplaySettings settings = katmed_display_defaults();
+        settings.night_enabled = true;
+        assert(katmed_display_night(settings, true, 1320));
+        assert(katmed_display_evaluate(&runtime.display_policy, settings, true, 1320,
+                                       true, 100));
+        assert(runtime.display_policy.awake && runtime.display_policy.wake_until_ms == 0);
+
+        dispatch(false, 90, true, 100, false, true);
+        dispatch(true, 90, true, 150, false, false);
+        assert(runtime.display_policy.contact_down && !runtime.display_policy.consume_contact);
+        assert(runtime.display_policy.wake_until_ms == 0 && commits == 0);
+
+        test_state.alarm_active = false;
+        assert(!katmed_display_evaluate(&runtime.display_policy, settings, true, 1320,
+                                        false, 200));
+        dispatch(true, 170, true, 250, false, true);
+        assert(runtime.display_policy.contact_down && !runtime.display_policy.awake);
+        assert(runtime.display_policy.wake_until_ms == 0 && commits == 0);
+        dispatch(false, 170, true, 300, false, true);
+        assert(!runtime.display_policy.contact_down && !runtime.display_policy.awake);
+        assert(!runtime.display_policy.consume_contact);
+        assert(runtime.display_policy.wake_until_ms == 0 && commits == 0);
+        assert(ui_current_view() == ALARM);
+
+        dispatch(true, 90, true, 400, false, true);
+        assert(runtime.display_policy.awake && runtime.display_policy.consume_contact);
+        assert(runtime.display_policy.wake_until_ms == 900400 && commits == 0);
+        const UiView wake_view = ui_current_view();
+        assert(wake_view == BACKGROUND);
+        dispatch(true, 170, true, 450, false, false);
+        assert(runtime.display_policy.consume_contact && ui_current_view() == wake_view);
+        dispatch(false, 170, true, 500, false, false);
+        assert(!runtime.display_policy.consume_contact && !runtime.display_policy.contact_down);
+        assert(runtime.display_policy.wake_until_ms == 900400);
+        assert(commits == 0 && ui_current_view() == wake_view);
+        assert(!katmed_display_evaluate(&runtime.display_policy, settings, true, 1320,
+                                        false, 900400));
+        puts("night held alarm end: old Down/Up cannot wake, fresh Down wakes and entire contact is consumed");
+        lv_display_delete(display);
+        lv_deinit();
+        return 0;
+    }
     if(night){
         test_state.alarm_active=false;ui_render(&test_state,&test_local,CLOCK,&clock);
         const UiView before=ui_current_view();
