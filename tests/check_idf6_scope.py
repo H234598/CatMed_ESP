@@ -4,6 +4,8 @@
 import importlib.util
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 from unittest.mock import patch
 
@@ -27,6 +29,37 @@ def rejects(module, path: Path, ci_value: str) -> None:
     raise AssertionError("Unapproved SDK path was accepted")
 
 
+def check_shared_tools_root(project: Path) -> None:
+    repo = project / "repo"
+    checkout = project / ".hive/worktrees/test"
+    shared_tools = project / ".hive/cache/katmed-tools"
+    custom_tools = project / "external tools"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet", repo], check=True)
+    git = ["git", "-C", repo, "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(
+        [
+            *git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "Fixture",
+        ],
+        check=True,
+    )
+    subprocess.run([*git, "worktree", "add", "--quiet", "--detach", checkout], check=True)
+    script = checkout / "tools/idf_env.sh"
+    script.parent.mkdir()
+    shutil.copyfile(TOOL.with_name("idf_env.sh"), script)
+    for tools, override in ((shared_tools, ""), (custom_tools, str(custom_tools))):
+        sdk = tools / SDK_NAME
+        sdk.mkdir(parents=True)
+        (sdk / "export.sh").write_text("true\n", encoding="utf-8")
+        result = subprocess.check_output(
+            ["bash", "-c", 'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script],
+            env={**os.environ, "KATMED_TOOLS_DIR": override},
+            text=True,
+        )
+        assert result.splitlines() == [str(tools), str(sdk)]
+
+
 def main() -> None:
     with patch.dict(os.environ, {}, clear=True):
         default_tool = load_tool()
@@ -45,8 +78,9 @@ def main() -> None:
             assert custom_tool.IDF6_PATH == custom_sdk
             assert custom_tool._validate_idf_scope(custom_sdk, "false") == custom_sdk.resolve()
             rejects(custom_tool, default_sdk, "false")
+        check_shared_tools_root(Path(scratch) / "project with spaces")
 
-    print("IDF 6.1 scope: portable local default, explicit tools root and CI boundary passed")
+    print("IDF 6.1 scope: portable and shared tools roots, override and CI boundary passed")
 
 
 if __name__ == "__main__":
