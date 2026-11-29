@@ -37,6 +37,8 @@ fi
 "$out" night_rejected_reorder
 "$out" night_older_completion
 "$out" night_factory_reset_epoch
+"$out" night_refresh_same_epoch
+"$out" night_refresh_inflight
 "$out" night_leaf
 "$out" night_leaf_late_unknown
 "$out" night_leaf_late_known

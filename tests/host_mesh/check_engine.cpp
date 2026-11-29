@@ -616,7 +616,11 @@ int main(int argc,char **argv){
         }
         return 0;
     }
-    if(argc==2 && !std::strcmp(argv[1],"night_factory_reset_epoch")) {
+    if(argc==2 && (!std::strcmp(argv[1],"night_factory_reset_epoch") ||
+                   !std::strcmp(argv[1],"night_refresh_same_epoch") ||
+                   !std::strcmp(argv[1],"night_refresh_inflight"))) {
+        const bool inflight=!std::strcmp(argv[1],"night_refresh_inflight");
+        const bool same_epoch=inflight||!std::strcmp(argv[1],"night_refresh_same_epoch");
         auto old_settings=katmed_display_defaults();
         old_settings.night_enabled=true;old_settings.night_start=1180;
         const EventId old_id{99,9,400};
@@ -633,25 +637,105 @@ int main(int argc,char **argv){
         assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
             hello.payload,sizeof(hello.payload),&hello.payload_length));
         inject(hello);katmed_mesh_poll(&now);assert(katmed_mesh_connected());
+        auto other=hello;
+        const size_t copy_start=sent.size();
+        if(inflight){
+            other.sender=other.id.device=100;
+            for(unsigned i=0;i<16;++i)other.session_nonce[i]=uint8_t(i+80);
+            inject(other);katmed_mesh_poll(&now);
+            assert(katmed_mesh_copy_night(now.monotonic_ms)==MESH_ACCEPTED);
+            katmed_mesh_poll(&now);
+            KatmedNightCopyStatus status{};
+            katmed_mesh_night_status(&status);
+            assert(status.active && status.expected==2 && !status.acknowledged && !status.rejected);
+        }
+        const unsigned before_refresh=memory.commits;
         auto changed=peer_frame(MESH_HELLO,2);
+        if(!same_epoch)changed.id.epoch=1;
         for(unsigned i=0;i<16;++i)changed.session_nonce[i]=uint8_t(i+60);
         assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
             changed.payload,sizeof(changed.payload),&changed.payload_length));
         inject(changed);katmed_mesh_poll(&now);
-        assert(!katmed_mesh_connected());
         challenge=latest_kind(MESH_HELLO);
-        assert(std::memcmp(current_local_nonce,challenge.session_nonce,16)!=0);
-        std::memcpy(current_local_nonce,challenge.session_nonce,16);
-        auto fresh=peer_frame(MESH_HELLO,1);
-        for(unsigned i=0;i<16;++i)fresh.session_nonce[i]=uint8_t(i+60);
-        assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
-            fresh.payload,sizeof(fresh.payload),&fresh.payload_length));
+        assert(katmed_mesh_connected() && challenge.recipient==99 &&
+               std::memcmp(current_local_nonce,challenge.session_nonce,16)==0);
+        const unsigned plain_length=54+challenge.payload[52];
+        assert(challenge.payload_length==plain_length+17 && challenge.payload[plain_length]==1);
+        uint8_t echo[16]{},pending=0;bool mismatch=false;
+        assert(!katmed_mesh_decode_hello(challenge.payload,challenge.payload_length,catalog,
+            "d941fae",echo,&mismatch,&pending));
+        assert(katmed_mesh_decode_hello(challenge.payload,plain_length,catalog,
+            "d941fae",echo,&mismatch,&pending));
+        assert(std::memcmp(echo,changed.session_nonce,16)==0);
+        // A peer that only understands plain HELLO has not proved its new session.
+        advance_now(now.monotonic_ms+1000);
+        ++changed.session_counter;
+        const size_t before_plain=sent.size();
+        inject(changed);katmed_mesh_poll(&now);
+        if(!inflight){
+            const auto still_bound=latest_kind(MESH_STATUS);
+            assert(still_bound.recipient==99 &&
+                   std::memcmp(still_bound.receiver_nonce,hello.session_nonce,16)==0);
+        }else{
+            assert(sent.size()>before_plain);
+        }
+        const auto proof_for=[&](const KatmedMeshFrame &offer){
+            auto proof=changed;
+            proof.session_counter=++changed.session_counter;
+            proof.recipient=11;
+            proof.payload[proof.payload_length++]=2;
+            std::memcpy(proof.payload+proof.payload_length,offer.payload+plain_length+1,16);
+            proof.payload_length+=16;
+            return proof;
+        };
+        if(!same_epoch){
+            auto delayed=proof_for(challenge);
+            advance_now(now.monotonic_ms+9000); // 10 s from issuance, after the normal retry above
+            inject(delayed);katmed_mesh_poll(&now);
+            const auto still_bound=latest_kind(MESH_STATUS);
+            assert(std::memcmp(still_bound.receiver_nonce,hello.session_nonce,16)==0);
+            ++changed.session_counter;
+            inject(changed);katmed_mesh_poll(&now);
+            const auto renewal=latest_kind(MESH_HELLO);
+            assert(renewal.recipient==99 && renewal.payload_length==plain_length+17 &&
+                   renewal.payload[plain_length]==1 &&
+                   std::memcmp(renewal.payload+plain_length+1,challenge.payload+plain_length+1,16)!=0);
+            challenge=renewal;
+        }
+        auto fresh=proof_for(challenge);
         inject(fresh);katmed_mesh_poll(&now);assert(katmed_mesh_connected());
+        assert(memory.commits==before_refresh);
+        if(inflight){
+            KatmedNightCopyStatus status{};
+            katmed_mesh_night_status(&status);
+            assert(status.active && status.expected==2 && !status.acknowledged && status.rejected==1);
+            KatmedNightMessage apply{};
+            for(size_t i=copy_start;i<sent.size();++i){
+                KatmedMeshFrame frame{};
+                assert(katmed_mesh_wire_decode(sent[i].data(),sent[i].size(),provision.group,provision.secret,&frame));
+                if(frame.kind==MESH_NIGHT&&frame.recipient==100){
+                    assert(std::memcmp(frame.receiver_nonce,other.session_nonce,16)==0);
+                    assert(katmed_night_decode(frame.payload,frame.payload_length,&apply) && apply.op==2);
+                }
+            }
+            assert(apply.op==2 && apply.id.device==11);
+            auto ack=peer_frame(MESH_NIGHT,2);
+            ack.sender=ack.id.device=other.sender;
+            std::memcpy(ack.session_nonce,other.session_nonce,16);
+            apply.op=3;apply.expected=1;apply.acknowledged=1;apply.finished=true;
+            assert(katmed_night_encode(&apply,ack.payload));ack.payload_length=KATMED_NIGHT_BYTES;
+            inject(ack);katmed_mesh_poll(&now);katmed_mesh_night_status(&status);
+            assert(!status.active && status.finished && status.expected==2 &&
+                   status.acknowledged==1 && status.rejected==1 && memory.commits==before_refresh);
+            std::puts("night refresh while active: reset B declines, established A still completes PASS");
+            return 0;
+        }
         auto new_settings=katmed_display_defaults();
         new_settings.night_enabled=true;new_settings.night_start=960;
         KatmedNightMessage message{};message.op=1;message.id={99,1,1};
         message.settings=new_settings;
-        auto request=peer_frame(MESH_NIGHT,2);
+        auto request=peer_frame(MESH_NIGHT,fresh.session_counter+1);
+        request.id.epoch=fresh.id.epoch;
         for(unsigned i=0;i<16;++i)request.session_nonce[i]=uint8_t(i+60);
         request.payload_length=KATMED_NIGHT_BYTES;
         assert(katmed_night_encode(&message,request.payload));
@@ -664,12 +748,13 @@ int main(int argc,char **argv){
                store.record.last_night_copy.sequence==1);
         KatmedNightCopyStatus status{};katmed_mesh_night_status(&status);
         assert(status.finished && !status.active && status.expected==1 && status.acknowledged==1);
-        request.session_counter=3;
+        ++request.session_counter;
         const size_t retry_send=sent.size();inject(request);katmed_mesh_poll(&now);
         const auto duplicate=night_report_since(retry_send,message.id);
         assert(duplicate.finished && duplicate.expected==1 && duplicate.acknowledged==1 && duplicate.rejected==0);
         assert(memory.commits==before+1);
-        std::puts("night factory reset epoch: fresh nonce/echo admits lower epoch once PASS");
+        std::puts(same_epoch?"night refresh: directed proof admits same boot epoch once PASS":
+            "night factory reset: delayed proof expires, renewed proof admits lower epoch once PASS");
         return 0;
     }
     #include "check_names_engine.inc"

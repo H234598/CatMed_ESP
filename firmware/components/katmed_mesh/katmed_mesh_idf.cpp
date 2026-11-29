@@ -37,6 +37,7 @@ constexpr uint64_t kPendingIntervalMs=1000;
 constexpr uint64_t kSharedTimeoutMs=10000;
 constexpr uint64_t kRecoveryDiscoveryMs=5000;
 constexpr uint64_t kRecoveryLimitMs=10000;
+constexpr uint64_t kPeerRefreshMs=2*kStateIntervalMs;
 constexpr unsigned kRxQueue=3;
 constexpr unsigned kPendingBurst=3;
 constexpr uint64_t kIdBlock=256;
@@ -48,6 +49,12 @@ union ReceiveScratch {
     uint64_t name_page[89];
 };
 struct Candidate { StorePendingConfirm pending; uint64_t age_ms_at_send; };
+// Directed HELLO extensions preserve the ordinary payload and session envelope.
+enum HelloRefresh : uint8_t { HELLO_PLAIN=0, HELLO_CHALLENGE=1, HELLO_PROOF=2 };
+struct PeerRefresh {
+    uint8_t nonce[16]{}, proof[16]{};
+    uint64_t issued=0;
+};
 struct DiagnosticCounters {
     std::atomic<uint32_t> sdk_send_failures{0}, rx_queue_drops{0},
         observed_level_changes{0}, ip_got_transitions{0}, ip_lost_transitions{0},
@@ -76,6 +83,7 @@ struct Context {
     bool diagnostic_session_live=false;
     KatmedMeshSessions sessions{};
     MeshStatusState status{};
+    PeerRefresh peer_refresh[KATMED_MESH_PEERS]{};
     AppEvent shared_event{};
     uint64_t shared_since=0, last_state=0, last_pending=0;
     uint64_t next_id=0, remaining_ids=0;
@@ -104,6 +112,7 @@ uint64_t pending_admission[KATMED_MESH_PEERS]{};
 bool admission_verified[KATMED_MESH_PEERS]{};
 uint64_t greeting_id=0,greeting_until=0;
 void night_cancel();
+void night_forget_peer(unsigned,uint64_t);
 bool root();
 bool linked();
 void apply_hostname();
@@ -112,6 +121,7 @@ void ensure_root_name();
 bool names_enabled();
 void names_legacy_map(uint64_t);
 void names_reset_rights();
+void names_forget_peer(uint64_t);
 void names_activity(uint64_t,uint64_t);
 void names_hello(uint64_t,uint64_t);
 void names_frame(const KatmedMeshFrame &,uint64_t);
@@ -210,6 +220,7 @@ bool rekey(){
     const bool clock_valid=ctx.status.clock_valid;
     ctx.status=MeshStatusState{};ctx.status.now_ms=observed;
     ctx.status.clock_valid=clock_valid;ctx.status.started_ms=observed;
+    for(auto &peer:ctx.peer_refresh)peer=PeerRefresh{};
     ctx.pending_cursor=0;
     ctx.candidate_count=0;ctx.recovery_candidates=false;
     /* An ACK belongs to the old root session. Keep the original UI timeout
@@ -410,16 +421,53 @@ void send_time(const ClockSample *now){
     p64(f.payload,uint64_t(now->utc_ms));f.payload[8]=uint8_t(now->quality);
     f.payload_length=9;(void)send(f);
 }
-void send_hello(uint64_t recipient=0,const uint8_t *echo=nullptr){
+void send_hello(uint64_t recipient=0,const uint8_t *echo=nullptr,
+                HelloRefresh refresh=HELLO_PLAIN,const uint8_t *proof=nullptr){
     EventId id{};if(!next_event_id(id))return;
     auto f=frame_for(MESH_HELLO,id,recipient);
     uint8_t zero[16]{};
     uint8_t pending=0;
     if(store_get_status(ctx.services.store,nullptr,&pending,nullptr)!=STORE_OK)return;
-    if(katmed_mesh_encode_hello(echo?echo:zero,ctx.services.state->catalog_id,
+    if(!katmed_mesh_encode_hello(echo?echo:zero,ctx.services.state->catalog_id,
         esp_app_get_description()->version,pending,
         f.payload,sizeof(f.payload),&f.payload_length))
-        (void)send(f);
+        return;
+    if(refresh!=HELLO_PLAIN){
+        f.payload[f.payload_length++]=refresh;
+        std::memcpy(f.payload+f.payload_length,proof,16);
+        f.payload_length+=16;
+    }
+    (void)send(f);
+}
+bool refresh_fresh(const PeerRefresh &refresh,uint64_t now){
+    uint8_t zero[16]{};
+    return now>=refresh.issued&&now-refresh.issued<kPeerRefreshMs&&
+           std::memcmp(refresh.proof,zero,16)!=0;
+}
+void challenge_peer(unsigned index,const KatmedMeshFrame &frame,uint64_t now){
+    auto &refresh=ctx.peer_refresh[index];
+    if(!refresh_fresh(refresh,now)){
+        std::memcpy(refresh.nonce,frame.session_nonce,16);
+        esp_fill_random(refresh.proof,sizeof(refresh.proof));
+        refresh.issued=now;
+    }
+    if(refresh_fresh(refresh,now)&&std::memcmp(refresh.nonce,frame.session_nonce,16)==0)
+        send_hello(frame.sender,frame.session_nonce,HELLO_CHALLENGE,refresh.proof);
+}
+void forget_peer_state(unsigned index,uint64_t device){
+    ctx.peer_refresh[index]=PeerRefresh{};
+    ctx.status.peers[index]=MeshStatusPeer{};
+    for(unsigned i=0;i<KATMED_MESH_PEERS;++i)if(pending_admission[i]==device){
+        pending_admission[i]=0;admission_verified[i]=false;
+    }
+    unsigned kept=0;
+    for(unsigned i=0;i<ctx.candidate_count;++i)
+        if(ctx.candidates[i].pending.sender!=device)
+            ctx.candidates[kept++]=ctx.candidates[i];
+    ctx.candidate_count=uint8_t(kept);
+    interaction.forget_peer(device);
+    names_forget_peer(device);
+    night_forget_peer(index,device);
 }
 bool send_name_map(uint64_t destination){
     if(names_enabled())return false;
@@ -662,23 +710,45 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
     if(f.recipient!=0&&f.recipient!=ctx.services.store->record.device)return;
     if(f.sender==ctx.services.store->record.device)return;
     if(f.kind==MESH_HELLO){
+        if(f.payload_length<55)return;
+        const unsigned plain_length=54u+f.payload[52];
+        const bool extended=f.payload_length==plain_length+17u;
+        const unsigned decode_length=extended?plain_length:f.payload_length;
         uint8_t echo[16],advertised=0;bool catalog_mismatch=false;
-        if(!katmed_mesh_decode_hello(f.payload,f.payload_length,
+        if(!katmed_mesh_decode_hello(f.payload,decode_length,
            ctx.services.state->catalog_id,esp_app_get_description()->version,
            echo,&catalog_mismatch,&advertised))return;
-        if(std::memcmp(echo,ctx.sessions.local_nonce,16)==0&&
-           katmed_mesh_sessions_nonce_changed(&ctx.sessions,f.sender,f.session_nonce)){
-            /* A peer booted again. Rotate our challenge so an old HELLO
-             * echoing the former challenge cannot resurrect its old session. */
+        const int previous=status_peer(f.sender);
+        const bool echoed=std::memcmp(echo,ctx.sessions.local_nonce,16)==0;
+        const bool changed=previous>=0&&std::memcmp(ctx.sessions.peers[previous].nonce,f.session_nonce,16)!=0;
+        bool refreshed=false;
+        if(extended){
+            if(!echoed||!f.recipient||previous<0)return;
+            const uint8_t *proof=f.payload+plain_length+1;
+            if(f.payload[plain_length]==HELLO_CHALLENGE){
+                // Reply only to the currently authenticated, fresh coordinator.
+                uint8_t zero[16]{};
+                if(!root()&&!changed&&ctx.coordinator_device==f.sender&&fresh_hello(unsigned(previous))&&
+                   std::memcmp(proof,zero,16)!=0&&katmed_mesh_sessions_check(
+                       &ctx.sessions,f.sender,f.session_nonce,f.session_counter,true))
+                    send_hello(f.sender,f.session_nonce,HELLO_PROOF,proof);
+                return;
+            }
+            const auto &refresh=ctx.peer_refresh[previous];
+            if(f.payload[plain_length]!=HELLO_PROOF||!root()||!changed||
+               !refresh_fresh(refresh,now->monotonic_ms)||
+               std::memcmp(refresh.nonce,f.session_nonce,16)!=0||
+               std::memcmp(refresh.proof,proof,16)!=0)return;
+            refreshed=true;
+        }else if(echoed&&changed){
+            if(root()){challenge_peer(unsigned(previous),f,now->monotonic_ms);return;}
+            // A real coordinator session change still invalidates leaf state.
             if(!rekey()){katmed_mesh_stop();return;}
             send_hello();
             return;
         }
         if(names_expire(now->monotonic_ms)){send_hello(f.sender,f.session_nonce);return;}
-        bool already=false;
-        for(const auto &peer:ctx.sessions.peers)
-            if(peer.live&&peer.device==f.sender&&
-               std::memcmp(peer.nonce,f.session_nonce,16)==0){already=true;break;}
+        const bool already=previous>=0&&!changed;
         const bool verified=katmed_mesh_sessions_accept_hello(&ctx.sessions,
             f.sender,f.session_nonce,echo);
         if(!verified){
@@ -690,6 +760,7 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
         }
         if(!katmed_mesh_sessions_check(&ctx.sessions,f.sender,
                                        f.session_nonce,f.session_counter,true))return;
+        if(refreshed)forget_peer_state(unsigned(previous),f.sender);
         if(catalog_mismatch)
             ctx.services.state->catalog_mismatch=true;
         for(auto &peer:ctx.sessions.peers)
@@ -961,6 +1032,7 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
         return MESH_UNAVAILABLE;
     ctx.services=*services;ctx.provision=*provision;
     ctx.status=MeshStatusState{};
+    for(auto &peer:ctx.peer_refresh)peer=PeerRefresh{};
     mesh_history_open(&history,provision->group,services->store->scratch);
     if(mesh_history_add(&history,services->store->record.device))history.self_initial=services->store->record.device;
     mesh_history_commit(&history,services->store->scratch);

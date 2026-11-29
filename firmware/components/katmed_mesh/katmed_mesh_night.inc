@@ -48,6 +48,23 @@ void night_report(){
         (void)night_send(night.origin,report);
     }
 }
+void night_forget_peer(unsigned index,uint64_t device){
+    night_seen[index]=NightReceipt{};
+    if(!night.status.active)return;
+    if(night.origin==device){
+        night.status.active=false;night.status.finished=true;night.status.membership_known=false;
+        return;
+    }
+    for(auto &target:night.targets)if(target.device==device&&!target.outcome){
+        target.outcome=2;
+        ++night.status.rejected;
+        if(night.status.acknowledged+night.status.rejected==night.status.expected){
+            night.status.active=false;night.status.finished=true;
+        }
+        night_report();
+        return;
+    }
+}
 bool night_begin_root(EventId id,uint64_t origin,KatmedDisplaySettings settings,uint64_t now){
     const StoreResult saved=store_apply_night_copy(ctx.services.store,&settings,id);
     if(saved!=STORE_OK && saved!=STORE_DUPLICATE)return false;

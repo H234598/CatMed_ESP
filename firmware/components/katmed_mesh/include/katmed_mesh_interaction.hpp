@@ -176,6 +176,11 @@ class Interaction {
         if(!is_root&&(m.flags&4))remote_loss(now);
     }
 public:
+    void forget_peer(uint64_t device){
+        if(!is_root)return;
+        if(owner==device)close_root(false);
+        for(auto &p:peers)if(p.id==device){p=Peer{};break;}
+    }
     void bind(uint64_t self,uint64_t root_id,uint64_t epoch,bool root_role,bool connected,uint64_t now){
         if(local!=self||authority!=root_id||generation!=epoch||is_root!=root_role||online!=connected){
             bool a=alarm,opened=menu;uint64_t e=entry,qs=qseq,gs=grant_seq,ps=prompt_serial,cs=completion_serial;*this=Interaction{};qseq=qs;grant_seq=gs;prompt_serial=ps;completion_serial=cs;local=self;authority=root_id;generation=epoch;is_root=root_role;online=connected;
