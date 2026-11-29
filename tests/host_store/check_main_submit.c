@@ -217,6 +217,35 @@ bool katmed_mesh_is_coordinator(void) { return fake_mesh_coordinator; }
 StoreBackend store_idf_history_backend(StoreIdfNvs *nvs) {
     (void)nvs;return (StoreBackend){0};
 }
+static uint8_t offline_blob[KATMED_STORE_OFFLINE_BLOB_SIZE];
+static size_t offline_length;
+static unsigned offline_writes;
+static bool offline_read_failed;
+static bool offline_commit_unknown;
+static StoreResult offline_read(void *context, uint8_t *out, size_t *length)
+{
+    (void)context;
+    if (offline_read_failed) return STORE_IO;
+    if (!offline_length) return STORE_NOT_FOUND;
+    if (*length<offline_length) return STORE_CORRUPT;
+    memcpy(out,offline_blob,offline_length);
+    *length=offline_length;
+    return STORE_OK;
+}
+static StoreResult offline_write(void *context, const uint8_t *data, size_t length)
+{
+    (void)context;
+    assert(length==sizeof(offline_blob));
+    ++offline_writes;
+    memcpy(offline_blob,data,length);
+    offline_length=length;
+    return offline_commit_unknown ? STORE_COMMIT_UNKNOWN : STORE_OK;
+}
+StoreBackend store_idf_offline_backend(StoreIdfNvs *nvs)
+{
+    (void)nvs;
+    return (StoreBackend){NULL,offline_read,offline_write};
+}
 void katmed_mesh_history_backend(StoreBackend backend) {
     (void)backend;++fake_mesh_history_calls;
 }
@@ -268,20 +297,29 @@ KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,
     return fake_mesh_result;
 }
 
-static void initialize_runtime(void)
+static void initialize_runtime_for(StoreBackend offline)
 {
     const StoreBackend backend = {NULL,test_read,test_write};
     uint8_t catalog[KATMED_CATALOG_BYTES] = {1,2,3};
     StoreRecovery recovery = {0};
     memset(&runtime,0,sizeof(runtime));
-    assert(store_open(&runtime.store,backend,UINT64_C(0xAC276E46BC2C),catalog,75,&recovery)==STORE_OK);
+    const uint64_t device=UINT64_C(0xAC276E46BC2C);
+    const StoreResult opened=offline.read
+        ? store_open_with_offline(&runtime.store,backend,offline,device,catalog,75,&recovery)
+        : store_open(&runtime.store,backend,device,catalog,75,&recovery);
+    assert(opened==STORE_OK);
     runtime.store_ready=true;
     runtime.boot=recovery.boot_identity;
     runtime.boot_domain=new_boot_domain(runtime.boot);
     runtime.local=recovery.local;
     ClockSample now=clock_sample(runtime.boot_domain);
     assert(app_init(&runtime.state,&recovery.shared,&now,runtime.boot,75,catalog)==APP_OK);
-    runtime.state.divergent=store_durable_divergent(&runtime.store);
+    runtime.state.divergent=!runtime.store.offline_active && store_durable_divergent(&runtime.store);
+}
+
+static void initialize_runtime(void)
+{
+    initialize_runtime_for((StoreBackend){0});
 }
 
 /* Existing tests of genuine due confirmations must no longer use START_BOOT
@@ -587,13 +625,13 @@ static void test_offline_deadline_restore(void)
     committed_length=0;runtime=(Runtime){0};
 }
 
-static ClockSample reopen_manual_deadline(int64_t utc)
+static ClockSample reopen_manual_deadline_for(int64_t utc, StoreBackend offline)
 {
-    initialize_runtime();
+    initialize_runtime_for(offline);
     katmed_time_init(&runtime.time,runtime.boot_domain);
     assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),utc,CLOCK_HOLDOVER));
     const ClockSample now=clock_sample(runtime.boot_domain);
-    if (utc<runtime.store.record.manual_intent.effective_utc.ms) {
+    if (utc<store_active_manual_intent(&runtime.store)->effective_utc.ms) {
         const unsigned before=writes;
         restore_manual_if_ready(&runtime,&now);
         assert(runtime.state.alarm_active && writes==before);
@@ -601,6 +639,304 @@ static ClockSample reopen_manual_deadline(int64_t utc)
     const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
     assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
     return now;
+}
+
+static ClockSample reopen_manual_deadline(int64_t utc)
+{
+    return reopen_manual_deadline_for(utc,(StoreBackend){0});
+}
+
+static void test_offline_after_mesh(bool follower)
+{
+    committed_length=0;
+    offline_length=0;
+    fake_microseconds=1000000;
+    const StoreBackend offline_io=store_idf_offline_backend(NULL);
+    initialize_runtime_for(offline_io);
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+
+    const uint64_t peer=follower ? 41 : runtime.boot.device;
+    const ClockSample now={1000,9,INT64_C(1792758300000),true,CLOCK_SYNCHRONIZED};
+    const SharedSettings defaults=app_default_settings();
+    AppState root={0};
+    AppEffects effects;
+    const EventId origin=follower ? (EventId){peer,2,1} : runtime.boot;
+    ClockSample received=now;
+    received.domain=runtime.state.clock.domain;
+    ClockSample source=follower ? now : received;
+    source.monotonic_ms=0;
+    source.utc_ms-=2000;
+    assert(app_init(&root,&defaults,&source,origin,75,
+                    runtime.store.current_catalog)==APP_OK);
+    AppState *coordinator=follower ? &root : &runtime.state;
+    if (!follower) runtime.state=root;
+    assert(app_dismiss_boot_alarm(coordinator,&source,&effects)==APP_OK);
+    AppEvent event={.kind=EVENT_SET_MEDICATION_INTERVAL,.id={peer,origin.epoch,2},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true,.value.interval_seconds=1};
+    AppResult core=APP_OK;
+    if (follower) assert(app_apply_event(coordinator,&event,&source,&effects)==APP_OK);
+    else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    source.monotonic_ms+=1000;
+    source.utc_ms+=1000;
+    assert(app_tick(coordinator,&source,&effects)==APP_OK && coordinator->alarm_active);
+    event=(AppEvent){.kind=EVENT_CONFIRM,.id={peer,origin.epoch,3},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true};
+    if (follower) assert(app_apply_event(coordinator,&event,&source,&effects)==APP_OK);
+    else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    const EventId group_dose=event.id;
+    ManualTimePreview preview;
+    assert(app_preview_local_time(&source,14,30,&preview)==APP_OK);
+    event=(AppEvent){.kind=EVENT_SET_NEXT_LOCAL_TIME,.id={peer,origin.epoch,4},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true,.value.local_time={14,30,preview.regular_utc,preview.effective_utc}};
+    if (follower) {
+        assert(app_apply_event(&root,&event,&source,&effects)==APP_OK && effects.persistence_required);
+        StateSnapshot snapshot;
+        assert(app_make_snapshot(&root,&source,&snapshot)==APP_OK);
+        event=(AppEvent){.kind=EVENT_ADOPT_SNAPSHOT,.id={peer,2,5},.sender=peer,
+            .round=runtime.state.round,.parent_revision=runtime.state.revision,.occurred_at=received,
+            .coordinator_accepted=true,.value.snapshot=&snapshot};
+        assert(store_apply_event(&runtime.store,&runtime.state,&event,&received,false,&effects,&core)==STORE_OK);
+    } else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    const StoreRecord group=runtime.store.record;
+    assert(core==APP_OK && group.shared.revision.coordinator==peer &&
+           group.manual_intent.pending && !group.manual_intent.offline_local &&
+           group.last_confirmation.valid && same_id(group.last_confirmation.id,group_dose));
+
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    ClockSample local=reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_OK &&
+           runtime.state.revision.coordinator==runtime.boot.device &&
+           !store_active_manual_intent(&runtime.store)->pending &&
+           !store_active_confirmation(&runtime.store)->valid);
+    const UiRequest medication={.kind=UI_REQUEST_SET_MEDICATION_SECONDS,.value.seconds=86400};
+    const UiRequest images={.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=60};
+    const UiRequest random={.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM};
+    assert(submit_ui(&runtime,&medication)==UI_SUBMIT_COMMITTED &&
+           submit_ui(&runtime,&images)==UI_SUBMIT_COMMITTED &&
+           submit_ui(&runtime,&random)==UI_SUBMIT_COMMITTED);
+    assert(app_preview_local_time(&local,14,40,&preview)==APP_OK);
+    const UiRequest next={.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME,
+        .value.local_time={14,40,preview}};
+    assert(submit_ui(&runtime,&next)==UI_SUBMIT_COMMITTED);
+    const int64_t deadline=INT64_C(1792759200000);
+    const unsigned before_repeat=offline_writes;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK && offline_writes==before_repeat &&
+           store_active_manual_intent(&runtime.store)->effective_utc.ms==deadline);
+
+    local=reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(runtime.state.settings.medication_seconds==86400 &&
+           runtime.state.settings.image_seconds==60 &&
+           runtime.state.settings.rotation==ROTATION_RANDOM);
+    restore_manual_if_ready(&runtime,&local);
+    assert(runtime.state.start_reason==START_MANUAL && runtime.state.deadline.effective_utc.ms==deadline &&
+           !runtime.state.has_last_confirmation && !store_active_confirmation(&runtime.store)->valid);
+    const unsigned after_restore=offline_writes;
+    restore_manual_if_ready(&runtime,&local);
+    assert(offline_writes==after_restore);
+    const unsigned notifications=fake_mesh_notifications, mesh_calls=fake_shared_calls;
+    for (unsigned i=0;i<3;++i) {
+        const uint32_t prior_image=runtime.state.image_id;
+        fake_microseconds+=60000000;
+        local=clock_sample(runtime.boot_domain);
+        tick_runtime(&runtime,&local);
+        assert(runtime.state.image_id!=prior_image && !runtime.state.alarm_active &&
+               runtime.state.deadline.effective_utc.ms==deadline);
+    }
+    advance_to_real_due();
+    const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_COMMITTED);
+    const StoreConfirmationHistory local_dose=*store_active_confirmation(&runtime.store);
+    assert(local_dose.valid && local_dose.id.device==runtime.boot.device &&
+           !same_id(group_dose,local_dose.id) && !store_active_manual_intent(&runtime.store)->pending &&
+           fake_mesh_notifications==notifications && fake_shared_calls==mesh_calls);
+    const unsigned after_confirm=offline_writes;
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_STALE && offline_writes==after_confirm);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    initialize_runtime_for(offline_io);
+    const StoreRecord *returned=&runtime.store.record;
+    assert(returned->shared.revision.number==group.shared.revision.number &&
+           returned->shared.revision.coordinator==peer &&
+           returned->history.revision.number==group.history.revision.number &&
+           returned->history.revision.coordinator==peer &&
+           same_id(returned->manual_intent.source,group.manual_intent.source) &&
+           returned->manual_intent.effective_utc.ms==group.manual_intent.effective_utc.ms &&
+           returned->pending_count==group.pending_count && returned->conflict_count==group.conflict_count &&
+           returned->last_confirmation.valid && same_id(returned->last_confirmation.id,group_dose) &&
+           returned->shared.medication_seconds==group.shared.medication_seconds &&
+           returned->shared.image_seconds==group.shared.image_seconds && returned->shared.rotation==group.shared.rotation &&
+           !memcmp(returned->bound_group,group.bound_group,sizeof(group.bound_group)));
+    assert(!runtime.store.offline_active &&
+           same_id(store_active_confirmation(&runtime.store)->id,group_dose));
+    if (follower) {
+        source.utc_ms+=1000;
+        source.monotonic_ms+=1000;
+        assert(app_preview_local_time(&source,14,50,&preview)==APP_OK);
+        event=(AppEvent){.kind=EVENT_SET_NEXT_LOCAL_TIME,.id={peer,2,6},.sender=peer,
+            .round=root.round,.parent_revision=root.revision,.occurred_at=source,
+            .coordinator_accepted=true,.value.local_time={14,50,preview.regular_utc,preview.effective_utc}};
+        assert(app_apply_event(&root,&event,&source,&effects)==APP_OK);
+        StateSnapshot later;
+        assert(app_make_snapshot(&root,&source,&later)==APP_OK);
+        received=(ClockSample){runtime.state.clock.monotonic_ms,runtime.boot_domain,
+                               source.utc_ms,true,CLOCK_SYNCHRONIZED};
+        event=(AppEvent){.kind=EVENT_ADOPT_SNAPSHOT,.id={peer,2,7},.sender=peer,
+            .round=runtime.state.round,.parent_revision=runtime.state.revision,.occurred_at=received,
+            .coordinator_accepted=true,.value.snapshot=&later};
+        assert(store_apply_event(&runtime.store,&runtime.state,&event,&received,false,&effects,&core)==STORE_OK &&
+               core==APP_OK && runtime.state.revision.number>group.history.revision.number &&
+               same_id(store_active_confirmation(&runtime.store)->id,group_dose));
+    }
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    (void)reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(store_active_confirmation(&runtime.store)->valid &&
+           same_id(store_active_confirmation(&runtime.store)->id,local_dose.id) &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    printf("Offline after persisted Mesh %s: local 14:40, three random images, one local dose, shared rejoin and local history PASS\n",
+           follower ? "follower" : "root");
+    committed_length=0;
+    offline_length=0;
+    runtime=(Runtime){0};
+}
+
+static void test_offline_domain_transactions(void)
+{
+    committed_length=offline_length=0;
+    const StoreBackend io=store_idf_offline_backend(NULL);
+    initialize_runtime_for(io);
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+
+    const unsigned before=writes;
+    offline_commit_unknown=true;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN &&
+           writes==before && offline_length==sizeof(offline_blob));
+    offline_commit_unknown=false;
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active && runtime.store.record.provision.network_mode==STORE_NETWORK_MESH_ONLY);
+
+    fail_commit_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active && runtime.store.record.provision.network_mode==STORE_NETWORK_MESH_ONLY);
+
+    commit_then_unknown_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN);
+    const int64_t soon=INT64_C(1792758300000);
+    ClockSample now=reopen_manual_deadline_for(soon,io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_OK &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    schedule_manual_due_test();
+    const int64_t deadline=store_active_manual_intent(&runtime.store)->effective_utc.ms;
+    assert(deadline==INT64_C(1792758600000));
+
+    initialize_runtime_for(io);
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
+    now=clock_sample(runtime.boot_domain);
+    const unsigned before_clock=offline_writes;
+    assert(!now.utc_valid);
+    restore_manual_if_ready(&runtime,&now);
+    assert(offline_writes==before_clock && store_active_manual_intent(&runtime.store)->pending);
+    now=reopen_manual_deadline_for(deadline,io);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.manual_restore_status==KATMED_RESTORE_EXPIRED &&
+           !store_active_manual_intent(&runtime.store)->pending &&
+           !runtime.state.alarm_active && !store_active_confirmation(&runtime.store)->valid);
+
+    schedule_manual_due_test(); /* At 14:30, this schedules the following day. */
+    const StoreManualIntent held=*store_active_manual_intent(&runtime.store);
+    fail_commit_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && same_id(store_active_manual_intent(&runtime.store)->source,held.source));
+    commit_then_unknown_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && !store_active_manual_intent(&runtime.store)->pending);
+
+    offline_read_failed=true;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_IO &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    const unsigned before_fault=offline_writes;
+    const UiRequest interval={.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=120};
+    assert(submit_ui(&runtime,&interval)==UI_SUBMIT_UNAVAILABLE && offline_writes==before_fault);
+    offline_read_failed=false;
+    offline_blob[0]^=1;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_CORRUPT &&
+           submit_ui(&runtime,&interval)==UI_SUBMIT_UNAVAILABLE && offline_writes==before_fault);
+    offline_blob[0]^=1;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK);
+    const uint32_t prior_images=runtime.state.settings.image_seconds;
+    KatmedConfigRequest web={.operation=KATMED_CONFIG_SAVE,.field=KATMED_CONFIG_IMAGE_HOURS,.value="2"};
+    config_revision(&runtime,web.revision);
+    KatmedConfigResponse response;
+    offline_commit_unknown=true;
+    config_execute(&runtime,&web,&response);
+    assert(response.status==KATMED_CONFIG_COMMIT_UNKNOWN && runtime.state.settings.image_seconds==prior_images);
+    offline_commit_unknown=false;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK && runtime.state.settings.image_seconds==7200 &&
+           runtime.store.record.shared.image_seconds==prior_images);
+    puts("Offline transactions: no authority before mode commit, uncertain entry/exit, no-clock/exact expiry, corrupt and unavailable are fail-closed PASS");
+    committed_length=offline_length=0;
+    runtime=(Runtime){0};
+}
+
+static void test_offline_domain_legacy(void)
+{
+    committed_length=offline_length=0;
+    initialize_offline_runtime();
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK && store_save_setup(&runtime.store,&offline)==STORE_OK);
+    schedule_manual_due_test(); /* Persist a real 15d/v16 explicitly marked intent. */
+    const StoreManualIntent legacy=runtime.store.record.manual_intent;
+    assert(legacy.pending && legacy.offline_local && committed[4]==16);
+    const StoreBackend io=store_idf_offline_backend(NULL);
+    fail_commit_on_write=writes+2; /* Power loss after local commit, before consuming the marked source. */
+    assert(store_open_with_offline(&runtime.store,(StoreBackend){NULL,test_read,test_write},io,
+        runtime.boot.device,(const uint8_t[32]){1,2,3},75,&(StoreRecovery){0})!=STORE_OK);
+    const unsigned first_migration=offline_writes;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK && offline_writes==first_migration &&
+           !runtime.store.record.manual_intent.pending &&
+           same_id(store_active_manual_intent(&runtime.store)->source,legacy.source) &&
+           store_active_manual_intent(&runtime.store)->effective_utc.ms==legacy.effective_utc.ms &&
+           !store_active_confirmation(&runtime.store)->valid);
+    initialize_runtime_for(io);
+    assert(offline_writes==first_migration &&
+           same_id(store_active_manual_intent(&runtime.store)->source,legacy.source));
+    puts("Offline v16 migration: bound explicit local provenance copied once, interrupted cleanup idempotent, no inferred dose PASS");
+    committed_length=offline_length=0;
+    runtime=(Runtime){0};
 }
 
 static void test_offline_deadline_provenance(void)
@@ -1845,12 +2181,28 @@ int main(int argc, char **argv)
     if (argc==2 && strcmp(argv[1],"offline_deadline_provenance")==0) {
         test_offline_deadline_provenance();return 0;
     }
+    if (argc==2 && strcmp(argv[1],"offline_after_mesh_follower")==0) {
+        test_offline_after_mesh(true);return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_after_mesh_root")==0) {
+        test_offline_after_mesh(false);return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_domain_transactions")==0) {
+        test_offline_domain_transactions();return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_domain_legacy")==0) {
+        test_offline_domain_legacy();return 0;
+    }
     assert(argc==1);
     test_offline_confirmations_do_not_fill_mesh_queue();
     test_offline_random_commits_without_mesh();
     test_offline_manual_deadline_preserves_guards();
     test_offline_deadline_restore();
     test_offline_deadline_provenance();
+    test_offline_after_mesh(true);
+    test_offline_after_mesh(false);
+    test_offline_domain_transactions();
+    test_offline_domain_legacy();
     Runtime setup={0};
     assert(start_setup_ap(&setup) && setup.setup_ap && setup_config_calls==1);
     test_runtime_setup_and_emergency();

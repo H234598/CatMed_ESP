@@ -193,7 +193,7 @@ bool local_manual_authority(const StoreManualIntent &intent, const StoreRecord &
            intent.revision.coordinator==record.device;
 }
 
-bool valid_manual_intent(const StoreManualIntent &v, const StoreRecord &record) {
+bool valid_intent(const StoreManualIntent &v, StateRevision revision, const uint8_t *group) {
     if (!v.pending) {
         if (v.offline_local || v.hour || v.minute || v.regular_utc.valid || v.regular_utc.ms ||
             v.effective_utc.valid || v.effective_utc.ms || v.revision.number ||
@@ -203,16 +203,18 @@ bool valid_manual_intent(const StoreManualIntent &v, const StoreRecord &record) 
         return true;
     }
     LocalDateTime local{};
-    return (!v.offline_local || local_manual_authority(v,record)) &&
-        v.hour<24 && v.minute<60 && v.regular_utc.valid &&
+    return v.hour<24 && v.minute<60 && v.regular_utc.valid &&
         v.effective_utc.valid && v.revision.coordinator!=0 &&
-        v.revision.number==record.shared.revision.number &&
-        v.revision.coordinator==record.shared.revision.coordinator &&
+        v.revision.number==revision.number && v.revision.coordinator==revision.coordinator &&
         valid_id(v.source) &&
         app_berlin_local_time(v.regular_utc.ms,&local)==APP_OK &&
         local.hour==v.hour && local.minute==v.minute &&
         app_berlin_local_time(v.effective_utc.ms,&local)==APP_OK &&
-        std::memcmp(v.bound_group,record.bound_group,sizeof(v.bound_group))==0;
+        std::memcmp(v.bound_group,group,sizeof(v.bound_group))==0;
+}
+bool valid_manual_intent(const StoreManualIntent &v, const StoreRecord &record) {
+    return (!v.offline_local || local_manual_authority(v,record)) &&
+           valid_intent(v,record.shared.revision,record.bound_group);
 }
 bool mesh_name_text(uint16_t index, char out[KATMED_DEVICE_NAME_MAX]) {
     if (!out || index == 0) return false;
@@ -662,6 +664,93 @@ StoreResult write_record(Store *store, const StoreRecord &next) {
 
 bool ready(const Store *store) { return store && store->open && !store->uncertain; }
 
+constexpr uint8_t kOfflineMagic[]={'K','M','O','F'};
+constexpr uint16_t kOfflineVersion=1;
+constexpr uint16_t kOfflineIntentEncoding=16;
+constexpr uint8_t kLocalGroup[16]={};
+
+bool offline_valid(const StoreOfflineRecord &value, uint64_t device) {
+    const auto &s=value.settings;
+    const auto &confirmation=value.last_confirmation;
+    const auto &intent=value.manual_intent;
+    return device && s.revision.coordinator==device && s.medication_seconds &&
+        s.image_seconds && s.rotation>=ROTATION_OFF && s.rotation<=ROTATION_RANDOM &&
+        valid_intent(intent,s.revision,kLocalGroup) &&
+        (!intent.pending || (intent.offline_local && intent.source.device==device)) &&
+        (confirmation.valid
+          ? valid_id(confirmation.id) && confirmation.id.device==device &&
+            valid_id(confirmation.round.origin) && confirmation.round.origin.device==device &&
+            confirmation.round.ordinal && valid_clock(confirmation.occurred_at)
+          : same_id(confirmation.id,EventId{}) && same_round(confirmation.round,AlarmRoundId{}) &&
+            same_clock(confirmation.occurred_at,ClockSample{}));
+}
+
+StoreResult decode_offline(const uint8_t *bytes, size_t length, uint64_t device,
+                           StoreOfflineRecord &value) {
+    if (!bytes || length<kHeaderSize || std::memcmp(bytes,kOfflineMagic,sizeof(kOfflineMagic)))
+        return STORE_CORRUPT;
+    Reader reader{bytes,length};
+    reader.position=sizeof(kOfflineMagic);
+    if (reader.u16()!=kOfflineVersion) return STORE_UNSUPPORTED;
+    if (length!=KATMED_STORE_OFFLINE_BLOB_SIZE || reader.u16()!=length ||
+        reader.u32()!=checksum(bytes+kHeaderSize,length-kHeaderSize) ||
+        reader.u64()!=device) return STORE_CORRUPT;
+    StoreOfflineRecord parsed{};
+    parsed.settings=get_settings(reader);
+    parsed.manual_intent=get_manual_intent(reader,kOfflineIntentEncoding);
+    parsed.last_confirmation=get_confirmation(reader);
+    if (!reader.good || reader.position!=length || !offline_valid(parsed,device))
+        return STORE_CORRUPT;
+    value=parsed;
+    return STORE_OK;
+}
+
+StoreResult read_offline(Store *store, StoreOfflineRecord &out) {
+    uint8_t bytes[KATMED_STORE_OFFLINE_BLOB_SIZE];
+    size_t length=sizeof(bytes);
+    const StoreBackend &backend=store->offline_backend;
+    const StoreResult read=backend.read(backend.context,bytes,&length);
+    return read==STORE_OK ? decode_offline(bytes,length,store->record.device,out) : read;
+}
+
+StoreResult write_offline(Store *store, const StoreOfflineRecord &value) {
+    uint8_t bytes[KATMED_STORE_OFFLINE_BLOB_SIZE];
+    if (!offline_valid(value,store->record.device)) return STORE_INVALID;
+    Writer writer{bytes,sizeof(bytes)};
+    writer.position=kHeaderSize;
+    writer.u64(store->record.device);
+    put_settings(writer,value.settings);
+    put_manual_intent(writer,value.manual_intent,kOfflineIntentEncoding);
+    put_confirmation(writer,value.last_confirmation);
+    if (!writer.good || writer.position!=sizeof(bytes)) return STORE_FULL;
+    Writer header{bytes,kHeaderSize};
+    header.bytes(kOfflineMagic,sizeof(kOfflineMagic));
+    header.u16(kOfflineVersion);
+    header.u16(sizeof(bytes));
+    header.u32(checksum(bytes+kHeaderSize,sizeof(bytes)-kHeaderSize));
+    const StoreBackend &backend=store->offline_backend;
+    store->offline_status=backend.write_commit(backend.context,bytes,sizeof(bytes));
+    if (store->offline_status==STORE_OK) store->offline=value;
+    return store->offline_status;
+}
+
+StoreOfflineRecord initial_offline(const StoreRecord &source, bool continue_offline) {
+    StoreOfflineRecord local{};
+    local.settings=source.shared;
+    local.settings.revision={0,source.device};
+    if (source.group_origin==STORE_GROUP_ORIGIN_FRESH_UNBOUND &&
+        source.last_confirmation.valid && !source.pending_count &&
+        source.last_confirmation.id.device==source.device &&
+        source.last_confirmation.round.origin.device==source.device)
+        local.last_confirmation=source.last_confirmation;
+    if (continue_offline && source.manual_intent.offline_local) {
+        local.manual_intent=source.manual_intent;
+        local.manual_intent.revision=local.settings.revision;
+        std::memset(local.manual_intent.bound_group,0,sizeof(local.manual_intent.bound_group));
+    }
+    return local;
+}
+
 void stage_provision(Store *store, const StoreProvision &provision) {
     store->staged=store->record;
     store->staged.provision=provision;
@@ -780,13 +869,14 @@ bool store_diagnostics(const Store *store, StoreDiagnostics *out) {
     return true;
 }
 
-StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
-                       const uint8_t catalog_id[KATMED_CATALOG_BYTES],
-                       uint32_t image_count, StoreRecovery *recovery) {
+static StoreResult open_store(Store *store, StoreBackend backend, StoreBackend offline,
+    uint64_t device, const uint8_t catalog_id[KATMED_CATALOG_BYTES], uint32_t image_count,
+    StoreRecovery *recovery) {
     if (!store || !backend.read || !backend.write_commit || !catalog_id || !recovery || device==0)
         return STORE_INVALID;
     *store=Store{};
     store->backend=backend;
+    store->offline_backend=offline;
     store->current_image_count=image_count;
     std::memcpy(store->current_catalog,catalog_id,KATMED_CATALOG_BYTES);
     size_t length=sizeof(store->scratch);
@@ -836,7 +926,33 @@ StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
         return store->last_error=read;
     }
     store->open=true;
-    return store_get_recovery(store,recovery);
+    /* Keep the active domain fixed until the requested mode-change reboot. */
+    store->offline_active=offline.read && explicit_offline(store->record);
+    if (store->offline_active) {
+        store->offline_status=read_offline(store,store->offline);
+        if (store->offline_status==STORE_NOT_FOUND)
+            (void)write_offline(store,initial_offline(store->record,true));
+        if (store->offline_status==STORE_OK && store->record.manual_intent.offline_local) {
+            store->staged=store->record;
+            store->staged.manual_intent=StoreManualIntent{};
+            const StoreResult consumed=write_record(store,store->staged);
+            if (consumed!=STORE_OK) return consumed;
+        }
+    }
+    return store_get_active_recovery(store,recovery);
+}
+
+StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
+                       const uint8_t catalog_id[KATMED_CATALOG_BYTES],
+                       uint32_t image_count, StoreRecovery *recovery) {
+    return open_store(store,backend,StoreBackend{},device,catalog_id,image_count,recovery);
+}
+
+StoreResult store_open_with_offline(Store *store, StoreBackend backend, StoreBackend offline,
+    uint64_t device, const uint8_t catalog_id[KATMED_CATALOG_BYTES], uint32_t image_count,
+    StoreRecovery *recovery) {
+    if (!offline.read || !offline.write_commit) return STORE_INVALID;
+    return open_store(store,backend,offline,device,catalog_id,image_count,recovery);
 }
 
 StoreResult store_get_recovery(const Store *store, StoreRecovery *recovery) {
@@ -857,6 +973,40 @@ StoreResult store_get_recovery(const Store *store, StoreRecovery *recovery) {
     r.language=store->record.language;
     *recovery=r;
     return STORE_OK;
+}
+
+const StoreManualIntent *store_active_manual_intent(const Store *store) {
+    static const StoreManualIntent empty{};
+    return store->offline_active
+        ? (store->offline_status==STORE_OK ? &store->offline.manual_intent : &empty)
+        : &store->record.manual_intent;
+}
+
+const StoreConfirmationHistory *store_active_confirmation(const Store *store) {
+    static const StoreConfirmationHistory empty{};
+    return store->offline_active
+        ? (store->offline_status==STORE_OK ? &store->offline.last_confirmation : &empty)
+        : &store->record.last_confirmation;
+}
+
+StoreResult store_get_active_recovery(const Store *store, StoreRecovery *recovery) {
+    const StoreResult result=store_get_recovery(store,recovery);
+    if (result!=STORE_OK || !store->offline_active) return result;
+    const auto &last=*store_active_confirmation(store);
+    recovery->shared=store->offline_status==STORE_OK ? store->offline.settings : app_default_settings();
+    recovery->has_last_confirmation=last.valid;
+    recovery->last_confirmation_id=last.id;
+    recovery->last_confirmed_round=last.round;
+    recovery->last_confirmation=last.occurred_at;
+    recovery->manual_intent=*store_active_manual_intent(store);
+    recovery->pending_count=0;
+    recovery->catalog_mismatch=store->current_image_count==0;
+    return STORE_OK;
+}
+
+bool store_import_offline_blob_valid(const uint8_t *bytes, size_t length, uint64_t device) {
+    StoreOfflineRecord record{};
+    return decode_offline(bytes,length,device,record)==STORE_OK;
 }
 
 StoreResult store_next_event_id(Store *store, EventId *id) {
@@ -880,7 +1030,7 @@ static StoreResult apply_event(Store *store, AppState *active, const AppEvent *e
                               AppEffects *effects, AppResult *core_result) {
     if (effects) *effects=AppEffects{};
     if (core_result) *core_result=APP_INVALID;
-    if (!ready(store) || !active || !event || !now) return STORE_UNAVAILABLE;
+    if (!ready(store) || store->offline_active || !active || !event || !now) return STORE_UNAVAILABLE;
     if (offline_manual &&
         (event->kind!=EVENT_SET_NEXT_LOCAL_TIME || !event->coordinator_accepted ||
          !explicit_offline(store->record) || event->sender!=store->record.device ||
@@ -947,6 +1097,64 @@ StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *ev
 StoreResult store_apply_offline_manual_due(Store *store, AppState *active,
     const AppEvent *event, const ClockSample *now, AppEffects *effects, AppResult *core_result) {
     return apply_event(store,active,event,now,false,true,effects,core_result);
+}
+
+StoreResult store_apply_active_event(Store *store, AppState *active, const AppEvent *event,
+    const ClockSample *now, bool queue_offline, AppEffects *effects, AppResult *core_result) {
+    if (!store || !store->offline_active)
+        return store_apply_event(store,active,event,now,queue_offline,effects,core_result);
+    if (effects) *effects=AppEffects{};
+    if (core_result) *core_result=APP_INVALID;
+    if (!ready(store) || !active || !event || !now || !explicit_offline(store->record) ||
+        active->revision.coordinator!=store->record.device) return STORE_UNAVAILABLE;
+
+    const StoreRecord &record=store->record;
+    switch (event->kind) {
+    case EVENT_TIME_SYNC:
+        /* Pure local time projection, still available during a local storage fault. */
+        break;
+    case EVENT_CONFIRM:
+    case EVENT_SET_MEDICATION_INTERVAL:
+    case EVENT_SET_IMAGE_INTERVAL:
+    case EVENT_SET_ROTATION_MODE:
+    case EVENT_SET_NEXT_LOCAL_TIME:
+    case EVENT_SET_IMAGE:
+        if (!event->coordinator_accepted || store->offline_status!=STORE_OK)
+            return STORE_UNAVAILABLE;
+        break;
+    default:
+        return STORE_INVALID;
+    }
+    if (event->sender!=record.device || event->id.device!=record.device ||
+        event->id.epoch!=record.epoch || event->id.sequence<2 ||
+        event->id.sequence>=record.next_sequence || queue_offline) return STORE_INVALID;
+
+    AppState candidate=*active;
+    AppEffects candidate_effects{};
+    const AppResult applied=app_apply_event(&candidate,event,now,&candidate_effects);
+    if (core_result) *core_result=applied;
+    if (applied==APP_DUPLICATE) return STORE_DUPLICATE;
+    if (applied==APP_STALE || applied==APP_CONFLICT) return STORE_STALE;
+    if (applied!=APP_OK) return STORE_INVALID;
+    if (candidate_effects.persistence_required) {
+        StoreOfflineRecord next=store->offline;
+        next.settings=candidate.settings;
+        if (event->kind==EVENT_CONFIRM)
+            next.last_confirmation=confirmation_from_state(candidate);
+        if (event->kind==EVENT_SET_NEXT_LOCAL_TIME) {
+            next.manual_intent=intent_from_state(candidate,record);
+            next.manual_intent.offline_local=next.manual_intent.pending;
+            std::memset(next.manual_intent.bound_group,0,sizeof(next.manual_intent.bound_group));
+        } else if (event->kind==EVENT_SET_MEDICATION_INTERVAL || event->kind==EVENT_CONFIRM) {
+            next.manual_intent=StoreManualIntent{};
+        } else if (next.manual_intent.pending) next.manual_intent.revision=candidate.settings.revision;
+        const StoreResult result=write_offline(store,next);
+        if (result!=STORE_OK) return result;
+    }
+    *active=candidate;
+    candidate_effects.broadcast_required=false;
+    if (effects) *effects=candidate_effects;
+    return STORE_OK;
 }
 
 /* Commit the angle and its override together, even when the angle is equal.
@@ -1016,6 +1224,14 @@ StoreResult store_set_language(Store *store, uint8_t language) {
 
 StoreResult store_clear_manual_intent(Store *store) {
     if (!ready(store)) return STORE_UNAVAILABLE;
+    if (store->offline_active) {
+        if (!explicit_offline(store->record) || store->offline_status!=STORE_OK)
+            return STORE_UNAVAILABLE;
+        if (!store->offline.manual_intent.pending) return STORE_DUPLICATE;
+        StoreOfflineRecord next=store->offline;
+        next.manual_intent=StoreManualIntent{};
+        return write_offline(store,next);
+    }
     if (!store->record.manual_intent.pending)
         return store->last_error=STORE_DUPLICATE;
     store->staged=store->record;
@@ -1496,8 +1712,17 @@ StoreResult store_save_setup(Store *store, const StoreProvision *wanted) {
     if (binding && different && !first &&
         (has_group_state(store->record) || (store->record.group_origin==STORE_GROUP_ORIGIN_FIRST_BOUND &&
         !store->record.provision.configured))) return store->last_error=STORE_STALE;
+    if (store->record.next_sequence==UINT64_MAX) return STORE_FULL;
+    if (!binding && !explicit_offline(store->record) && store->offline_backend.read) {
+        StoreOfflineRecord next{};
+        const StoreResult read=read_offline(store,next);
+        if (read==STORE_NOT_FOUND) next=initial_offline(store->record,false);
+        else if (read!=STORE_OK) return store->last_error=read;
+        next.manual_intent=StoreManualIntent{};
+        const StoreResult staged=write_offline(store,next);
+        if (staged!=STORE_OK) return store->last_error=staged;
+    }
     stage_provision(store,p);
-    if (store->staged.next_sequence==UINT64_MAX) return STORE_FULL;
     ++store->staged.next_sequence; /* Same-record CAS invalidation for an explicit setup save. */
     if (p.network_mode==STORE_NETWORK_ONLINE && store->staged.wifi_profile_count==0) {
         StoreWifiProfile &profile=store->staged.wifi_profiles[0];

@@ -5,34 +5,68 @@
 #include "katmed_nvs_init.h"
 #include "katmed_source_export.h"
 
-static StoreResult idf_read(void *context, uint8_t *buffer, size_t *length)
+static StoreResult read_key(void *context, const char *key, uint8_t *buffer, size_t *length)
 {
     StoreIdfNvs *nvs = (StoreIdfNvs *)context;
     if (!nvs || !nvs->opened || !buffer || !length) return STORE_INVALID;
     size_t available = 0;
-    esp_err_t err = nvs_get_blob(nvs->handle, "state", NULL, &available);
+    esp_err_t err = nvs_get_blob(nvs->handle, key, NULL, &available);
     if (err == ESP_ERR_NVS_NOT_FOUND) return STORE_NOT_FOUND;
     if (err != ESP_OK) return STORE_IO;
     if (available == 0 || available > *length) return STORE_CORRUPT;
-    err = nvs_get_blob(nvs->handle, "state", buffer, &available);
+    err = nvs_get_blob(nvs->handle, key, buffer, &available);
     if (err != ESP_OK) return STORE_IO;
     *length = available;
     return STORE_OK;
 }
 
-static StoreResult idf_write_commit(void *context, const uint8_t *buffer, size_t length)
+static StoreResult write_key(void *context, const char *key, const uint8_t *buffer, size_t length)
 {
     StoreIdfNvs *nvs = (StoreIdfNvs *)context;
     if (!nvs || !nvs->opened || !buffer || length == 0 ||
         length > KATMED_STORE_BLOB_MAX) return STORE_INVALID;
     if (!katmed_source_writer_enter()) return STORE_UNAVAILABLE;
-    esp_err_t err = nvs_set_blob(nvs->handle, "state", buffer, length);
+    esp_err_t err = nvs_set_blob(nvs->handle, key, buffer, length);
     StoreResult result = STORE_OK;
     if (err == ESP_ERR_NVS_NOT_ENOUGH_SPACE) result = STORE_FULL;
     else if (err != ESP_OK) result = STORE_IO;
     else if (nvs_commit(nvs->handle) != ESP_OK) result = STORE_COMMIT_UNKNOWN;
     katmed_source_writer_leave();
     return result;
+}
+
+static StoreResult idf_read(void *context, uint8_t *buffer, size_t *length)
+{
+    return read_key(context,"state",buffer,length);
+}
+
+static StoreResult idf_write_commit(void *context, const uint8_t *buffer, size_t length)
+{
+    return write_key(context,"state",buffer,length);
+}
+
+static StoreResult offline_read(void *context, uint8_t *buffer, size_t *length)
+{
+    const StoreIdfNvs *nvs=context;
+    if (!nvs || !nvs->opened || !buffer || !length) return STORE_INVALID;
+    nvs_type_t type;
+    const esp_err_t status=nvs_find_key(nvs->handle,KATMED_STORE_OFFLINE_KEY,&type);
+    if (status==ESP_ERR_NVS_NOT_FOUND) return STORE_NOT_FOUND;
+    if (status!=ESP_OK) return STORE_IO;
+    if (type!=NVS_TYPE_BLOB) return STORE_CORRUPT;
+    const StoreResult read=read_key(context,KATMED_STORE_OFFLINE_KEY,buffer,length);
+    return read==STORE_NOT_FOUND ? STORE_CORRUPT : read;
+}
+
+static StoreResult offline_write(void *context, const uint8_t *buffer, size_t length)
+{
+    if (length!=KATMED_STORE_OFFLINE_BLOB_SIZE) return STORE_INVALID;
+    return write_key(context,KATMED_STORE_OFFLINE_KEY,buffer,length);
+}
+
+StoreBackend store_idf_offline_backend(StoreIdfNvs *nvs)
+{
+    return (StoreBackend){.context=nvs,.read=offline_read,.write_commit=offline_write};
 }
 
 StoreResult store_idf_open_backend(StoreIdfNvs *nvs, StoreBackend *backend)

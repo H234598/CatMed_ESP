@@ -562,6 +562,7 @@ static void tick_shared(Runtime *rt, const ClockSample *now)
         rt->state.catalog_mismatch || rt->state.image_count == 0 ||
         rt->state.revision.number == UINT64_MAX || !rt->store_ready ||
         rt->reboot_required || rt->shared_pending ||
+        (rt->store.offline_active && rt->store.offline_status!=STORE_OK) ||
         !rt->store.record.provision.configured ||
         store_get_status(&rt->store, NULL, NULL, NULL) != STORE_OK ||
         (!offline_local && (!rt->mesh_started || !katmed_mesh_is_coordinator()))) return;
@@ -584,7 +585,7 @@ static void tick_shared(Runtime *rt, const ClockSample *now)
     };
     AppEffects committed_effects;
     AppResult core_result;
-    if (store_apply_event(&rt->store, &rt->state, &event, now, false,
+    if (store_apply_active_event(&rt->store, &rt->state, &event, now, false,
                          &committed_effects, &core_result) == STORE_OK && rt->mesh_started)
         katmed_mesh_notify_local_commit();
 }
@@ -722,7 +723,7 @@ static bool apply_time_sample(Runtime *rt, const ClockSample *sample)
     };
     AppEffects effects;
     AppResult core_result;
-    return store_apply_event(&rt->store, &rt->state, &event, &now, false,
+    return store_apply_active_event(&rt->store, &rt->state, &event, &now, false,
                              &effects, &core_result) == STORE_OK;
 }
 
@@ -843,13 +844,16 @@ static void publish_ui_owner_state(Runtime *rt, bool entering_render)
             next.setup_dismissed=rt->store.record.setup_dismissed;
             next.manual_clock_required=(next.configured && rt->store.record.provision.network_mode!=STORE_NETWORK_ONLINE) ||
                 (!next.configured && next.setup_dismissed && !next.setup_open);
-            next.divergent=store_durable_divergent(&rt->store);
+            if (rt->store.offline_active) {
+                next.pending=0;
+                next.ready=next.ready && rt->store.offline_status==STORE_OK;
+            } else next.divergent=store_durable_divergent(&rt->store);
             StoreRecovery recovery;
-            if(store_get_recovery(&rt->store,&recovery)==STORE_OK && recovery.has_last_confirmation){
+            if(store_get_active_recovery(&rt->store,&recovery)==STORE_OK && recovery.has_last_confirmation){
                 next.has_confirmation=true;next.confirmation=recovery.last_confirmation;
             }
             uint8_t count=0;
-            if(store_conflict_count(&rt->store,&count)==STORE_OK) for(size_t i=0;i<count && i<KATMED_STORE_CONFLICT_MAX;++i){
+            if(!rt->store.offline_active && store_conflict_count(&rt->store,&count)==STORE_OK) for(size_t i=0;i<count && i<KATMED_STORE_CONFLICT_MAX;++i){
                 StorePendingConfirm entry;
                 if(store_conflict_at(&rt->store,i,&entry)!=STORE_OK)break;
                 next.conflict[next.conflicts++]=(UiConflict){entry.id,entry.round,entry.occurred_at};
@@ -1083,6 +1087,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         const bool offline = rt->store.record.provision.configured &&
             rt->store.record.provision.network_mode == STORE_NETWORK_OFFLINE;
         if (offline && (rt->mesh_started || rt->shared_pending ||
+                        (rt->store.offline_active && rt->store.offline_status!=STORE_OK) ||
                         rt->state.revision.coordinator != rt->boot.device))
             return UI_SUBMIT_UNAVAILABLE;
         /* Intentional Offline has durable local authority, not a Mesh outbox. */
@@ -1107,7 +1112,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         };
         AppEffects effects;
         AppResult core_result = APP_INVALID;
-        const StoreResult result = store_apply_event(&rt->store, &rt->state,
+        const StoreResult result = store_apply_active_event(&rt->store, &rt->state,
             &event, &now, !coordinator, &effects, &core_result);
         if (result == STORE_OK) {
             if (rt->mesh_started) katmed_mesh_notify_local_commit();
@@ -1126,6 +1131,8 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         request->kind == UI_REQUEST_SET_IMAGE_SECONDS ||
         request->kind == UI_REQUEST_SET_ROTATION_MODE;
     const bool offline=rt->store.record.provision.configured && rt->store.record.provision.network_mode==STORE_NETWORK_OFFLINE;
+    if (rt->store.offline_active && rt->store.offline_status!=STORE_OK)
+        return UI_SUBMIT_UNAVAILABLE;
     bool standalone=(local_interval_or_rotation ||
         (offline && request->kind==UI_REQUEST_SET_NEXT_LOCAL_TIME)) && !rt->mesh_started &&
         (offline || (!rt->store.record.provision.configured && rt->store.record.group_origin==STORE_GROUP_ORIGIN_FRESH_UNBOUND)) &&
@@ -1176,10 +1183,10 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
          * transport/confirmation queue and no relaxation of Core guards. */
         event.coordinator_accepted = true;
         AppResult core_result = APP_INVALID;
-        const StoreResult result = kind==EVENT_SET_NEXT_LOCAL_TIME
+        const StoreResult result = kind==EVENT_SET_NEXT_LOCAL_TIME && !rt->store.offline_active
             ? store_apply_offline_manual_due(&rt->store, &rt->state, &event, &now,
                                              &effects, &core_result)
-            : store_apply_event(&rt->store, &rt->state, &event, &now, false,
+            : store_apply_active_event(&rt->store, &rt->state, &event, &now, false,
                                 &effects, &core_result);
         return result==STORE_OK ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
     }
@@ -1257,7 +1264,7 @@ static void config_revision(const Runtime *rt, char out[KATMED_CONFIG_REVISION_M
         hash=config_mix(hash,d.brightness);hash=config_mix(hash,d.night_enabled);
         hash=config_mix(hash,d.night_start);hash=config_mix(hash,d.night_end);}
     hash = config_mix(hash, (uint64_t)rt->local.clock_style);
-    hash = config_mix(hash, (uint64_t)rt->store.record.manual_intent.pending);
+    hash = config_mix(hash, (uint64_t)store_active_manual_intent(&rt->store)->pending);
     hash = config_mix(hash, rt->time.utc_known);
     hash = config_mix(hash, rt->time.anchor_monotonic_ms);
     hash = config_mix(hash, (uint64_t)rt->time.anchor_utc_ms);
@@ -1318,9 +1325,8 @@ static void config_snapshot(const Runtime *rt, KatmedConfigSnapshot *out)
     out->rotation=rt->state.settings.rotation;
     out->restore_status=rt->state.start_reason==START_MANUAL ?
         KATMED_RESTORE_NONE : rt->manual_restore_status;
-    if (rt->store.record.manual_intent.pending &&
-        rt->state.start_reason!=START_MANUAL) {
-        const StoreManualIntent *intent=&rt->store.record.manual_intent;
+    const StoreManualIntent *intent=store_active_manual_intent(&rt->store);
+    if (intent->pending && rt->state.start_reason!=START_MANUAL) {
         config_write_hhmm(out->next_due_hhmm,intent->hour,intent->minute);
         out->next_due_state=KATMED_DUE_PAUSED_BOOT;
     } else if (!rt->state.alarm_active && rt->state.deadline.effective_utc.valid) {
@@ -1447,7 +1453,7 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         AlarmAnimation animation;
         if(response->ha.alarm_active && app_alarm_animation(&rt->state,&clock,&animation)==APP_OK) response->ha.alarm_severity=(uint8_t)animation.color+1u;
         response->ha.next_due_ms=clock.utc_valid && rt->state.deadline.effective_utc.valid ? rt->state.deadline.effective_utc.ms : 0;
-        const StoreConfirmationHistory *last=&rt->store.record.last_confirmation;
+        const StoreConfirmationHistory *last=store_active_confirmation(&rt->store);
         response->ha.last_dose_known=last->valid;
         response->ha.last_dose_ms=last->valid && last->occurred_at.utc_valid ? last->occurred_at.utc_ms : 0;
         response->ha.emergency_button_sequence=rt->emergency_button_sequence;
@@ -1679,8 +1685,9 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         response->status=KATMED_CONFIG_PENDING;
     else if (result==UI_SUBMIT_STALE) response->status=KATMED_CONFIG_STALE;
     else if (result==UI_SUBMIT_REJECTED) response->status=KATMED_CONFIG_INVALID;
-    else response->status=rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN :
-        KATMED_CONFIG_UNAVAILABLE;
+    else response->status=rt->store.uncertain ||
+        (rt->store.offline_active && rt->store.offline_status==STORE_COMMIT_UNKNOWN)
+        ? KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_UNAVAILABLE;
 }
 
 static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
@@ -1694,9 +1701,9 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
         }
         return;
     }
+    const StoreManualIntent intent=*store_active_manual_intent(&rt->store);
     if (!rt->store_ready || rt->manual_restore_attempted || rt->reboot_required ||
-        !rt->store.record.manual_intent.pending || !now->utc_valid) return;
-    const StoreManualIntent intent=rt->store.record.manual_intent;
+        !intent.pending || !now->utc_valid) return;
     /* A coordinator may have committed our timed-out request while its ACK
      * was lost. A matching durable snapshot proves adoption without another
      * event; otherwise retries use the same EventId for deduplication. */
@@ -1707,8 +1714,8 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
         rt->manual_restore_retry=false;
         return;
     }
-    if (memcmp(intent.bound_group,rt->store.record.bound_group,
-               sizeof(intent.bound_group))!=0 ||
+    if ((!rt->store.offline_active && memcmp(intent.bound_group,rt->store.record.bound_group,
+               sizeof(intent.bound_group))!=0) ||
         intent.revision.number!=rt->state.settings.revision.number ||
         intent.revision.coordinator!=rt->state.settings.revision.coordinator) {
         if (store_clear_manual_intent(&rt->store)==STORE_OK) {
@@ -2962,7 +2969,8 @@ void app_main(void)
     const StoreResult backend_result = store_idf_open_backend(&runtime.nvs, &backend);
     StoreResult open_result = backend_result;
     if (backend_result == STORE_OK) {
-        open_result = store_open(&runtime.store, backend, runtime.boot.device,
+        open_result = store_open_with_offline(&runtime.store, backend,
+            store_idf_offline_backend(&runtime.nvs), runtime.boot.device,
             katmed_images_catalog_sha256(), image_count, &recovery);
         if (open_result == STORE_OK) {
             runtime.store_ready = true;
@@ -3002,7 +3010,7 @@ void app_main(void)
         board_deinit();
         return;
     }
-    runtime.state.divergent = store_durable_divergent(&runtime.store);
+    runtime.state.divergent = !runtime.store.offline_active && store_durable_divergent(&runtime.store);
     startup_heap_sample("after_store_app");
     if(esp_reset_reason()==ESP_RST_POWERON) manual_clock_marker=0;
     else if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready && runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
