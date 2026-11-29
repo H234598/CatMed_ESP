@@ -40,7 +40,7 @@ class MigrationContract(unittest.TestCase):
                         "-lz", "-o", str(cls.codec)], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.fixture, cls.offline_fixture = (
-            subprocess.run([str(cls.codec), mode], check=True, stdout=subprocess.PIPE).stdout
+            subprocess.run([str(cls.codec), mode], check=True, stdout=subprocess.PIPE).stdout  # nosec B603 - Same-run private codec; two fixed synthetic selectors.
             for mode in ("synthetic-fixture", "synthetic-offline-fixture")
         )
         cls.v11_fixture = subprocess.run([str(cls.codec), "synthetic-v11-fixture"], check=True,

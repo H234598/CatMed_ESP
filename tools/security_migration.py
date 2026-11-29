@@ -15,8 +15,9 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+OFFLINE_STATE_PATH = "nvs/katmed/offline_state"
 STATIC = {
-    "nvs/katmed/state", "nvs/katmed/mesh_history", "nvs/katmed/offline_state",
+    "nvs/katmed/state", "nvs/katmed/mesh_history", OFFLINE_STATE_PATH,
     "nvs/katmed_web/auth", "nvs/katmed_web/identity",
     "nvs/katmed_reset/journal",
     "nvs/netif_ip_info/WIFI_AP_DEF", "nvs/netif_ip_info/WIFI_AP__check",
@@ -141,7 +142,7 @@ def validated_state(files, bridge):
     if history is None:
         history = b""
     request = struct.pack("<I", len(state)) + state + struct.pack("<I", len(history)) + history
-    offline = files.get("nvs/katmed/offline_state")
+    offline = files.get(OFFLINE_STATE_PATH)
     if offline is not None:
         if not offline or len(offline) > MAX_NVS_RECORD:
             raise Invalid()

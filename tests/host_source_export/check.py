@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     offline = Path(base) / "offline.bin"
     for output, mode in ((fixture, "synthetic-fixture"), (offline, "synthetic-offline-fixture")):
         with output.open("wb") as stream:
-            subprocess.run([str(codec), mode], check=True, stdout=stream)
+            subprocess.run([str(codec), mode], check=True, stdout=stream)  # nosec B603 - Same-run private codec; two fixed synthetic selectors.
     logical = Path(base) / "logical"
     for name in ("nvs/katmed", "nvs/katmed_web", "nvs/katmed_reset",
                  "nvs/netif_ip_info",
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     ]
     env = {"PATH": "/usr/bin:/bin", "TMPDIR": base}
     subprocess.run(command, check=True, cwd=base, env=env)  # nosec B603 - Verified system compiler, fixed flags, validated source path.
-    subprocess.run([str(binary), str(fixture), str(logical), str(offline)], check=True)
+    subprocess.run([str(binary), str(fixture), str(logical), str(offline)], check=True)  # nosec B603 - Private compiled fixture with three test-owned paths.
     after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert before == after
     for path, data in before.items():
@@ -93,7 +93,8 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
                     "--source", str(logical), "--output", str(package)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (package / "manifest.json").is_file()
-    assert (package / "nvs/katmed/offline_state").read_bytes() == offline.read_bytes()
+    if (package / "nvs/katmed/offline_state").read_bytes() != offline.read_bytes():
+        raise RuntimeError("Exported offline state differs from the synthetic input")
     for key, value in bridge.items():
         assert (package / "nvs/netif_ip_info" / key).read_bytes() == value
 print("source adapter to host package: read-only contract passed")
