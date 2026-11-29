@@ -82,8 +82,9 @@ typedef struct {
     lv_obj_t *brightness_slider, *brightness_percent;
     bool brightness_dragging, brightness_pending, brightness_syncing, slider_contact, lv_slider_contact;
     lv_obj_t *style_dialog, *style_title, *style_options[3];
-    uint32_t image_id;
-    bool image_selected;
+    uint32_t image_target;
+    uint64_t image_retry_ms;
+    bool image_requested;
     Orientation image_orientation;
     int16_t width, height;
     Orientation screen_orientation;
@@ -2033,7 +2034,8 @@ static void build_screen(int16_t width, int16_t height)
     lv_obj_set_style_bg_opa(ui.fallback, LV_OPA_COVER, 0);
     lv_obj_set_style_text_align(ui.fallback, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(ui.fallback);
-    ui.image_selected = false;
+    ui.image_requested = false;
+    ui.image_retry_ms = 0;
     ui.alarm_bar = lv_obj_create(ui.screen);
     int alarm_y = height == 240 ? 30 : height == 320 ? 40 : 22;
     int alarm_end = height == 240 ? 210 : height == 320 ? 280 : 151;
@@ -2981,13 +2983,24 @@ void ui_render(const AppState *state, const LocalSettings *local,
     const uint32_t image_id = ui.services.display_image
         ? ui.services.display_image(ui.services.context, state->image_id)
         : state->image_id;
-    if (!ui.image_selected || ui.image_id != image_id || ui.image_orientation != local->orientation) {
+    const bool new_target = !ui.image_requested || ui.image_target != image_id ||
+                            ui.image_orientation != local->orientation;
+    const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
+                           !state->alarm_active && state->settings.rotation != ROTATION_OFF;
+    if (new_target || retry_due) {
+        ui.image_retry_ms = 0;
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
                                                          local->orientation);
-        if (status != KATMED_IMAGE_OK && (image_id & KATMED_DISPLAY_LOCAL_IMAGE))
+        if (status != KATMED_IMAGE_OK && (image_id & KATMED_DISPLAY_LOCAL_IMAGE)) {
             katmed_images_present(ui.background, ui.fallback, state->image_id, local->orientation);
-        ui.image_id = image_id;
-        ui.image_selected = true;
+            /* An unavailable decoder open and a corrupt image can both
+             * report IO_ERROR. Retry that ambiguous status only once. */
+            if (status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY ||
+                (new_target && status == KATMED_IMAGE_IO_ERROR))
+                ui.image_retry_ms = clock->monotonic_ms + 1000;
+        }
+        ui.image_target = image_id;
+        ui.image_requested = true;
         ui.image_orientation = local->orientation;
     }
     UiNetworkStatus policy={0};

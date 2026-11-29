@@ -349,7 +349,7 @@ KatmedImageStatus katmed_images_select(uint32_t logical_index, Orientation orien
 #ifdef ESP_PLATFORM
         KatmedUserImageInfo info;
         KatmedImageStatus status = logical_index & KATMED_DISPLAY_LOCAL_IMAGE
-            ? katmed_image_store_get(logical_index & ~KATMED_DISPLAY_LOCAL_IMAGE, &info)
+            ? katmed_image_store_get_for_display(logical_index & ~KATMED_DISPLAY_LOCAL_IMAGE, &info)
             : katmed_image_store_list(logical_index - KATMED_IMAGE_COUNT, &info);
         if(status != KATMED_IMAGE_OK) {
             out->status = status;

@@ -176,10 +176,17 @@ static uint16_t test_image[320 * 320];
 static lv_image_dsc_t image_dsc;
 
 static unsigned image_orientations_seen;
+static unsigned local_image_attempts;
+static uint32_t last_presented_image;
+static KatmedImageStatus local_image_failure;
 KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback,
                                         uint32_t image_id, Orientation orientation)
 {
-    (void)image_id;
+    if (image_id & KATMED_DISPLAY_LOCAL_IMAGE) {
+        ++local_image_attempts;
+        if (local_image_failure != KATMED_IMAGE_OK) return local_image_failure;
+    }
+    last_presented_image = image_id;
     assert(orientation >= ORIENTATION_0 && orientation <= ORIENTATION_270);
     image_orientations_seen|=1u<<orientation;
     int width = lv_display_get_horizontal_resolution(lv_display_get_default());
@@ -2138,8 +2145,83 @@ static int check_mesh_welcome_layout(int width, int height)
     return 0;
 }
 
+static uint32_t selected_test_upload(void *context, uint32_t standard)
+{
+    (void)standard;
+    return *(const uint32_t *)context;
+}
+
+static int check_local_image_retry(void)
+{
+    lv_init();
+    lv_display_t *display = lv_display_create(240, 240);
+    assert(display);
+    uint32_t selected = KATMED_DISPLAY_LOCAL_IMAGE | 42;
+    const UiServices services = {.context = &selected, .display_image = selected_test_upload};
+    ui_set_services(&services);
+    AppState state = {.settings.rotation = ROTATION_NAME_ORDER, .image_id = 3};
+    LocalSettings local = {.orientation = ORIENTATION_0, .clock_style = DIGITAL_LARGE};
+    ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
+    local_image_failure = KATMED_IMAGE_UNAVAILABLE;
+    ui_render(&state, &local, BACKGROUND, &clock);
+    assert(last_presented_image == 3 && local_image_attempts == 1);
+    local_image_failure = KATMED_IMAGE_OK;
+    clock.monotonic_ms += 50;
+    ui_render(&state, &local, BACKGROUND, &clock);
+    assert(last_presented_image == 3 && local_image_attempts == 1);
+    clock.monotonic_ms += 950;
+    ui_render(&state, &local, BACKGROUND, &clock);
+    const bool recovered = last_presented_image == selected && local_image_attempts == 2;
+    printf("UI local image: attempts=%u fallback=%u same-id recovered=%u after 1000ms\n",
+           local_image_attempts, state.image_id, (unsigned)recovered);
+    if (recovered) {
+        selected = KATMED_DISPLAY_LOCAL_IMAGE | 43;
+        local_image_failure = KATMED_IMAGE_IO_ERROR;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 3);
+        for (unsigned i = 0; i < 100; ++i) {
+            clock.monotonic_ms += 50;
+            ui_render(&state, &local, BACKGROUND, &clock);
+        }
+        assert(last_presented_image == 3 && local_image_attempts == 4);
+        selected = KATMED_DISPLAY_LOCAL_IMAGE | 44;
+        local_image_failure = KATMED_IMAGE_NOT_FOUND;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 5);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 5);
+        puts("UI retry: persistent IO bounded, missing upload stays on standard fallback PASS");
+        selected = KATMED_DISPLAY_LOCAL_IMAGE | 45;
+        local_image_failure = KATMED_IMAGE_BUSY;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 7);
+        state.settings.rotation = ROTATION_OFF;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 7);
+        state.settings.rotation = ROTATION_NAME_ORDER;
+        state.alarm_active = true;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == 3 && local_image_attempts == 7);
+        state.alarm_active = false;
+        local_image_failure = KATMED_IMAGE_OK;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == selected && local_image_attempts == 8);
+        puts("UI retry: clear transient condition retried at cadence and paused by rotation off or alarm PASS");
+    }
+    lv_display_delete(display);
+    lv_deinit();
+    return recovered ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "local-image-retry") == 0)
+        return check_local_image_retry();
     if (argc == 4 && strcmp(argv[1], "mesh-welcome-layout") == 0)
         return check_mesh_welcome_layout(atoi(argv[2]), atoi(argv[3]));
 #if defined(KATMED_SURFACE_ALLOC_ACCOUNTING) && LV_MEM_SIZE == (34 * 1024U)

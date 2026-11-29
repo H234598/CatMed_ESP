@@ -80,6 +80,7 @@ typedef struct {
     uint64_t sampled_ms;
     uint64_t remaining_ms;
     uint64_t inventory_retry_ms;
+    uint64_t pick_retry_ms;
     uint32_t generation;
     uint32_t inventory_attempted;
     uint32_t uploads;
@@ -632,6 +633,7 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
     if (!playback->uploads || state->catalog_mismatch || !state->image_count) {
         playback->selection = state->image_id;
         playback->armed = false;
+        playback->pick_retry_ms = 0;
         return;
     }
     if (now->domain != state->clock.domain || now->monotonic_ms < playback->sampled_ms) return;
@@ -644,6 +646,7 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
         playback->rotation = state->settings.rotation;
         playback->remaining_ms = state->image_remaining_ms;
         playback->sampled_ms = now->monotonic_ms;
+        playback->pick_retry_ms = 0;
     }
     /* Seed from the accepted interval and remaining time. A follower can
      * finish its local cycle while the next shared random choice is in flight. */
@@ -656,13 +659,16 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
         playback->remaining_ms -= elapsed;
         return;
     }
+    const bool retrying = playback->pick_retry_ms != 0;
+    if (retrying && now->monotonic_ms < playback->pick_retry_ms) return;
+    playback->pick_retry_ms = 0;
     playback->remaining_ms = (uint64_t)playback->interval * 1000;
     local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
         ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
     const uint32_t standard = state->image_count;
     if (!local && playback->selection >= standard) playback->selection = state->image_id;
     const bool random = state->settings.rotation == ROTATION_RANDOM;
-    if (random) {
+    if (!retrying && random) {
         const uint32_t available_standard = standard - (local == 0);
         uint32_t index = esp_random() % (available_standard + playback->uploads - (local != 0));
         if (index < available_standard) {
@@ -670,13 +676,20 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
             playback->selection = index;
             return;
         }
-    } else if (!local && playback->selection + 1 < standard) {
+    } else if (!retrying && !local && playback->selection + 1 < standard) {
         ++playback->selection;
         return;
     }
     KatmedLocalImageInventory inventory;
-    if (katmed_image_store_local_pick(local, random, random ? esp_random() : 0,
-                                      &inventory) != KATMED_IMAGE_OK) return;
+    const KatmedImageStatus status = katmed_image_store_local_pick(
+        local, random, random ? esp_random() : 0, &inventory);
+    if (status == KATMED_IMAGE_UNAVAILABLE) {
+        /* Preserve this due local pick while the Store is temporarily gated. */
+        playback->remaining_ms = 0;
+        playback->pick_retry_ms = now->monotonic_ms + 1000;
+        return;
+    }
+    if (status != KATMED_IMAGE_OK) return;
     playback->selection = inventory.selected ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.selected :
                           random ? state->image_id : 0;
 }

@@ -88,7 +88,7 @@ BoardResult board_read_touch(BoardTouch *touch)
 KatmedImageStatus katmed_images_mount_partition(void) { return KATMED_IMAGE_UNAVAILABLE; }
 void katmed_images_unmount(void) {}
 void katmed_images_register_lvgl_fs(void) {}
-uint32_t katmed_images_count(void) { return 0; }
+uint32_t katmed_images_builtin_count(void) { return KATMED_STANDARD_IMAGE_COUNT; }
 const uint8_t *katmed_images_catalog_sha256(void)
 {
     static const uint8_t catalog[KATMED_CATALOG_BYTES] = {1, 2, 3};

@@ -460,12 +460,24 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index,
     return katmed_image_store_get(CATALOG_CACHE_ID_FLAG | (index << 1u) | profile, out);
 }
 
-KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
+static KatmedImageStatus get_image(uint32_t id, KatmedUserImageInfo *out,
+                                   KatmedImageStatus not_admitted)
 {
-    if (id == 0u || out == NULL || !enter_store()) return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || out == NULL) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return not_admitted;
     KatmedImageStatus result = file_info_locked(id, out);
     leave_store();
     return result;
+}
+
+KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
+{
+    return get_image(id, out, KATMED_IMAGE_BAD_ID);
+}
+
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out)
+{
+    return get_image(id, out, KATMED_IMAGE_UNAVAILABLE);
 }
 
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)

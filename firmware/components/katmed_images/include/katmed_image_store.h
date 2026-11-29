@@ -81,6 +81,8 @@ KatmedImageStatus katmed_image_store_seek(KatmedImageReader reader,
 KatmedImageStatus katmed_image_store_close_read(KatmedImageReader reader);
 
 KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out);
+/* The display can retry an unavailable lookup without treating the ID as invalid. */
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_remove(uint32_t id);
 KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out);

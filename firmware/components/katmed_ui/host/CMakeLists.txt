@@ -264,6 +264,8 @@ target_link_options(check_ui_refinement_mesh PRIVATE -Wl,--gc-sections)
 target_link_libraries(check_ui_refinement_mesh PRIVATE lvgl m z -l:libcrypto.so.3)
 add_test(NAME ui_refinement_real_mesh COMMAND check_ui_refinement_mesh)
 add_test(NAME ui_refinement_local_playback COMMAND check_ui_refinement_mesh local-playback)
+add_test(NAME ui_local_pick_retry COMMAND check_ui_refinement_mesh local-pick-retry)
+add_test(NAME ui_local_image_retry COMMAND check_ui_surface local-image-retry)
 
 # The HHMM-only keyboard uses the existing real UI/Main/Core/Store fixture.
 get_target_property(hhmm_sources check_ui_refinement SOURCES)
