@@ -15,7 +15,7 @@ namespace {
 constexpr uint8_t kMagic[4] = {'K', 'M', 'S', 'T'};
 /* v11 appends one local language byte after the unchanged v10 payload.
  * Versions 8 and 9 were never an on-device release. */
-constexpr uint16_t kCurrentVersion = 15;
+constexpr uint16_t kCurrentVersion = 16;
 constexpr size_t kHeaderSize = 12;
 
 uint32_t checksum(const uint8_t *data, size_t length) {
@@ -124,8 +124,10 @@ StoreConfirmationHistory get_confirmation(Reader &r) {
     h.valid=r.boolean(); h.id=get_id(r); h.round=get_round(r); h.occurred_at=get_clock(r);
     return h;
 }
-void put_manual_intent(Writer &w, const StoreManualIntent &v) {
-    w.boolean(v.pending); w.u8(v.hour); w.u8(v.minute);
+void put_manual_intent(Writer &w, const StoreManualIntent &v, uint16_t version) {
+    /* v16 uses the existing Boolean byte, so provenance costs no flash bytes. */
+    w.u8(v.pending ? (version >= 16 && v.offline_local ? 2u : 1u) : 0u);
+    w.u8(v.hour); w.u8(v.minute);
     put_instant(w,v.regular_utc); put_instant(w,v.effective_utc);
     put_revision(w,v.revision); put_id(w,v.source);
     w.bytes(v.bound_group,sizeof(v.bound_group));
@@ -134,9 +136,12 @@ void put_manual_intent(Writer &w, const StoreManualIntent &v) {
 void put_mesh_name_entry(Writer &w, StoreMeshNameEntry v) {
     w.u64(v.device); w.u16(v.index);
 }
-StoreManualIntent get_manual_intent(Reader &r) {
+StoreManualIntent get_manual_intent(Reader &r, uint16_t version) {
     StoreManualIntent v{};
-    v.pending=r.boolean(); v.hour=r.u8(); v.minute=r.u8();
+    const uint8_t kind=r.u8();
+    if (kind > (version >= 16 ? 2u : 1u)) r.good=false;
+    v.pending=kind!=0; v.offline_local=kind==2;
+    v.hour=r.u8(); v.minute=r.u8();
     v.regular_utc=get_instant(r); v.effective_utc=get_instant(r);
     v.revision=get_revision(r); v.source=get_id(r);
     r.bytes(v.bound_group,sizeof(v.bound_group));
@@ -179,9 +184,18 @@ bool valid_clock(ClockSample c) {
             (c.utc_valid && c.quality != CLOCK_UNAVAILABLE &&
              app_berlin_local_time(c.utc_ms,&local)==APP_OK));
 }
+bool explicit_offline(const StoreRecord &record) {
+    return record.provision.configured && record.provision.network_mode==STORE_NETWORK_OFFLINE;
+}
+
+bool local_manual_authority(const StoreManualIntent &intent, const StoreRecord &record) {
+    return explicit_offline(record) && intent.source.device==record.device &&
+           intent.revision.coordinator==record.device;
+}
+
 bool valid_manual_intent(const StoreManualIntent &v, const StoreRecord &record) {
     if (!v.pending) {
-        if (v.hour || v.minute || v.regular_utc.valid || v.regular_utc.ms ||
+        if (v.offline_local || v.hour || v.minute || v.regular_utc.valid || v.regular_utc.ms ||
             v.effective_utc.valid || v.effective_utc.ms || v.revision.number ||
             v.revision.coordinator || v.source.device || v.source.epoch ||
             v.source.sequence) return false;
@@ -189,7 +203,8 @@ bool valid_manual_intent(const StoreManualIntent &v, const StoreRecord &record) 
         return true;
     }
     LocalDateTime local{};
-    return v.hour<24 && v.minute<60 && v.regular_utc.valid &&
+    return (!v.offline_local || local_manual_authority(v,record)) &&
+        v.hour<24 && v.minute<60 && v.regular_utc.valid &&
         v.effective_utc.valid && v.revision.coordinator!=0 &&
         v.revision.number==record.shared.revision.number &&
         v.revision.coordinator==record.shared.revision.coordinator &&
@@ -470,7 +485,7 @@ StoreResult encode_record(const StoreRecord &v, uint8_t *bytes, size_t *length, 
     if (version>=4) w.bytes(v.bound_group,sizeof(v.bound_group));
     if (version>=3) put_confirmation(w,v.last_confirmation);
     if (version>=6) w.u8(static_cast<uint8_t>(v.group_origin));
-    if (version>=7) put_manual_intent(w,v.manual_intent);
+    if (version>=7) put_manual_intent(w,v.manual_intent,version);
     if (version>=8) {
         w.u8(static_cast<uint8_t>(v.mesh_name_state));
         w.bytes(reinterpret_cast<const uint8_t *>(v.mesh_name), sizeof(v.mesh_name));
@@ -566,7 +581,7 @@ StoreResult decode_record(const uint8_t *bytes, size_t length, StoreRecord *out)
         v.last_confirmation={true,last.id,last.round,last.occurred_at};
     }
     if (version>=6) v.group_origin=static_cast<StoreGroupOrigin>(r.u8());
-    if (version>=7) v.manual_intent=get_manual_intent(r);
+    if (version>=7) v.manual_intent=get_manual_intent(r,version);
     else if (v.has_history) v.manual_intent=intent_from_state(v.history,v);
     std::snprintf(v.mesh_name, sizeof(v.mesh_name), "%s", KATMED_DEFAULT_DEVICE_NAME);
     v.mesh_name_state=STORE_MESH_NAME_INITIAL;
@@ -621,6 +636,11 @@ StoreResult decode_record(const uint8_t *bytes, size_t length, StoreRecord *out)
     }
     if (v.language>=KATMED_LANGUAGE_COUNT) return corrupt();
     if (!r.good || r.position!=length || !valid_record(v)) return corrupt();
+    /* A never-bound device could only accept this due locally. Bound legacy
+     * records lack that proof even when the source and coordinator are self. */
+    if (version<16 && v.group_origin==STORE_GROUP_ORIGIN_FRESH_UNBOUND &&
+        v.manual_intent.pending && local_manual_authority(v.manual_intent,v))
+        v.manual_intent.offline_local=true;
     return STORE_OK;
 }
 
@@ -641,6 +661,16 @@ StoreResult write_record(Store *store, const StoreRecord &next) {
 }
 
 bool ready(const Store *store) { return store && store->open && !store->uncertain; }
+
+void stage_provision(Store *store, const StoreProvision &provision) {
+    store->staged=store->record;
+    store->staged.provision=provision;
+    store->staged.setup_requested=false;
+    store->staged.setup_dismissed=false;
+    /* Ending explicit Offline also ends its local scheduling authority. */
+    if (!explicit_offline(store->staged) && store->staged.manual_intent.offline_local)
+        store->staged.manual_intent=StoreManualIntent{};
+}
 
 /* The blob has one historical state and bounded pending/conflict journals, but
  * no second group's archive. Refuse a domain switch while there is any
@@ -845,12 +875,17 @@ StoreResult store_reserve_event_ids(Store *store, uint32_t count, EventId *first
     return result;
 }
 
-StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *event,
-                              const ClockSample *now, bool queue_offline,
+static StoreResult apply_event(Store *store, AppState *active, const AppEvent *event,
+                              const ClockSample *now, bool queue_offline, bool offline_manual,
                               AppEffects *effects, AppResult *core_result) {
     if (effects) *effects=AppEffects{};
     if (core_result) *core_result=APP_INVALID;
     if (!ready(store) || !active || !event || !now) return STORE_UNAVAILABLE;
+    if (offline_manual &&
+        (event->kind!=EVENT_SET_NEXT_LOCAL_TIME || !event->coordinator_accepted ||
+         !explicit_offline(store->record) || event->sender!=store->record.device ||
+         active->revision.coordinator!=store->record.device))
+        return store->last_error=STORE_INVALID;
     if (queue_offline && (event->kind!=EVENT_CONFIRM || event->coordinator_accepted))
         return store->last_error=STORE_INVALID;
     if (event->sender==store->record.device &&
@@ -878,6 +913,8 @@ StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *ev
         if (event->kind==EVENT_SET_NEXT_LOCAL_TIME ||
             event->kind==EVENT_ADOPT_SNAPSHOT) {
             store->staged.manual_intent=intent_from_state(candidate,store->staged);
+            store->staged.manual_intent.offline_local=offline_manual &&
+                store->staged.manual_intent.pending;
         } else if (event->kind==EVENT_SET_MEDICATION_INTERVAL ||
                    (event->kind==EVENT_CONFIRM && active->start_reason!=START_BOOT)) {
             store->staged.manual_intent=StoreManualIntent{};
@@ -899,6 +936,17 @@ StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *ev
     *active=candidate;
     if (effects) *effects=candidate_effects;
     return store->last_error=STORE_OK;
+}
+
+StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *event,
+                              const ClockSample *now, bool queue_offline,
+                              AppEffects *effects, AppResult *core_result) {
+    return apply_event(store,active,event,now,queue_offline,false,effects,core_result);
+}
+
+StoreResult store_apply_offline_manual_due(Store *store, AppState *active,
+    const AppEvent *event, const ClockSample *now, AppEffects *effects, AppResult *core_result) {
+    return apply_event(store,active,event,now,false,true,effects,core_result);
 }
 
 /* Commit the angle and its override together, even when the angle is equal.
@@ -1341,10 +1389,7 @@ StoreResult store_usb_handle_line_with_wifi_defaults(
     }
     if (command_length==16 && std::memcmp(line,"KM1 RESET CONFIG",16)==0) {
         if (!ready(store)) { make_reply(reply,reply_capacity,"KM1 ERR UNAVAILABLE\n"); return STORE_UNAVAILABLE; }
-        store->staged=store->record;
-        store->staged.provision=StoreProvision{};
-        store->staged.setup_requested=false;
-        store->staged.setup_dismissed=false;
+        stage_provision(store,StoreProvision{});
         const StoreResult committed=write_record(store,store->staged);
         if (committed==STORE_OK) make_reply(reply,reply_capacity,"KM1 OK RESET_CONFIG\n");
         else make_reply(reply,reply_capacity,"KM1 ERR COMMIT\n");
@@ -1451,10 +1496,7 @@ StoreResult store_save_setup(Store *store, const StoreProvision *wanted) {
     if (binding && different && !first &&
         (has_group_state(store->record) || (store->record.group_origin==STORE_GROUP_ORIGIN_FIRST_BOUND &&
         !store->record.provision.configured))) return store->last_error=STORE_STALE;
-    store->staged=store->record;
-    store->staged.provision=p;
-    store->staged.setup_requested=false;
-    store->staged.setup_dismissed=false;
+    stage_provision(store,p);
     if (store->staged.next_sequence==UINT64_MAX) return STORE_FULL;
     ++store->staged.next_sequence; /* Same-record CAS invalidation for an explicit setup save. */
     if (p.network_mode==STORE_NETWORK_ONLINE && store->staged.wifi_profile_count==0) {

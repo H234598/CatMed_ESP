@@ -63,10 +63,11 @@ typedef struct {
     ClockSample occurred_at;
 } StoreConfirmationHistory;
 
-/* A coordinator-accepted manual deadline retained while the boot alarm takes
- * priority. It is only a durable projection of the existing Core event. */
+/* An accepted manual deadline retained while the boot alarm takes priority.
+ * offline_local binds restoration to the explicitly configured local mode. */
 typedef struct {
     bool pending;
+    bool offline_local;
     uint8_t hour, minute;
     UtcInstant regular_utc, effective_utc;
     StateRevision revision;
@@ -212,7 +213,7 @@ typedef struct {
 StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
                        const uint8_t catalog_id[KATMED_CATALOG_BYTES],
                        uint32_t image_count, StoreRecovery *recovery);
-/* Firmware import accepts only the exact canonical v11 encoding. The host
+/* Firmware import accepts only the current canonical encoding. The host
  * bridge semantically migrates older Store records before staging a capsule. */
 bool store_import_blob_valid(const uint8_t *bytes, size_t length);
 bool store_import_blob_group(const uint8_t *bytes, size_t length,
@@ -225,6 +226,8 @@ StoreResult store_reserve_event_ids(Store *store, uint32_t count, EventId *first
 StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *event,
                               const ClockSample *now, bool queue_offline,
                               AppEffects *effects, AppResult *core_result);
+StoreResult store_apply_offline_manual_due(Store *store, AppState *active,
+    const AppEvent *event, const ClockSample *now, AppEffects *effects, AppResult *core_result);
 StoreResult store_set_display(Store *store, const KatmedDisplaySettings *settings);
 StoreResult store_apply_night_copy(Store *store, const KatmedDisplaySettings *settings, EventId operation);
 StoreResult store_set_orientation(Store *store, LocalSettings *active,

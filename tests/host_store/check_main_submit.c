@@ -547,6 +547,128 @@ static void advance_to_real_due(void)
     assert(runtime.state.alarm_active && runtime.state.start_reason!=START_BOOT);
 }
 
+static void test_offline_deadline_restore(void)
+{
+    start_offline_due_test();
+    const int64_t deadline=runtime.store.record.manual_intent.effective_utc.ms;
+    const unsigned shared_calls=fake_shared_calls, notifications=fake_mesh_notifications;
+    initialize_runtime();
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    const unsigned boot_writes=writes;
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED && writes==boot_writes);
+    ClockSample now=clock_sample(runtime.boot_domain);
+    assert(!now.utc_valid);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.store.record.manual_intent.pending &&
+           runtime.state.start_reason==START_BOOT && writes==boot_writes);
+    assert(katmed_time_accept_utc(&runtime.time,now.monotonic_ms,deadline-120000,CLOCK_HOLDOVER));
+    now=clock_sample(runtime.boot_domain);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_MANUAL &&
+           runtime.state.deadline.effective_utc.ms==deadline);
+    const unsigned restored_writes=writes;
+    assert(restored_writes==boot_writes+2);
+    restore_manual_if_ready(&runtime,&now);
+    assert(writes==restored_writes && !runtime.state.has_last_confirmation &&
+           !runtime.store.record.last_confirmation.valid && !runtime.store.record.pending_count);
+    advance_to_real_due();
+    assert(runtime.state.start_reason==START_MANUAL && runtime.state.alarm_active &&
+           !runtime.state.has_last_confirmation && !runtime.store.record.last_confirmation.valid);
+    const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_COMMITTED);
+    const EventId confirmed=runtime.store.record.last_confirmation.id;
+    assert(runtime.store.record.last_confirmation.valid && !runtime.store.record.manual_intent.pending &&
+           !runtime.store.record.pending_count);
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_STALE &&
+           same_id(runtime.store.record.last_confirmation.id,confirmed));
+    assert(shared_calls==fake_shared_calls && notifications==fake_mesh_notifications);
+    puts("Offline deadline: no clock waits; reboot restores the exact deadline once; real due and one confirmation PASS");
+    committed_length=0;runtime=(Runtime){0};
+}
+
+static ClockSample reopen_manual_deadline(int64_t utc)
+{
+    initialize_runtime();
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),utc,CLOCK_HOLDOVER));
+    const ClockSample now=clock_sample(runtime.boot_domain);
+    if (utc<runtime.store.record.manual_intent.effective_utc.ms) {
+        const unsigned before=writes;
+        restore_manual_if_ready(&runtime,&now);
+        assert(runtime.state.alarm_active && writes==before);
+    }
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
+    return now;
+}
+
+static void test_offline_deadline_provenance(void)
+{
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    memset(mesh.group,1,sizeof(mesh.group));memset(mesh.secret,2,sizeof(mesh.secret));
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+
+    initialize_offline_runtime();
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    runtime.mesh_started=true;fake_mesh_coordinator=true;fake_mesh_result=MESH_ACCEPTED;
+    schedule_manual_due_test();
+    const StoreManualIntent shared=runtime.store.record.manual_intent;
+    assert(shared.pending && !shared.offline_local);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    const int64_t deadline=shared.effective_utc.ms;
+    ClockSample now=reopen_manual_deadline(deadline-120000);
+    const unsigned before=writes, prior_shared_calls=fake_shared_calls;
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_BOOT && !runtime.state.alarm_active &&
+           runtime.store.record.manual_intent.pending && writes==before);
+    assert(fake_shared_calls==prior_shared_calls);
+
+    initialize_offline_runtime();
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    schedule_manual_due_test();
+    const StoreManualIntent local=runtime.store.record.manual_intent;
+    assert(local.pending && local.offline_local && same_id(local.source,shared.source) &&
+           !memcmp(local.bound_group,shared.bound_group,sizeof(local.bound_group)) &&
+           local.revision.number==shared.revision.number &&
+           local.revision.coordinator==shared.revision.coordinator &&
+           local.effective_utc.ms==deadline);
+    now=reopen_manual_deadline(deadline-120000);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_MANUAL &&
+           runtime.state.deadline.effective_utc.ms==deadline &&
+           runtime.store.record.manual_intent.offline_local);
+    StoreProvision foreign=mesh;
+    ++foreign.group[0];
+    assert(store_save_setup(&runtime.store,&foreign)==STORE_STALE &&
+           runtime.store.record.manual_intent.offline_local);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK &&
+           !runtime.store.record.manual_intent.pending && runtime.store.record.has_history);
+    initialize_runtime();
+    runtime.mesh_started=true;
+    now=clock_sample(runtime.boot_domain);
+    restore_manual_if_ready(&runtime,&now);
+    assert(fake_shared_calls==prior_shared_calls && !runtime.store.record.manual_intent.pending);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    initialize_runtime();
+    assert(!runtime.store.record.manual_intent.pending); /* No adoption across the mode round trip. */
+
+    for (int64_t offset=0;offset<=1000;offset+=1000) {
+        start_offline_due_test();
+        const int64_t effective=runtime.store.record.manual_intent.effective_utc.ms;
+        now=reopen_manual_deadline(effective+offset);
+        restore_manual_if_ready(&runtime,&now);
+        assert(runtime.manual_restore_status==KATMED_RESTORE_EXPIRED &&
+               !runtime.store.record.manual_intent.pending && runtime.state.start_reason==START_BOOT &&
+               !runtime.state.alarm_active && !runtime.store.record.last_confirmation.valid);
+    }
+    puts("Offline deadline provenance: same-bound same-source Mesh intent stays paused, explicit local restores; mode exit and exact/late expiry PASS");
+    committed_length=0;runtime=(Runtime){0};fake_mesh_coordinator=false;
+    fake_mesh_result=MESH_UNAVAILABLE;fake_shared_calls=0;
+}
+
 static void test_offline_confirmations_do_not_fill_mesh_queue(void)
 {
     start_offline_due_test();
@@ -1717,10 +1839,18 @@ int main(int argc, char **argv)
     if (argc==2 && strcmp(argv[1],"offline_deadline")==0) {
         test_offline_manual_deadline_preserves_guards();return 0;
     }
+    if (argc==2 && strcmp(argv[1],"offline_deadline_restore")==0) {
+        test_offline_deadline_restore();return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_deadline_provenance")==0) {
+        test_offline_deadline_provenance();return 0;
+    }
     assert(argc==1);
     test_offline_confirmations_do_not_fill_mesh_queue();
     test_offline_random_commits_without_mesh();
     test_offline_manual_deadline_preserves_guards();
+    test_offline_deadline_restore();
+    test_offline_deadline_provenance();
     Runtime setup={0};
     assert(start_setup_ap(&setup) && setup.setup_ap && setup_config_calls==1);
     test_runtime_setup_and_emergency();

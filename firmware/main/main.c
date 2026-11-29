@@ -1176,9 +1176,12 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
          * transport/confirmation queue and no relaxation of Core guards. */
         event.coordinator_accepted = true;
         AppResult core_result = APP_INVALID;
-        return store_apply_event(&rt->store, &rt->state, &event, &now, false,
-                                 &effects, &core_result) == STORE_OK
-            ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
+        const StoreResult result = kind==EVENT_SET_NEXT_LOCAL_TIME
+            ? store_apply_offline_manual_due(&rt->store, &rt->state, &event, &now,
+                                             &effects, &core_result)
+            : store_apply_event(&rt->store, &rt->state, &event, &now, false,
+                                &effects, &core_result);
+        return result==STORE_OK ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
     }
     const KatmedMeshResult result = katmed_mesh_submit_shared(&event, &now, &effects);
     if (result == MESH_ACCEPTED) return UI_SUBMIT_COMMITTED;
@@ -1724,8 +1727,13 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
     }
     /* Only a closed boot notice permits restoration. Closing that notice
      * cannot itself create a confirmation or restart the medication clock. */
-    if (rt->state.alarm_active || rt->state.start_reason==START_MANUAL ||
-        !rt->mesh_started) return;
+    if (rt->state.alarm_active || rt->state.start_reason==START_MANUAL) return;
+    if (intent.offline_local) {
+        const StoreRecord *record=&rt->store.record;
+        if (rt->mesh_started || !record->provision.configured ||
+            record->provision.network_mode!=STORE_NETWORK_OFFLINE ||
+            rt->state.revision.coordinator!=rt->boot.device) return;
+    } else if (!rt->mesh_started) return;
     ManualTimePreview preview;
     if (app_preview_local_time(now,intent.hour,intent.minute,&preview)!=APP_OK ||
         preview.regular_utc.ms!=intent.regular_utc.ms ||
