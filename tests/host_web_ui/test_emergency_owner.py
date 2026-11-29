@@ -33,7 +33,6 @@ static void show_feedback(const char *text){
 }
 static void update_status(void){assert(false);}
 static void build_settings(void){assert(false);}
-static void lv_obj_delete(lv_obj_t *obj){(void)obj;assert(false);}
 static void lv_obj_move_foreground(lv_obj_t *obj){(void)obj;assert(false);}
 static void lv_obj_remove_state(lv_obj_t *obj,int state){(void)obj;(void)state;assert(false);}
 static void sync_brightness_slider(void){assert(false);}
