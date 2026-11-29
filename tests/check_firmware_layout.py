@@ -297,6 +297,9 @@ class OldC3Development001NoIO(guard_fixture.BuildIdContractNoIO):
                                    LAYOUT_TOOL,
                                    OVERRIDE_TOOL,
                                    C3_DIAGNOSTIC_RECIPE,
+                                   REPO / "firmware/compat/esp-lvgl-port-2.9.0-spi-flush-error.json",
+                                   REPO / "firmware/compat/esp-lvgl-port-2.9.0-spi-flush-error.patch",
+                                   REPO / "firmware/compat/idf-6.1-lwip-napt-hooks.json",
                                    REPO / "tools/generate_firmware_catalog.py",
                                    REPO / C3_SECURITY_TABLE,
                                    REPO / "firmware/boards/c6.security.partitions.csv"})
