@@ -15,9 +15,10 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+STATE_PATH = "nvs/katmed/state"
 OFFLINE_STATE_PATH = "nvs/katmed/offline_state"
 STATIC = {
-    "nvs/katmed/state", "nvs/katmed/mesh_history", OFFLINE_STATE_PATH,
+    STATE_PATH, "nvs/katmed/mesh_history", OFFLINE_STATE_PATH,
     "nvs/katmed_web/auth", "nvs/katmed_web/identity",
     "nvs/katmed_reset/journal",
     "nvs/netif_ip_info/WIFI_AP_DEF", "nvs/netif_ip_info/WIFI_AP__check",
@@ -107,7 +108,7 @@ def inventory(folder, package=False):
             if not allowed(rel) or rel in found or len(found) >= MAX_FILES:
                 raise Invalid()
             found[rel] = read_private(path)
-    if "nvs/katmed/state" not in found:
+    if STATE_PATH not in found:
         raise Invalid()
     declared = json.loads(read_private(folder / "source-inventory.json"))
     actual = {"nvs": sorted(name for name in found if name.startswith("nvs/")),
@@ -135,7 +136,7 @@ def compile_bridge(folder):
 
 
 def validated_state(files, bridge):
-    state = files["nvs/katmed/state"]
+    state = files[STATE_PATH]
     history = files.get("nvs/katmed/mesh_history")
     if history is not None and len(history) not in MESH_HISTORY_SIZES:
         raise Invalid()
@@ -290,7 +291,7 @@ def import_stage(package, output, bridge, max_bytes):
     canonical = validated_state(files, bridge)
     if canonical != read_private(package / "canonical-state.bin"):
         raise Invalid()
-    files["nvs/katmed/state"] = canonical
+    files[STATE_PATH] = canonical
     if sum(map(len, files.values())) > max_bytes:
         raise Invalid()
     if os.path.lexists(output) or under_repo(output.absolute()) or \

@@ -2,6 +2,7 @@
 """Conservatively sum named Store startup frames, leaving other calls to the reserve."""
 
 import argparse
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cache
 import os
@@ -40,30 +41,110 @@ class Function:
     instructions: dict[int, tuple[str, str]] = field(default_factory=dict)
 
 
-def read_functions(objdump: Path, elf: Path) -> dict[int, Function]:
+def add_symbol(symbol: re.Match[str], functions: dict[int, Function]) -> Function | None:
+    role = ROLE.fullmatch(symbol[2])
+    if role is None or (role[1] == "app_main" and symbol[2] != "app_main"):
+        return None
+    address = int(symbol[1], 16)
+    if address in functions:
+        raise ValueError(f"ambiguous symbol at {address:#x}")
+    current = Function(role[1])
+    functions[address] = current
+    return current
+
+
+def parse_functions(lines: Iterable[str]) -> dict[int, Function]:
     functions = {}
     current = None
+    for raw in lines:
+        line = raw.rstrip()
+        if symbol := SYMBOL.fullmatch(line):
+            current = add_symbol(symbol, functions)
+        elif current is not None and (instruction := INSTRUCTION.fullmatch(line)):
+            address = int(instruction[1], 16)
+            if address in current.instructions:
+                raise ValueError(f"ambiguous instruction at {address:#x}")
+            current.instructions[address] = (instruction[2], instruction[3] or "")
+    return functions
+
+
+def read_functions(objdump: Path, elf: Path) -> dict[int, Function]:
     argv = [str(objdump), "-d", "-C", "--no-show-raw-insn", "--", str(elf)]
     with subprocess.Popen(argv,  # nosec B603 - Caller-selected tool, fixed options and checked ELF.
                           stdout=subprocess.PIPE, text=True) as proc:
-        for line in proc.stdout:
-            if symbol := SYMBOL.fullmatch(line.rstrip()):
-                current = None
-                if role := ROLE.fullmatch(symbol[2]):
-                    if role[1] == "app_main" and symbol[2] != "app_main":
-                        continue
-                    address = int(symbol[1], 16)
-                    if address in functions:
-                        raise ValueError(f"ambiguous symbol at {address:#x}")
-                    current = functions[address] = Function(role[1])
-            elif current is not None and (op := INSTRUCTION.fullmatch(line.rstrip())):
-                address = int(op[1], 16)
-                if address in current.instructions:
-                    raise ValueError(f"ambiguous instruction at {address:#x}")
-                current.instructions[address] = (op[2], op[3] or "")
+        functions = parse_functions(proc.stdout)
         if proc.wait():
             raise ValueError(f"objdump failed with exit {proc.returncode}")
     return functions
+
+
+def lui_adjustment(lui_args: str, register: str, location: str) -> int:
+    literal = re.fullmatch(re.escape(register) + r",0x([0-9a-f]+)", lui_args)
+    if literal is None:
+        raise ValueError(f"unknown stack adjustment in {location}")
+    upper = int(literal[1], 16)
+    if upper >= 1 << 20:
+        raise ValueError(f"invalid stack immediate in {location}")
+    word = upper << 12
+    return word - (1 << 32) if word & (1 << 31) else word
+
+
+def stack_adjustment(function, address, operands, previous, following) -> int:
+    code = function.instructions
+    op, args = code[address]
+    if operands[0] not in SP or op in BRANCHES:
+        return 0
+    location = f"{function.role} at {address:#x}"
+    if len(operands) == 3 and operands[1] in SP:
+        if op == "addi":
+            adjustment = int(operands[2], 0)
+            if not -2048 <= adjustment <= 2047:
+                raise ValueError(f"invalid stack immediate in {location}")
+            return adjustment
+        if (op == "add" and previous is not None and following.get(previous) == address
+                and code[previous][0] == "lui"):
+            return lui_adjustment(code[previous][1], operands[2], location)
+    raise ValueError(f"unknown stack adjustment in {location}: {op} {args}")
+
+
+def terminal_edges(function, address, op, destination, depth) -> tuple[tuple[int, ...], int | None]:
+    if destination in function.instructions and op != "ret":
+        return (destination,), None
+    location = f"{function.role} at {address:#x}"
+    if op != "ret" and destination is None:
+        raise ValueError(f"unresolved tail in {location}")
+    if depth:
+        raise ValueError(f"live stack at return or tail in {location}")
+    return (), destination
+
+
+def instruction_edges(function, address, operands, depth, following) -> tuple[tuple[int, ...], int | None]:
+    op, args = function.instructions[address]
+    target = TARGET.search(args)
+    destination = int(target[1], 16) if target else None
+    location = f"{function.role} at {address:#x}"
+    if op.startswith((".", "c.", "cm.")) or op in {"call", "tail", "unimp", "ebreak"}:
+        raise ValueError(f"unsupported instruction in {location}: {op}")
+    if op in {"ret", "j", "jr"}:
+        return terminal_edges(function, address, op, destination, depth)
+    if op in {"jal", "jalr"}:
+        validate_link(function, op, destination, operands, location)
+    elif op.startswith("j") or op.endswith("ret"):
+        raise ValueError(f"unsupported jump in {location}: {op}")
+    if op in BRANCHES and destination not in function.instructions:
+        raise ValueError(f"unresolved branch in {function.role} at {address:#x}")
+    if address not in following:
+        raise ValueError(f"unexpected fallthrough in {location}")
+    successor = following[address]
+    if op in BRANCHES:
+        return (destination, successor), None
+    return (successor,), destination if op in {"jal", "jalr"} else None
+
+
+def validate_link(function, op, destination, operands, location) -> None:
+    if ((op == "jal" and destination is None) or destination in function.instructions
+            or (len(operands) > 1 and operands[0] != "ra")):
+        raise ValueError(f"unsupported link transfer in {location}")
 
 
 def frame(entry: int, function: Function) -> tuple[int, set[int]]:
@@ -81,30 +162,10 @@ def frame(entry: int, function: Function) -> tuple[int, set[int]]:
         address, depth, previous = pending.pop()
         if address not in code:
             raise ValueError(f"unresolved branch in {function.role} to {address:#x}")
-        op, args = code[address]
-        target = TARGET.search(args)
-        destination = int(target[1], 16) if target else None
+        args = code[address][1]
         operands = args.split("#", 1)[0].split(" <", 1)[0].strip().split(",")
-        writes_sp = operands[0] in SP and op not in BRANCHES
-        adjustment = 0
-        if writes_sp:
-            if op == "addi" and len(operands) == 3 and operands[1] in SP:
-                adjustment = int(operands[2], 0)
-                if not -2048 <= adjustment <= 2047:
-                    raise ValueError(f"invalid stack immediate in {function.role} at {address:#x}")
-            elif (op == "add" and len(operands) == 3 and operands[1] in SP
-                  and previous is not None and following.get(previous) == address
-                  and code[previous][0] == "lui"):
-                register = operands[2]
-                if not (literal := re.fullmatch(re.escape(register) + r",0x([0-9a-f]+)", code[previous][1])):
-                    raise ValueError(f"unknown stack adjustment in {function.role} at {address:#x}")
-                upper = int(literal[1], 16)
-                if upper >= 1 << 20:
-                    raise ValueError(f"invalid stack immediate in {function.role} at {address:#x}")
-                word = upper << 12
-                adjustment = word - (1 << 32) if word & (1 << 31) else word
-            else:
-                raise ValueError(f"unknown stack adjustment in {function.role} at {address:#x}: {op} {args}")
+        # A cached depth does not establish that this edge executed the LUI.
+        adjustment = stack_adjustment(function, address, operands, previous, following)
         if address in active:
             if active[address] != depth:
                 raise ValueError(f"inconsistent stack depth in {function.role} at {address:#x}")
@@ -114,34 +175,10 @@ def frame(entry: int, function: Function) -> tuple[int, set[int]]:
         if depth < 0:
             raise ValueError(f"stack restored above entry in {function.role} at {address:#x}")
         maximum = max(maximum, depth)
-        if op.startswith((".", "c.", "cm.")) or op in {"call", "tail", "unimp", "ebreak"}:
-            raise ValueError(f"unsupported instruction in {function.role} at {address:#x}: {op}")
-        if op in {"ret", "j", "jr"}:
-            if destination in code and op != "ret":
-                pending.append((destination, depth, address))
-                continue
-            if op != "ret" and destination is None:
-                raise ValueError(f"unresolved tail in {function.role} at {address:#x}")
-            if depth:
-                raise ValueError(f"live stack at return or tail in {function.role} at {address:#x}")
-            if destination is not None:
-                calls.add(destination)
-            continue
-        if op in BRANCHES:
-            if destination not in code:
-                raise ValueError(f"unresolved branch in {function.role} at {address:#x}")
-            pending.append((destination, depth, address))
-        if op in {"jal", "jalr"}:
-            if ((op == "jal" and destination is None) or destination in code
-                    or (len(operands) > 1 and operands[0] != "ra")):
-                raise ValueError(f"unsupported link transfer in {function.role} at {address:#x}")
-            if destination is not None:
-                calls.add(destination)
-        elif op.startswith("j") or op.endswith("ret"):
-            raise ValueError(f"unsupported jump in {function.role} at {address:#x}: {op}")
-        if address not in following:
-            raise ValueError(f"unexpected fallthrough in {function.role} at {address:#x}")
-        pending.append((following[address], depth, address))
+        successors, callee = instruction_edges(function, address, operands, depth, following)
+        if callee is not None:
+            calls.add(callee)
+        pending.extend((successor, depth, address) for successor in successors)
     return maximum, calls
 
 
@@ -184,7 +221,7 @@ def main() -> None:
     args.add_argument("objdump")
     a = args.parse_args()
     config = a.sdkconfig.read_text()
-    budgets = re.findall(r"^CONFIG_ESP_MAIN_TASK_STACK_SIZE=([0-9]+)$", config, re.M)
+    budgets = re.findall(r"^CONFIG_ESP_MAIN_TASK_STACK_SIZE=(\d+)$", config, re.M | re.ASCII)
     targets = re.findall(r'^CONFIG_IDF_TARGET="(esp32c[36])"$', config, re.M)
     if len(budgets) != 1 or len(targets) != 1:
         raise SystemExit("missing or ambiguous C3/C6 main-task stack configuration")
