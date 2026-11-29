@@ -4,8 +4,10 @@
 import argparse
 from dataclasses import dataclass, field
 from functools import cache
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -41,7 +43,8 @@ class Function:
 def read_functions(objdump: Path, elf: Path) -> dict[int, Function]:
     functions = {}
     current = None
-    with subprocess.Popen([str(objdump), "-d", "-C", "--no-show-raw-insn", str(elf)],
+    argv = [str(objdump), "-d", "-C", "--no-show-raw-insn", "--", str(elf)]
+    with subprocess.Popen(argv,  # nosec B603 - Caller-selected tool, fixed options and checked ELF.
                           stdout=subprocess.PIPE, text=True) as proc:
         for line in proc.stdout:
             if symbol := SYMBOL.fullmatch(line.rstrip()):
@@ -178,7 +181,7 @@ def main() -> None:
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("elf", type=Path)
     args.add_argument("sdkconfig", type=Path)
-    args.add_argument("objdump", type=Path)
+    args.add_argument("objdump")
     a = args.parse_args()
     config = a.sdkconfig.read_text()
     budgets = re.findall(r"^CONFIG_ESP_MAIN_TASK_STACK_SIZE=([0-9]+)$", config, re.M)
@@ -187,8 +190,17 @@ def main() -> None:
         raise SystemExit("missing or ambiguous C3/C6 main-task stack configuration")
     budget = int(budgets[0])
     try:
-        paths, frames = startup_usage(read_functions(a.objdump, a.elf))
-    except ValueError as error:
+        selected = a.objdump if "/" in a.objdump else shutil.which(a.objdump)
+        if selected is None:
+            raise ValueError(f"objdump not found: {a.objdump}")
+        objdump = Path(selected).resolve(strict=True)
+        if not objdump.is_file() or not os.access(objdump, os.X_OK):
+            raise ValueError(f"objdump is not a regular executable: {objdump}")
+        elf = a.elf.resolve(strict=True)
+        if not elf.is_file():
+            raise ValueError(f"ELF is not a regular file: {elf}")
+        paths, frames = startup_usage(read_functions(objdump, elf))
+    except (OSError, RuntimeError, ValueError) as error:
         raise SystemExit(str(error)) from error
     maximum = max(paths.values())
     margin = budget - RESERVE - maximum
