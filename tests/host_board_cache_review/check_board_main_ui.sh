@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
-tool_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tool_dir="$(bash "$repo/tools/idf_env.sh" --tools-dir)"
 build="${KATMED_BOARD_CACHE_BUILD_DIR:-${repo}/build-board-cache-review}"
 "${tool_dir}/bootstrap/bin/cmake" -S "${repo}/firmware/components/katmed_ui/host" \
     -B "${build}" -G Ninja \

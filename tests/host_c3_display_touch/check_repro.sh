@@ -2,7 +2,7 @@
 set -euo pipefail
 repo="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 build="${repo}/build-ui-host"
-tools="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tools="$(bash "$repo/tools/idf_env.sh" --tools-dir)"
 "${tools}/bootstrap/bin/cmake" -S "${repo}/firmware/components/katmed_ui/host" -B "${build}" -G Ninja \
     -DCMAKE_MAKE_PROGRAM="${tools}/bootstrap/bin/ninja" \
     -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ >/dev/null

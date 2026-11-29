@@ -11,16 +11,18 @@ if [[ -z ${KATMED_TOOLS_DIR:-} ]]; then
     fi
     unset _katmed_git_dir
 fi
+IDF_PATH="${KATMED_TOOLS_DIR}/esp-idf-v6.1-acme-20261019"
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    if [[ $# == 1 && $1 == --tools-dir ]]; then
-        printf '%s\n' "$KATMED_TOOLS_DIR"
-        exit
+    if [[ $# == 1 ]]; then
+        case "$1" in
+            --tools-dir) printf '%s\n' "$KATMED_TOOLS_DIR"; exit ;;
+            --idf-path) printf '%s\n' "$IDF_PATH"; exit ;;
+        esac
     fi
-    printf '%s\n' 'Source this file to load ESP-IDF, or run it with --tools-dir.' >&2
+    printf '%s\n' 'Source this file to load ESP-IDF, or run it with --tools-dir or --idf-path.' >&2
     exit 2
 fi
-export KATMED_TOOLS_DIR
-export IDF_PATH="${KATMED_TOOLS_DIR}/esp-idf-v6.1-acme-20261019"
+export KATMED_TOOLS_DIR IDF_PATH
 export IDF_TOOLS_PATH="${KATMED_TOOLS_DIR}/esp-idf-v6.1-tools-acme-20261019"
 # shellcheck source=/dev/null
 source "${IDF_PATH}/export.sh" >/dev/null || return

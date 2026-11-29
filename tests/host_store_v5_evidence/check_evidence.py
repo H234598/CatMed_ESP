@@ -9,8 +9,11 @@ import tempfile
 from zlib import crc32
 
 ROOT = Path(__file__).resolve().parents[2]
-SDK = (Path.home() / '.local/share/katmed-tools/esp-idf-v5.5.5')
-PY = (Path.home() / '.local/share/katmed-tools/idf-tools/python_env/idf5.5_py3.13_env/bin/python')
+TOOLS = Path(subprocess.check_output(
+    ["bash", ROOT / "tools/idf_env.sh", "--tools-dir"], text=True,
+).removesuffix("\n"))
+SDK = TOOLS / "esp-idf-v5.5.5"
+PY = TOOLS / "idf-tools/python_env/idf5.5_py3.13_env/bin/python"
 
 
 def command(args, *, input=None):

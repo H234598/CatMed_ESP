@@ -2,7 +2,7 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$repo_root/tools/idf_env.sh"
-tool_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tool_dir="$(bash "$repo_root/tools/idf_env.sh" --tools-dir)"
 build_dir="$repo_root/build-ui-host-32"
 out_dir="$(mktemp -d -p /tmp katmed-p7-ui-review-XXXXXX)"
 trap 'rm -rf "$out_dir"' EXIT

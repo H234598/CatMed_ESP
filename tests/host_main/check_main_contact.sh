@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_dir="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
-tool_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tool_dir="$(bash "$repo_dir/tools/idf_env.sh" --tools-dir)"
 cmake_bin="${tool_dir}/bootstrap/bin/cmake"
 ninja_bin="${tool_dir}/bootstrap/bin/ninja"
 build_dir="${repo_dir}/build-ui-host"

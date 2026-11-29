@@ -2,7 +2,7 @@
 set -euo pipefail
 repo_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 build_dir="${KATMED_RESET_UI_BUILD_DIR:-${repo_dir}/firmware/build-host-reset-physical-ui}"
-tools_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tools_dir="$(bash "$repo_dir/tools/idf_env.sh" --tools-dir)"
 export PATH="$tools_dir/bootstrap/bin:$PATH"
 "$tools_dir/bootstrap/bin/cmake" -S "${repo_dir}/tests/host_reset_physical/ui" -B "$build_dir" -G Ninja >/dev/null
 "$tools_dir/bootstrap/bin/cmake" --build "$build_dir" --target check_reset_ui check_appmaint_ui -j 4 >/dev/null

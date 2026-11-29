@@ -4,7 +4,7 @@ repo_dir="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 if [[ -z "${IDF_PATH:-}" ]]; then
     source "${repo_dir}/tools/idf_env.sh"
 fi
-tool_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tool_dir="$(bash "$repo_dir/tools/idf_env.sh" --tools-dir)"
 build_dir="${1:?taskprivate-build-directory-required}"
 ui_override="${2:-}"
 "${tool_dir}/bootstrap/bin/cmake" -S "${repo_dir}/firmware/components/katmed_ui/host" \

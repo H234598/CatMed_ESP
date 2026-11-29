@@ -14,8 +14,11 @@ import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SDK = (Path.home() / '.local/share/katmed-tools/esp-idf-v6.1-acme-20261019')
-IDF_PY = (Path.home() / '.local/share/katmed-tools/esp-idf-v6.1-tools-acme-20261019/python_env/idf6.1_py3.14_env/bin/python3')
+TOOLS = Path(subprocess.check_output(
+    ["bash", ROOT / "tools/idf_env.sh", "--tools-dir"], text=True,
+).removesuffix("\n"))
+SDK = TOOLS / "esp-idf-v6.1-acme-20261019"
+IDF_PY = TOOLS / "esp-idf-v6.1-tools-acme-20261019/python_env/idf6.1_py3.14_env/bin/python3"
 TOOL = ROOT / "tools/katmed_store_v10_evidence.py"
 SOURCE = r'''
 #include "katmed_store.cpp"

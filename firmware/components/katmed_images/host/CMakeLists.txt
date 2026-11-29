@@ -3,12 +3,7 @@ project(katmed_image_host_checks LANGUAGES C CXX)
 
 set(KATMED_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../")
 set(KATMED_COMPONENT "${CMAKE_CURRENT_LIST_DIR}/..")
-set(KATMED_MBEDTLS_SOURCE "$ENV{IDF_PATH}/components/mbedtls/mbedtls" CACHE PATH
-    "Pinned ESP-IDF mbedTLS source used by both host and target")
-if(NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/include/mbedtls/ssl.h" OR
-   NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/tf-psa-crypto/include/mbedtls/md.h")
-    message(FATAL_ERROR "Set IDF_PATH or KATMED_MBEDTLS_SOURCE to the pinned ESP-IDF mbedTLS source")
-endif()
+include("${KATMED_ROOT}/tools/host_sdk.cmake")
 set(MBEDTLS_FRAMEWORK_DIR "${KATMED_MBEDTLS_SOURCE}/framework")
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)

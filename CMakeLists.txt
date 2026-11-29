@@ -41,12 +41,7 @@ add_test(NAME boot_restart_runtime_contract COMMAND check_boot_restart_runtime)
 set(KATMED_IMAGE_COMPONENT "${CMAKE_CURRENT_SOURCE_DIR}/firmware/components/katmed_images")
 set(KATMED_IMAGE_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/assets/generated")
 set(KATMED_CATALOG_PYTHON "/usr/bin/python3")
-set(KATMED_MBEDTLS_SOURCE "$ENV{IDF_PATH}/components/mbedtls/mbedtls" CACHE PATH
-    "Pinned ESP-IDF mbedTLS source used by host and firmware")
-if(NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/include/mbedtls/ssl.h" OR
-   NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/tf-psa-crypto/include/mbedtls/md.h")
-    message(FATAL_ERROR "Set IDF_PATH or KATMED_MBEDTLS_SOURCE to the pinned ESP-IDF mbedTLS source")
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/tools/host_sdk.cmake")
 set(MBEDTLS_FRAMEWORK_DIR "${KATMED_MBEDTLS_SOURCE}/framework")
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)

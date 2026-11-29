@@ -134,7 +134,7 @@ foreach(format IN ITEMS "240;240" "172;320" "320;172")
 endforeach()
 
 # Real UI/Main/Store and original image decoder regression; pinned SDK only.
-set(KATMED_MBEDTLS_SOURCE "$ENV{IDF_PATH}/components/mbedtls/mbedtls" CACHE PATH "Pinned SDK mbedTLS")
+include("${ROOT}/tools/host_sdk.cmake")
 set(MBEDTLS_FRAMEWORK_DIR "${KATMED_MBEDTLS_SOURCE}/framework")
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)

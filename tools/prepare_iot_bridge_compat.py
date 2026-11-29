@@ -18,8 +18,8 @@ PATCHED_HASH = "d52c296ce82fac29c8a00df8a13b2d744495cefb0ea913f68d5f9a8482a55ddd
 CMAKE_HASH = "11b60a67081ccce988b99e8c9f0cb9664843ec03a968a60da9e87a69bf32a62f"
 CMAKE_MARKER = "KATMED_IOT_BRIDGE_IDF6_PATCH_GATE_1"
 IDF6_PATH = Path(subprocess.check_output(
-    ["bash", Path(__file__).with_name("idf_env.sh"), "--tools-dir"], text=True,
-).removesuffix("\n")) / "esp-idf-v6.1-acme-20261019"
+    ["bash", Path(__file__).with_name("idf_env.sh"), "--idf-path"], text=True,
+).removesuffix("\n"))
 REPLACEMENTS = (
     (b'ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_cfg));',
      b'ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));'),

@@ -11,7 +11,7 @@ case "${1:-}" in
   *) echo 'usage: check_alarm_ui.sh fix|original' >&2; exit 2 ;;
 esac
 build="$repo_root/build-ui-host"
-tools_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tools_dir="$(bash "$repo_root/tools/idf_env.sh" --tools-dir)"
 "$tools_dir/bootstrap/bin/cmake" -S "$repo_root/firmware/components/katmed_ui/host" \
   -B "$build" -G Ninja -DCMAKE_MAKE_PROGRAM="$tools_dir/bootstrap/bin/ninja" \
   -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ >/dev/null
