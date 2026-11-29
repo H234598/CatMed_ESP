@@ -218,8 +218,9 @@
   function renderNightCopy(copy) {
     $("night-copy-status").textContent = !copy.local_saved ? tr("Noch keine globale Nachtkopie") :
       !copy.membership_known ? tr("Mesh-Ergebnis noch unbekannt") :
-      trf("Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} offen",copy.acknowledged,copy.expected,
-          copy.rejected,copy.expected-copy.acknowledged-copy.rejected);
+      trf(copy.finished ? "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung" :
+          "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} offen",
+          copy.acknowledged,copy.expected,copy.rejected,copy.expected-copy.acknowledged-copy.rejected);
   }
   function renderConfig(config) {
     if (!validConfig(config)) throw new Error("Invalid configuration response");

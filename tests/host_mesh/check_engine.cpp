@@ -909,7 +909,10 @@ int main(int argc,char **argv){
         std::puts("mesh eight-pending outbox and >49-day monotonic OK");
         return 0;
     }
+    const bool night_late_unknown=argc==2&&std::strcmp(argv[1],"night_leaf_late_unknown")==0;
+    const bool night_late_known=argc==2&&std::strcmp(argv[1],"night_leaf_late_known")==0;
     if(argc==2&&(std::strcmp(argv[1],"night_leaf")==0||std::strcmp(argv[1],"leaf")==0||
+                 night_late_unknown||night_late_known||
                  std::strcmp(argv[1],"leaf_shared_negative")==0||
                  std::strcmp(argv[1],"leaf_shared_timeout")==0||
                  std::strcmp(argv[1],"leaf_running")==0||
@@ -941,6 +944,55 @@ int main(int argc,char **argv){
                std::memcmp(echo.payload,reply.session_nonce,16)==0){found=true;break;}
         }
         assert(found);
+        if(night_late_unknown || night_late_known){
+            const uint64_t started=now.monotonic_ms;
+            assert(katmed_mesh_copy_night(started)==MESH_PENDING);
+            const auto request=latest_kind(MESH_NIGHT);
+            KatmedNightMessage report{};
+            assert(request.recipient==reply.sender &&
+                   katmed_night_decode(request.payload,request.payload_length,&report) && report.op==1);
+            const unsigned commits=memory.commits;
+            report.op=4;report.expected=3;report.acknowledged=1;
+            auto send_report=[&](uint64_t counter){
+                auto frame=peer_frame(MESH_NIGHT,counter);
+                frame.recipient=store.record.device;frame.payload_length=KATMED_NIGHT_BYTES;
+                assert(katmed_night_encode(&report,frame.payload));
+                inject(frame);katmed_mesh_poll(&now);
+            };
+            // The coordinator receives the request later than the leaf started it.
+            const uint64_t root_started=started+1000;
+            advance_now(root_started);
+            if(night_late_known)send_report(2);
+            KatmedNightCopyStatus status{};
+            katmed_mesh_night_status(&status);
+            assert(status.local_saved && status.active && !status.finished);
+            assert(status.membership_known==night_late_known);
+            advance_now(started+10000);katmed_mesh_poll(&now);
+            katmed_mesh_night_status(&status);
+            assert(status.local_saved && status.finished && !status.active);
+            assert(status.membership_known==night_late_known);
+            assert(status.expected==(night_late_known?3:0) &&
+                   status.acknowledged==(night_late_known?1:0) && status.rejected==0);
+
+            // A first target responds after the leaf deadline, while the coordinator is still active.
+            advance_now(started+10250);
+            report.acknowledged=2;send_report(3);
+            katmed_mesh_night_status(&status);
+            assert(status.local_saved && status.finished && !status.active);
+            assert(status.membership_known==night_late_known);
+            assert(status.expected==(night_late_known?3:0) &&
+                   status.acknowledged==(night_late_known?1:0) && status.rejected==0);
+
+            // The coordinator finishes with the last ACK, or with one target still open at its deadline.
+            advance_now(night_late_known?root_started+10000:started+10500);
+            report.finished=true;report.acknowledged=night_late_known?2:3;send_report(4);
+            katmed_mesh_night_status(&status);
+            assert(status.local_saved && status.finished && !status.active && status.membership_known);
+            assert(status.expected==3 && status.acknowledged==(night_late_known?2:3) && status.rejected==0);
+            assert(memory.commits==commits);
+            std::puts("night leaf deadline: preserve finished status through progress, accept late final report PASS");
+            return 0;
+        }
         if(!std::strcmp(argv[1],"night_leaf")) {
             auto local=katmed_display_defaults();local.brightness=17;
             assert(store_set_display(&store,&local)==STORE_OK);

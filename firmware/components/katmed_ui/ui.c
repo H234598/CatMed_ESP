@@ -1349,7 +1349,9 @@ static void update_night_status(void)
     char text[180];
     if(!status.local_saved)snprintf(text,sizeof(text),"%s",T("Noch keine globale Nachtkopie"));
     else if(!status.membership_known)snprintf(text,sizeof(text),"%s",T("Mesh-Ergebnis noch unbekannt"));
-    else snprintf(text,sizeof(text),T("Mesh: %u/%u bestätigt, %u abgelehnt, %u offen"),
+    else snprintf(text,sizeof(text),status.finished ?
+        T("Mesh: %u/%u bestätigt, %u abgelehnt, %u ohne Bestätigung") :
+        T("Mesh: %u/%u bestätigt, %u abgelehnt, %u offen"),
         status.acknowledged,status.expected,status.rejected,
         status.expected-status.acknowledged-status.rejected);
     if(strcmp(lv_label_get_text(ui.night_status),text)!=0)lv_label_set_text(ui.night_status,text);

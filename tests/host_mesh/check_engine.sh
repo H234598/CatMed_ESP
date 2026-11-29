@@ -38,6 +38,8 @@ fi
 "$out" night_older_completion
 "$out" night_factory_reset_epoch
 "$out" night_leaf
+"$out" night_leaf_late_unknown
+"$out" night_leaf_late_known
 "$out" mesh_only
 "$out" offline
 "$out" startup_checkpoints

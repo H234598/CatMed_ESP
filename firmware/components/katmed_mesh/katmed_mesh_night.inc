@@ -96,6 +96,8 @@ void night_receive(const KatmedMeshFrame &f,uint64_t now){
         night_report();return;
     }
     if(!root() && m.op==4 && f.sender==night.root_device && id_equal(m.id,night.id)){
+        // A finished leaf copy only accepts the coordinator's final outcome.
+        if(!night.status.active && !m.finished)return;
         night.status.membership_known=true;night.status.expected=m.expected;
         night.status.acknowledged=m.acknowledged;night.status.rejected=m.rejected;
         night.status.finished=m.finished;night.status.active=!m.finished;

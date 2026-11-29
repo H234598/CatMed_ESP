@@ -103,6 +103,7 @@ typedef struct {
     UiRequest last_request;
     uint8_t display_percent, preview_percent;
     unsigned preview_calls;
+    KatmedNightCopyStatus night_copy;
     UiNetworkStatus network;
     bool reset_prepared, reset_warning;
     bool reset_marker;
@@ -240,6 +241,11 @@ static bool preview_brightness(void *context,uint8_t percent)
 {
     Host *host=context;assert(percent<=100);host->preview_percent=percent;
     ++host->preview_calls;return true;
+}
+
+static void read_night_copy(void *context, KatmedNightCopyStatus *out)
+{
+    *out = ((Host *)context)->night_copy;
 }
 
 static bool connected(void *context)
@@ -812,7 +818,8 @@ static int check_option_sync(int width, int height, bool hitarea_only)
                                    .orientation=ORIENTATION_0};
     katmed_i18n_select(KATMED_LANG_EN);
     UiServices services = {.context=&host, .submit=submit, .read_model=read_option_model,
-        .display_settings=read_display,.brightness_preview=preview_brightness};
+        .display_settings=read_display,.brightness_preview=preview_brightness,
+        .night_copy_status=read_night_copy};
     ui_set_services(&services);
     ui_render(&option_model, &option_local, SETTINGS, &option_clock);
     lv_obj_t *screen = lv_screen_active();
@@ -934,6 +941,17 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     assert(host.submit_calls==calls+1 && host.last_request.kind==UI_REQUEST_SET_NIGHT_ENABLED);
     click_label(screen,"Set night mode globally on all devices in the mesh");
     assert(host.last_request.kind==UI_REQUEST_COPY_NIGHT && find_label(screen,"No global night copy yet"));
+    host.night_copy = (KatmedNightCopyStatus){.local_saved=true, .active=true,
+        .membership_known=true, .expected=3, .acknowledged=1, .rejected=1};
+    ui_render(&option_model,&option_local,SETTINGS,&option_clock);
+    assert(find_label(screen,"Mesh: 1/3 acknowledged, 1 rejected, 1 pending"));
+    host.night_copy.active = false;
+    host.night_copy.finished = true;
+    ui_render(&option_model,&option_local,SETTINGS,&option_clock);
+    assert(find_label(screen,"Mesh: 1/3 acknowledged, 1 rejected, 1 unconfirmed"));
+    host.night_copy = (KatmedNightCopyStatus){.local_saved=true, .finished=true};
+    ui_render(&option_model,&option_local,SETTINGS,&option_clock);
+    assert(find_label(screen,"Mesh result still unknown"));
     click_label(screen,"Night starts HH:MM");calls=host.submit_calls;
     host.display_percent=(uint8_t)queued.value.display_value;ui_deferred_result(&queued,UI_SUBMIT_COMMITTED);
     assert(find_label(screen,"Night time HH:MM") && host.submit_calls==calls);
