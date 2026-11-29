@@ -355,6 +355,10 @@ foreach(format "240;240" "172;320" "320;172")
     list(GET format 1 height)
     add_test(NAME ui_uat_clock_${width}x${height}
         COMMAND check_ui_surface uat-clock ${width} ${height})
+    foreach(action IN ITEMS cancel back)
+        add_test(NAME ui_uat_clock_${action}_${width}x${height}
+            COMMAND check_ui_surface uat-clock ${width} ${height} ${action})
+    endforeach()
     add_test(NAME ui_uat_reset_${width}x${height}
         COMMAND check_ui_surface uat-reset ${width} ${height})
     add_test(NAME ui_mesh_welcome_layout_${width}x${height}

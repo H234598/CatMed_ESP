@@ -443,13 +443,10 @@ static bool gated_pointer_sample(lv_indev_t *pointer, bool down, uint64_t tick)
 }
 
 /* The product touch gate runs before LVGL dispatches a real button click. */
-static bool gated_pointer_tap(lv_display_t *display, lv_indev_t *pointer, lv_obj_t *target)
+static bool gated_pointer_tap_area(lv_display_t *display, lv_indev_t *pointer, lv_area_t area)
 {
     static uint64_t tick = 1000000;
     tick += 1000;
-    lv_obj_update_layout(lv_screen_active());
-    lv_area_t area;
-    lv_obj_get_coords(target, &area);
     pointer_point = (lv_point_t){(area.x1 + area.x2) / 2, (area.y1 + area.y2) / 2};
     assert(pointer_point.x >= 0 && pointer_point.x < lv_display_get_horizontal_resolution(display));
     assert(pointer_point.y >= 0 && pointer_point.y < lv_display_get_vertical_resolution(display));
@@ -464,7 +461,15 @@ static bool gated_pointer_tap(lv_display_t *display, lv_indev_t *pointer, lv_obj
     return down_allowed && up_allowed;
 }
 
-static bool gated_pointer_click(lv_display_t *display, lv_obj_t *target)
+static bool gated_pointer_tap(lv_display_t *display, lv_indev_t *pointer, lv_obj_t *target)
+{
+    lv_obj_update_layout(lv_screen_active());
+    lv_area_t area;
+    lv_obj_get_coords(target, &area);
+    return gated_pointer_tap_area(display, pointer, area);
+}
+
+static lv_indev_t *event_pointer(lv_display_t *display)
 {
     lv_indev_t *pointer = lv_indev_create();
     assert(pointer);
@@ -472,6 +477,12 @@ static bool gated_pointer_click(lv_display_t *display, lv_obj_t *target)
     lv_indev_set_display(pointer, display);
     lv_indev_set_read_cb(pointer, pointer_read);
     lv_indev_set_mode(pointer, LV_INDEV_MODE_EVENT);
+    return pointer;
+}
+
+static bool gated_pointer_click(lv_display_t *display, lv_obj_t *target)
+{
+    lv_indev_t *pointer = event_pointer(display);
     const bool allowed = gated_pointer_tap(display, pointer, target);
     lv_indev_reset(pointer, NULL);
     lv_indev_delete(pointer);
@@ -490,7 +501,143 @@ static void assert_control_clears_edge(lv_obj_t *control)
     }
 }
 
-static int check_uat_controls(int width, int height, bool clock_mode)
+static void assert_readable_clock_label(lv_obj_t *screen, const char *text)
+{
+    lv_obj_t *label = find_label(screen, text);
+    lv_obj_update_layout(screen);
+    assert(label && lv_obj_is_visible(label));
+    lv_area_t area, viewport;
+    lv_obj_get_coords(label, &area);
+    lv_obj_get_coords(lv_obj_get_parent(label), &viewport);
+    assert(area.x1 >= viewport.x1 && area.x2 <= viewport.x2);
+    assert(area.y1 >= viewport.y1 && area.y2 <= viewport.y2);
+    lv_point_t measured;
+    lv_text_get_size(&measured, text, lv_obj_get_style_text_font(label, 0),
+                     lv_obj_get_style_text_letter_space(label, 0),
+                     lv_obj_get_style_text_line_space(label, 0),
+                     lv_obj_get_content_width(label), LV_TEXT_FLAG_NONE);
+    assert(measured.x <= lv_obj_get_content_width(label));
+    assert(measured.y <= lv_obj_get_content_height(label));
+}
+
+static void type_clock_digits(lv_display_t *display, lv_indev_t *pointer, const char *digits)
+{
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_t *matrix = find_matrix_with_first_button(screen, "1");
+    assert(matrix);
+    lv_obj_update_layout(screen);
+    lv_area_t bounds;
+    lv_obj_get_coords(matrix, &bounds);
+    for (const char *d = digits; *d; ++d) {
+        uint32_t i = 0;
+        for (; i < 16; ++i) {
+            const char *key = lv_buttonmatrix_get_button_text(matrix, i);
+            if (key && key[0] == *d && !key[1]) break;
+        }
+        assert(i < 16);
+        lv_area_t area = ((lv_buttonmatrix_t *)matrix)->button_areas[i];
+        lv_area_move(&area, bounds.x1, bounds.y1);
+        assert(gated_pointer_tap_area(display, pointer, area));
+    }
+}
+
+static void check_offline_clock(lv_display_t *display, Host *host, const char *action)
+{
+    static const char invalid[] = "Eingabe ungültig; bitte prüfen";
+    AppState state = {.alarm_active = true, .start_reason = START_BOOT};
+    LocalSettings local = {.clock_style = DIGITAL_LARGE};
+    ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
+    host->network = (UiNetworkStatus){.offline_setup_exited = true, .manual_clock_required = true};
+    host->result = UI_SUBMIT_DISMISSED;
+    ui_render(&state, &local, BACKGROUND, &clock);
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_t *bar = find_alarm_bar(screen);
+    assert(ui_current_view() == ALARM && bar && !lv_obj_is_hidden(bar));
+    assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
+    lv_indev_t *pointer = event_pointer(display);
+    assert(!gated_pointer_tap(display, pointer, screen));
+    assert(host->submit_calls == 1 && host->last_request.kind == UI_REQUEST_DISMISS_BOOT);
+
+    state.alarm_active = false; /* Publish the accepted boot dismissal. */
+    ui_render(&state, &local, ui_current_view(), &clock);
+    ui_render(&state, &local, ui_current_view(), &clock);
+    assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
+    assert_readable_clock_label(screen, "Speichern");
+    assert_readable_clock_label(screen, "Abbrechen");
+    lv_obj_t *save = lv_obj_get_parent(find_label(screen, "Speichern"));
+    lv_obj_t *cancel = lv_obj_get_parent(find_label(screen, "Abbrechen"));
+    assert_control_clears_edge(save);
+    assert_control_clears_edge(cancel);
+    const bool saving = strcmp(action, "save") == 0;
+    if (saving) {
+        assert(gated_pointer_tap(display, pointer, save));
+        assert(host->submit_calls == 1);
+        assert_readable_clock_label(screen, invalid);
+        type_clock_digits(display, pointer, "1425");
+        assert_readable_clock_label(screen, "1425");
+        clock.monotonic_ms += 3100;
+        ui_render(&state, &local, ui_current_view(), &clock);
+        assert(!lv_obj_is_visible(find_label(screen, invalid)));
+        assert(gated_pointer_tap(display, pointer, save));
+        assert(host->submit_calls == 1);
+        assert_readable_clock_label(screen, invalid);
+        type_clock_digits(display, pointer, "<<<<202610231425");
+        assert_readable_clock_label(screen, "2026-10-23T14:25");
+        host->result = UI_SUBMIT_QUEUED;
+        assert(gated_pointer_tap(display, pointer, save));
+        assert(host->submit_calls == 2 && host->last_request.kind == UI_REQUEST_SET_SYSTEM_TIME);
+        assert(strcmp(host->last_request.value.local_datetime, "2026-10-23T14:25") == 0);
+        assert_readable_clock_label(screen, "Änderung vorgemerkt");
+        host->network.manual_clock_required = false;
+        ui_deferred_result(&host->last_request, UI_SUBMIT_COMMITTED);
+        assert_readable_clock_label(screen, "Gespeichert");
+    } else if (strcmp(action, "back") == 0) {
+        pointer_point = (lv_point_t){host->width / 5, host->height / 2};
+        ui_touch_sample(false, 0, 0, true, 2000000);
+        assert(gated_pointer_sample(pointer, true, 2000030));
+        pointer_point.x = host->width * 4 / 5;
+        assert(!gated_pointer_sample(pointer, true, 2000090));
+        assert(!gated_pointer_sample(pointer, false, 2000120));
+    } else {
+        assert(strcmp(action, "cancel") == 0);
+        assert(gated_pointer_tap(display, pointer, cancel));
+    }
+
+    ui_render(&state, &local, ui_current_view(), &clock);
+    assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
+    assert(!find_label(screen, "Einstellungen"));
+    assert(!find_label(screen, "Datum und Uhrzeit"));
+    assert(ui_current_view() == BACKGROUND);
+    assert(host->submit_calls == (saving ? 2 : 1));
+
+    /* The same editor opened explicitly must restore its Settings caller. */
+    if (strcmp(action, "cancel") == 0) {
+        ui_render(&state, &local, SETTINGS, &clock);
+        lv_obj_t *date_caption = find_label(screen, "Datum und Uhrzeit");
+        assert(date_caption);
+        lv_obj_t *date = lv_obj_get_parent(date_caption);
+        lv_obj_t *settings = lv_obj_get_parent(date);
+        lv_obj_update_layout(screen);
+        lv_area_t area;
+        lv_obj_get_coords(date, &area);
+        lv_obj_scroll_to_y(settings, (area.y1 + area.y2 - host->height) / 2, LV_ANIM_OFF);
+        int32_t scroll = lv_obj_get_scroll_y(settings);
+        assert(scroll > 0);
+        assert(gated_pointer_tap(display, pointer, date));
+        cancel = lv_obj_get_parent(find_label(screen, "Abbrechen"));
+        assert(gated_pointer_tap(display, pointer, cancel));
+        assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
+        assert(ui_current_view() == SETTINGS);
+        date_caption = find_label(screen, "Datum und Uhrzeit");
+        assert(date_caption);
+        assert(lv_obj_get_scroll_y(lv_obj_get_parent(lv_obj_get_parent(date_caption))) == scroll);
+        assert(host->submit_calls == 1);
+    }
+    lv_indev_reset(pointer, NULL);
+    lv_indev_delete(pointer);
+}
+
+static int check_uat_controls(int width, int height, const char *clock_action)
 {
     Host host = {.width = width, .height = height, .result = UI_SUBMIT_COMMITTED,
                  .reset_now_ms = 1000};
@@ -514,35 +661,11 @@ static int check_uat_controls(int width, int height, bool clock_mode)
     AppState state = {0};
     LocalSettings local = {.clock_style = DIGITAL_LARGE};
     ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
-    host.network.manual_clock_required = clock_mode;
-    ui_render(&state, &local, SETTINGS, &clock);
-    lv_obj_t *screen = lv_screen_active();
-    if (clock_mode) {
-        assert(find_label(screen, "YYYYMMDDHHMM Berlin"));
-        lv_obj_t *cancel = lv_obj_get_parent(find_label(screen, "Abbrechen"));
-        assert_control_clears_edge(cancel);
-        assert(gated_pointer_click(display, cancel));
-        assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
-        lv_obj_t *date = lv_obj_get_parent(find_label(screen, "Datum und Uhrzeit"));
-        lv_obj_scroll_to_view(date, LV_ANIM_OFF);
-        pointer_click(display, date);
-        assert(find_label(screen, "YYYYMMDDHHMM Berlin"));
-        lv_obj_t *save = lv_obj_get_parent(find_label(screen, "Speichern"));
-        assert_control_clears_edge(save);
-        assert(gated_pointer_click(display, save));
-        assert(host.submit_calls == 0 && find_label(screen, "Eingabe ungültig; bitte prüfen"));
-        const char *digits = "202610231425";
-        for (const char *d = digits; *d; ++d) {
-            char key[2] = {*d, '\0'};
-            assert(click_matrix_button(screen, key));
-        }
-        assert(find_label(screen, "2026-10-23T14:25"));
-        save = lv_obj_get_parent(find_label(screen, "Speichern"));
-        assert(gated_pointer_click(display, save));
-        assert(host.submit_calls == 1 && host.last_request.kind == UI_REQUEST_SET_SYSTEM_TIME);
-        assert(strcmp(host.last_request.value.local_datetime, "2026-10-23T14:25") == 0);
-        assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
+    if (clock_action) {
+        check_offline_clock(display, &host, clock_action);
     } else {
+        ui_render(&state, &local, SETTINGS, &clock);
+        lv_obj_t *screen = lv_screen_active();
         lv_obj_t *reset = lv_obj_get_parent(find_label(screen, "Werkseinstellungen zurücksetzen"));
         lv_obj_t *settings = lv_obj_get_parent(reset);
         lv_obj_scroll_to_y(settings, 100000, LV_ANIM_OFF);
@@ -2049,10 +2172,10 @@ int main(int argc, char **argv)
 #endif
     if (argc == 4 && strcmp(argv[1], "uat-certificate") == 0)
         return check_certificate_status(atoi(argv[2]), atoi(argv[3]));
-    if (argc == 4 && strcmp(argv[1], "uat-clock") == 0)
-        return check_uat_controls(atoi(argv[2]), atoi(argv[3]), true);
+    if ((argc == 4 || argc == 5) && strcmp(argv[1], "uat-clock") == 0)
+        return check_uat_controls(atoi(argv[2]), atoi(argv[3]), argc == 5 ? argv[4] : "save");
     if (argc == 4 && strcmp(argv[1], "uat-reset") == 0)
-        return check_uat_controls(atoi(argv[2]), atoi(argv[3]), false);
+        return check_uat_controls(atoi(argv[2]), atoi(argv[3]), NULL);
     if (argc == 4 && strcmp(argv[1], "option-sync") == 0)
         return check_option_sync(atoi(argv[2]), atoi(argv[3]), false);
     if (argc == 4 && strcmp(argv[1], "rotation-hitarea") == 0)

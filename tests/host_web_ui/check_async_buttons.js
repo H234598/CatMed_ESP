@@ -179,8 +179,96 @@ async function checkWifiStaleEdit() {
   console.log("Wi-Fi missing edit target after delete/reload rejected, deliberate new action allowed: OK");
 }
 
+async function checkRuntimeSetupActions(first) {
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const form = element("runtime-setup-form");
+  const saveButton = element("runtime-setup-save-fixture");
+  const exitButton = element("runtime-setup-exit");
+  form.querySelectorAll = selector => selector === "button" ? [saveButton] : [];
+  const save = () => submit("runtime-setup-form");
+  const exit = () => invoke("runtime-setup-exit");
+  const stateText = element("runtime-setup-state");
+  const notice = element("notice");
+  const actions = {
+    save: {run: save, other: exit, method: "PUT", url: "/api/runtime-setup",
+      response: {saved: true, connection_will_close: true}, success: /^Gespeichert\./,
+      failure: /^Einrichtung nicht bestätigt\./},
+    exit: {run: exit, other: save, method: "POST", url: "/api/runtime-setup/exit",
+      response: {connection_will_close: true}, success: /^Einrichtung verlassen\./,
+      failure: /^Einrichtung konnte nicht verlassen werden\./}
+  };
+  const action = actions[first];
+  const revision = "synthetic-runtime-r1";
+  const load = async () => {
+    replies.push({status: 200, body: {configured: true, mode: 2, setup_open: true,
+      clock_required: false, revision, time_source: ""}});
+    await window.__loadRuntimeSetup();
+  };
+  const assertControls = (disabled) => {
+    assert.equal(saveButton.disabled, disabled, "Save control availability");
+    assert.equal(exitButton.disabled, disabled, "Leave control availability");
+  };
+  const requestsSince = (start) => calls.slice(start).map(({url, options}) =>
+    [options.method, url, JSON.parse(options.body).revision]);
+  const expected = [[action.method, action.url, revision]];
+
+  await load();
+  const date = element("runtime-datetime");
+  date.value = "";
+  const invalidAt = calls.length;
+  await save();
+  assert.equal(calls.length, invalidAt, "offline input without local date must not submit");
+  assert.match(notice.textContent, /^Vollständiges Berliner Datum und Uhrzeit eingeben/);
+  assertControls(false);
+  date.value = "2026-11-01T12:00";
+
+  for (const fails of [false, true]) {
+    if (fails) await load();
+    const initialState = stateText.textContent;
+    const initialNotice = notice.textContent;
+    const start = calls.length;
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    replies.push(fails ? {network: true, hold} : {status: 200, body: action.response, hold},
+      {status: 409, body: {error: "conflict"}}, {status: 409, body: {error: "conflict"}});
+    const pending = action.run();
+    const controlsWhilePending = [saveButton.disabled, exitButton.disabled];
+    const overlap = action.other();
+    const duplicate = action.run();
+    assert.deepEqual(requestsSince(start), expected, "only the first fetch may start while held");
+    assert.equal(stateText.textContent, initialState, "do not confirm a pending operation");
+    release();
+    await Promise.all([pending, overlap, duplicate]);
+    assert.deepEqual(requestsSince(start), expected, `${first} overlap/duplicate queued a stale request`);
+    assert.deepEqual(controlsWhilePending, [true, true], "both controls disabled while waiting");
+    assert.equal(replies.splice(0).length, 2, "conflict replies must stay unused");
+    assertControls(false);
+
+    if (fails) {
+      assert.equal(stateText.textContent, initialState, "failed action must not announce a reboot");
+      assert.match(notice.textContent, action.failure);
+      replies.push({status: 200, body: action.response});
+      await action.run();
+      assert.deepEqual(requestsSince(start), [...expected, ...expected], "explicit retry uses loaded revision");
+    } else {
+      assert.equal(notice.textContent, initialNotice, "no late error after successful reboot confirmation");
+    }
+    assert.match(stateText.textContent, action.success);
+    const afterSuccess = calls.length;
+    await save();
+    await exit();
+    assert.equal(calls.length, afterSuccess, "success consumes the revision for both actions");
+  }
+  assert.equal(replies.length, 0);
+  console.log(`runtime setup ${first}: mutual exclusion, pending controls, validation, failure retry and success PASS`);
+}
+
 (async () => {
   await window.__testStartup;
+  if (process.argv[2] === "runtime_setup_save" || process.argv[2] === "runtime_setup_exit") {
+    await checkRuntimeSetupActions(process.argv[2] === "runtime_setup_save" ? "save" : "exit");
+    return;
+  }
   if (process.argv[2] === "wifi_valid_edit") {
     await checkWifiValidEdit();
     return;
@@ -655,6 +743,8 @@ async function checkWifiStaleEdit() {
   console.log("confirmed logout hides private view despite follow-up bootstrap failure: OK");
   await checkWifiValidEdit();
   await checkWifiStaleEdit();
+  await checkRuntimeSetupActions("save");
+  await checkRuntimeSetupActions("exit");
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
   console.log("async buttons, Advanced scroll restore and physical reset web flow: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

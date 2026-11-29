@@ -98,6 +98,7 @@ typedef struct {
     char reset_token[33];
     size_t reset_token_length;
     bool manual_clock_prompted;
+    bool clock_prompt_from_background;
     bool shared_pending;
     int8_t shared_result_status; /* 0 unknown, 1 accepted, -1 rejected. */
     ManualTimePreview preview;
@@ -302,6 +303,7 @@ static void update_interaction(uint64_t now);
 static void change_page(int horizontal, int vertical, uint64_t now);
 static void update_status(void);
 static void build_settings(void);
+static void cancel_edit(lv_event_t *event);
 static void sync_settings_options(void);
 static void status_button(lv_event_t *event);
 static void open_certificate_status(lv_event_t *event);
@@ -466,12 +468,7 @@ static UiSubmitResult request_action(const UiRequest *request)
         ui.shared_result_status = 0;
     }
     if ((result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) && ui.keypad) {
-        lv_obj_delete(ui.keypad);
-        ui.keypad = NULL;
-        ui.entry_label = NULL;
-        ui.preview_label = NULL;
-        ui.edit = EDIT_NONE;
-        if (ui.view == SETTINGS) build_settings();
+        cancel_edit(NULL);
         if (ui.feedback) lv_obj_move_foreground(ui.feedback);
     }
     if (result == UI_SUBMIT_STALE) ui.preview_valid = false;
@@ -512,14 +509,7 @@ void ui_shared_result(bool accepted)
             ui.services.read_model(ui.services.context, &ui.state, &ui.local, &ui.clock);
         if (ui.view != ALARM && !ui.state.alarm_active)
             show_feedback(T("Gemeinsame Änderung gespeichert"));
-        if (ui.keypad) {
-            lv_obj_delete(ui.keypad);
-            ui.keypad = NULL;
-            ui.entry_label = NULL;
-            ui.preview_label = NULL;
-            ui.edit = EDIT_NONE;
-            if (ui.view == SETTINGS) build_settings();
-        }
+        if (ui.keypad) cancel_edit(NULL);
     } else {
         if (ui.view != ALARM && !ui.state.alarm_active)
             show_feedback(T("Koordinator hat Änderung nicht übernommen"));
@@ -782,6 +772,11 @@ static void cancel_edit(lv_event_t *event)
     ui.entry_label = NULL;
     ui.preview_label = NULL;
     ui.edit = EDIT_NONE;
+    if (ui.clock_prompt_from_background && ui.view == SETTINGS) {
+        ui.view = BACKGROUND;
+        ui.grid = (UiGrid){1, 1};
+    }
+    ui.clock_prompt_from_background = false;
     if (ui.view == SETTINGS) build_settings();
 }
 
@@ -2188,6 +2183,10 @@ static void return_to_settings(uint64_t now)
         katmed_morse_stop(&ui.morse);
         if (ui.morse_layer) lv_obj_set_hidden(ui.morse_layer, true);
     }
+    if (ui.clock_prompt_from_background) {
+        cancel_edit(NULL);
+        return;
+    }
     if (ui.keypad) cancel_edit(NULL);
     if (ui.style_dialog) style_cancel(NULL);
     ui.grid = (UiGrid){1, 2};
@@ -2944,6 +2943,7 @@ void ui_render(const AppState *state, const LocalSettings *local,
     if (rebuild) {
         interaction_cancel(clock->monotonic_ms);
         if (ui.touch_down) ui.reject_contact = true;
+        if (ui.clock_prompt_from_background) cancel_edit(NULL);
         if (language_rebuild) ui_trace(KATMED_RENDER_INNER_LANGUAGE_REBUILD,true);
         build_screen(width, height);
         if (language_rebuild) ui_trace(KATMED_RENDER_INNER_LANGUAGE_REBUILD,false);
@@ -2986,7 +2986,12 @@ void ui_render(const AppState *state, const LocalSettings *local,
     UiNetworkStatus policy={0};
     if(ui.services.network_status)ui.services.network_status(ui.services.context,&policy);
     if(policy.manual_clock_required && !ui.manual_clock_prompted && !state->alarm_active && !ui.keypad) {
-        ui.manual_clock_prompted=true;ui.view=SETTINGS;ui.grid=(UiGrid){1,2};open_edit(EDIT_SYSTEM_TIME);
+        ui.manual_clock_prompted = true;
+        /* The editor uses Settings input routing while covering the main view. */
+        ui.clock_prompt_from_background = ui.view == BACKGROUND;
+        ui.view = SETTINGS;
+        ui.grid = (UiGrid){1, 2};
+        open_edit(EDIT_SYSTEM_TIME);
     }
     if (ui.clock_view) {
         /* Analog seconds need a real UTC second update; digital labels remain minute based. */

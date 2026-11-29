@@ -253,7 +253,13 @@
     resetPreview();
   }
 
-  let setupRevision = null, setupConfigured = false;
+  let setupRevision = null, setupConfigured = false, setupPending = false;
+  function setRuntimeSetupBusy(busy) {
+    setupPending = busy;
+    setBusy($("runtime-setup-form"), busy);
+    $("runtime-setup-exit").disabled = busy;
+  }
+
   async function loadRuntimeEinrichtung() {
     const value = await api("/api/runtime-setup");
     if (!value || typeof value.configured !== "boolean" || ![0,1,2].includes(value.mode) || typeof value.revision !== "string" || typeof value.time_source !== "string" || value.time_source.length > 63) throw new Error("Invalid setup state");
@@ -848,7 +854,7 @@
 
   $("runtime-setup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!setupRevision) return;
+    if (!setupRevision || setupPending) return;
     const mode = Number($("network-mode").value);
     const group_action = Number($("group-action").value);
     if (![0,1,2].includes(mode) || ![0,1,2].includes(group_action)) return;
@@ -861,6 +867,7 @@
     if (mode !== 0 && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.local_datetime)) {
       notice(tr("Vollständiges Berliner Datum und Uhrzeit eingeben; mehrdeutige oder fehlende Sommerzeitminuten sind ungültig.")); return;
     }
+    setRuntimeSetupBusy(true);
     try {
       await api("/api/runtime-setup", "PUT", body);
       $("setup-secret").value = ""; $("runtime-password").value = "";
@@ -869,11 +876,15 @@
     } catch (_) {
       $("setup-secret").value = ""; $("runtime-password").value = "";
       notice(tr("Einrichtung nicht bestätigt. Vor erneutem Speichern aktuellen Zustand laden; kein Rücksetzen annehmen."));
-    } finally { body.secret = ""; body.password = ""; }
+    } finally {
+      body.secret = ""; body.password = "";
+      setRuntimeSetupBusy(false);
+    }
   });
 
   $("runtime-setup-exit").addEventListener("click", async () => {
-    if (!setupRevision) return;
+    if (!setupRevision || setupPending) return;
+    setRuntimeSetupBusy(true);
     try {
       await api("/api/runtime-setup/exit", "POST", {revision: setupRevision});
       setupRevision = null;
@@ -882,7 +893,7 @@
         tr("Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.");
     } catch (_) {
       notice(tr("Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten."));
-    }
+    } finally { setRuntimeSetupBusy(false); }
   });
 
   $("wifi-open").addEventListener("change", () => {
