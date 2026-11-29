@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import json
 import os
+import stat
 import subprocess
 import tempfile
 
@@ -12,6 +13,20 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--source", type=Path,
                     default=ROOT / "firmware/components/katmed_security/katmed_source_export.c")
 args = parser.parse_args()
+try:
+    source = args.source.resolve(strict=True)
+    source_mode = source.stat().st_mode
+except (OSError, RuntimeError) as error:
+    parser.error(f"--source: {error}")
+if not stat.S_ISREG(source_mode):
+    parser.error("--source must resolve to a regular file")
+
+compiler = Path("/usr/bin/cc").resolve(strict=True)
+compiler_info = compiler.stat()
+if (not stat.S_ISREG(compiler_info.st_mode) or compiler_info.st_uid != 0
+        or compiler_info.st_mode & 0o022 or not os.access(compiler, os.X_OK)):
+    raise RuntimeError("The host fixture requires a root-owned system compiler")
+
 with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     os.umask(0o077)
     root = Path(base) / "store"
@@ -41,16 +56,18 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
                  "nvs/netif_ip_info",
                  "littlefs/user-images", "littlefs/acme"):
         (logical / name).mkdir(parents=True, exist_ok=True, mode=0o700)
-    subprocess.run([
-        "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-pthread",
+    command = [
+        str(compiler), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-pthread",
         f'-DKATMED_SOURCE_EXPORT_HOST_TEST="{root}"',
         "-I", str(ROOT / "tests/host_source_export/stubs"),
         "-I", str(ROOT / "firmware/components/katmed_security/include"),
         str(ROOT / "tests/host_source_export/check.c"),
-        str(args.source),
+        str(source),
         "-Wl,--wrap=malloc", "-Wl,--wrap=free",
         "-o", str(binary),
-    ], check=True)
+    ]
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": base}
+    subprocess.run(command, check=True, cwd=base, env=env)  # nosec B603 - Verified system compiler, fixed flags, validated source path.
     subprocess.run([str(binary), str(fixture), str(logical)], check=True)
     after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert before == after
