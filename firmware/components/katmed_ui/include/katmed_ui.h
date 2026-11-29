@@ -135,6 +135,8 @@ typedef struct {
     /* Coalesced local preview intent only; 0 cancels, 1..100 previews. No Store/PWM here. */
     bool (*brightness_preview)(void *context, uint8_t percent);
     void (*night_copy_status)(void *context, KatmedNightCopyStatus *out);
+    /* Display scene only. The model and its shared catalogue stay unchanged. */
+    uint32_t (*display_image)(void *context, uint32_t standard);
     /* Optional fixed-number observer; never receives UI strings or IDs. */
     KatmedRenderTraceObserver render_trace;
 } UiServices;

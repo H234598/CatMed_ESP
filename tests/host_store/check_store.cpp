@@ -842,13 +842,66 @@ void test_usb_c3_probe_status() {
     assert(std::strlen(reply)==250 && f.writes==writes);
 }
 
-int main() {
+void test_legacy_local_images_normalized_with_history() {
+    Fake disk{};
+    Store old{};
+    const StoreRecovery first = open(disk, &old); /* Previous format: 75 total. */
+    AppState active = due_state(first);
+    const ClockSample at = active.clock;
+    const AppEvent dose = confirmation(&old, active, at);
+    AppEffects effects{};
+    AppResult core = APP_INVALID;
+    assert(store_apply_event(&old, &active, &dose, &at, true, &effects, &core) == STORE_OK);
+    AppEvent photo{};
+    assert(store_next_event_id(&old, &photo.id) == STORE_OK);
+    photo.kind = EVENT_SET_IMAGE;
+    photo.sender = photo.id.device;
+    photo.round = active.round;
+    photo.parent_revision = active.revision;
+    photo.occurred_at = at;
+    photo.coordinator_accepted = true;
+    photo.value.image_id = 74;
+    assert(store_apply_event(&old, &active, &photo, &at, false, &effects, &core) == STORE_OK);
+    assert(old.record.image_count == 75 && old.record.history.image_id == 74);
+    Store reopened{};
+    StoreRecovery recovery{};
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(store_open(&reopened, backend(disk), kDevice, catalog,
+                          KATMED_STANDARD_IMAGE_COUNT, &recovery) == STORE_OK);
+        assert(!recovery.catalog_mismatch && recovery.pending_count == 1);
+        assert(recovery.has_last_confirmation && recovery.last_confirmation_id.sequence == dose.id.sequence);
+    }
+    assert(reopened.record.image_count == KATMED_STANDARD_IMAGE_COUNT);
+    AppState resumed = reopened.record.history;
+    assert(resumed.image_count == KATMED_STANDARD_IMAGE_COUNT && resumed.image_id == 0);
+    assert(resumed.settings.image_seconds == active.settings.image_seconds &&
+           resumed.settings.medication_seconds == active.settings.medication_seconds &&
+           resumed.settings.rotation == active.settings.rotation &&
+           resumed.revision.number == active.revision.number);
+    assert(store_next_event_id(&reopened, &photo.id) == STORE_OK);
+    photo.sender = photo.id.device;
+    photo.parent_revision = resumed.revision;
+    photo.value.image_id = 1;
+    assert(store_apply_event(&reopened, &resumed, &photo, &at, false, &effects, &core) == STORE_OK);
+    assert(reopened.record.history.image_count == reopened.record.image_count &&
+           reopened.record.history.image_id == 1 && reopened.record.pending_count == 1);
+    assert(reopened.record.last_confirmation.id.sequence == dose.id.sequence);
+    std::puts("Legacy local image count: two opens and a durable event preserve history and pending dose PASS");
+}
+
+int main(int argc, char **argv) {
     for (unsigned i=0;i<sizeof(catalog);++i) catalog[i]=static_cast<uint8_t>(i+1);
+    if (argc == 2 && !std::strcmp(argv[1], "legacy-local-images")) {
+        test_legacy_local_images_normalized_with_history();
+        return 0;
+    }
+    assert(argc == 1);
     test_night_policy_contacts();
     test_display_local_copy_and_v13();
     test_explicit_network_modes();
     test_setup_exit_intent_codec();
     test_missing_and_local();
+    test_legacy_local_images_normalized_with_history();
     test_orientation_override_migration();
     test_language_reboot_and_factory_default();
     test_v8_mesh_name_migration_past_999();

@@ -83,6 +83,7 @@ typedef struct {
     bool brightness_dragging, brightness_pending, brightness_syncing, slider_contact, lv_slider_contact;
     lv_obj_t *style_dialog, *style_title, *style_options[3];
     uint32_t image_id;
+    bool image_selected;
     Orientation image_orientation;
     int16_t width, height;
     Orientation screen_orientation;
@@ -2032,7 +2033,7 @@ static void build_screen(int16_t width, int16_t height)
     lv_obj_set_style_bg_opa(ui.fallback, LV_OPA_COVER, 0);
     lv_obj_set_style_text_align(ui.fallback, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(ui.fallback);
-    ui.image_id = UINT32_MAX;
+    ui.image_selected = false;
     ui.alarm_bar = lv_obj_create(ui.screen);
     int alarm_y = height == 240 ? 30 : height == 320 ? 40 : 22;
     int alarm_end = height == 240 ? 210 : height == 320 ? 280 : 151;
@@ -2977,10 +2978,16 @@ void ui_render(const AppState *state, const LocalSettings *local,
         build_settings();
     sync_settings_options();
     update_night_status();
-    if (ui.image_id != state->image_id || ui.image_orientation != local->orientation) {
-        katmed_images_present(ui.background, ui.fallback, state->image_id,
-                              local->orientation);
-        ui.image_id = state->image_id;
+    const uint32_t image_id = ui.services.display_image
+        ? ui.services.display_image(ui.services.context, state->image_id)
+        : state->image_id;
+    if (!ui.image_selected || ui.image_id != image_id || ui.image_orientation != local->orientation) {
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
+                                                         local->orientation);
+        if (status != KATMED_IMAGE_OK && (image_id & KATMED_DISPLAY_LOCAL_IMAGE))
+            katmed_images_present(ui.background, ui.fallback, state->image_id, local->orientation);
+        ui.image_id = image_id;
+        ui.image_selected = true;
         ui.image_orientation = local->orientation;
     }
     UiNetworkStatus policy={0};

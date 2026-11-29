@@ -75,11 +75,30 @@ static bool source_snapshot_writers_idle(void)
 static ClockSample clock_sample(uint64_t domain);
 static uint64_t monotonic_ms(void);
 
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+typedef struct {
+    uint64_t sampled_ms;
+    uint64_t remaining_ms;
+    uint64_t inventory_retry_ms;
+    uint32_t generation;
+    uint32_t inventory_attempted;
+    uint32_t uploads;
+    uint32_t selection; /* Standard index or a tagged local file ID. */
+    uint32_t interval;
+    RotationMode rotation;
+    bool armed;
+    bool paused;
+} LocalPlayback;
+#endif
+
 typedef struct {
     Store store;
     StoreIdfNvs nvs;
     NamesIdf names_nvs;
     AppState state;
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+    LocalPlayback playback;
+#endif
     LocalSettings local;
     KatmedDisplayPolicy display_policy;
     bool backlight_applied;
@@ -524,7 +543,7 @@ static bool time_event_id(Runtime *rt, EventId *id)
     return true;
 }
 
-static void tick_runtime(Runtime *rt, const ClockSample *now)
+static void tick_shared(Runtime *rt, const ClockSample *now)
 {
     static AppState candidate;
     candidate = rt->state;
@@ -567,6 +586,108 @@ static void tick_runtime(Runtime *rt, const ClockSample *now)
     if (store_apply_event(&rt->store, &rt->state, &event, now, false,
                          &committed_effects, &core_result) == STORE_OK && rt->mesh_started)
         katmed_mesh_notify_local_commit();
+}
+
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+static uint32_t display_image(void *context, uint32_t standard)
+{
+    const Runtime *rt = context;
+    if (!rt->playback.uploads || rt->state.catalog_mismatch || !rt->state.image_count)
+        return standard;
+    return rt->playback.selection;
+}
+
+static void refresh_local_playback(LocalPlayback *playback, uint32_t standard,
+                                   uint32_t local, uint64_t now_ms)
+{
+    const uint32_t generation = katmed_image_store_local_generation();
+    if (generation == playback->generation ||
+        (generation == playback->inventory_attempted && now_ms < playback->inventory_retry_ms))
+        return;
+    playback->inventory_attempted = generation;
+    KatmedLocalImageInventory inventory;
+    KatmedImageStatus status = katmed_image_store_local_pick(local, false, 0, &inventory);
+    if (status == KATMED_IMAGE_UNAVAILABLE) {
+        /* A temporary writer gate must not lose a successful upload's signal. */
+        playback->inventory_retry_ms = now_ms + 1000;
+        return;
+    }
+    if (status != KATMED_IMAGE_OK) {
+        /* Wait for another mutation after a directory error, not every UI tick. */
+        playback->inventory_retry_ms = UINT64_MAX;
+        return;
+    }
+    playback->generation = generation;
+    playback->uploads = inventory.count;
+    if (local && !inventory.contains_current) playback->selection = standard;
+}
+
+static void tick_local_playback(Runtime *rt, const ClockSample *now)
+{
+    LocalPlayback *playback = &rt->playback;
+    const AppState *state = &rt->state;
+    uint32_t local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
+        ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
+    refresh_local_playback(playback, state->image_id, local, now->monotonic_ms);
+    if (!playback->uploads || state->catalog_mismatch || !state->image_count) {
+        playback->selection = state->image_id;
+        playback->armed = false;
+        return;
+    }
+    if (now->domain != state->clock.domain || now->monotonic_ms < playback->sampled_ms) return;
+    const bool paused = state->alarm_active || state->settings.rotation == ROTATION_OFF;
+    if (!playback->armed || playback->interval != state->settings.image_seconds ||
+        playback->rotation != state->settings.rotation) {
+        if (!playback->armed) playback->selection = state->image_id;
+        playback->armed = true;
+        playback->interval = state->settings.image_seconds;
+        playback->rotation = state->settings.rotation;
+        playback->remaining_ms = state->image_remaining_ms;
+        playback->sampled_ms = now->monotonic_ms;
+    }
+    /* Seed from the accepted interval and remaining time. A follower can
+     * finish its local cycle while the next shared random choice is in flight. */
+    const uint64_t elapsed = paused || playback->paused ? 0 :
+                             now->monotonic_ms - playback->sampled_ms;
+    playback->sampled_ms = now->monotonic_ms;
+    playback->paused = paused;
+    if (paused) return;
+    if (elapsed < playback->remaining_ms) {
+        playback->remaining_ms -= elapsed;
+        return;
+    }
+    playback->remaining_ms = (uint64_t)playback->interval * 1000;
+    local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
+        ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
+    const uint32_t standard = state->image_count;
+    if (!local && playback->selection >= standard) playback->selection = state->image_id;
+    const bool random = state->settings.rotation == ROTATION_RANDOM;
+    if (random) {
+        const uint32_t available_standard = standard - (local == 0);
+        uint32_t index = esp_random() % (available_standard + playback->uploads - (local != 0));
+        if (index < available_standard) {
+            if (!local && index >= playback->selection) ++index;
+            playback->selection = index;
+            return;
+        }
+    } else if (!local && playback->selection + 1 < standard) {
+        ++playback->selection;
+        return;
+    }
+    KatmedLocalImageInventory inventory;
+    if (katmed_image_store_local_pick(local, random, random ? esp_random() : 0,
+                                      &inventory) != KATMED_IMAGE_OK) return;
+    playback->selection = inventory.selected ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.selected :
+                          random ? state->image_id : 0;
+}
+#endif
+
+static void tick_runtime(Runtime *rt, const ClockSample *now)
+{
+    tick_shared(rt, now);
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+    tick_local_playback(rt, now);
+#endif
 }
 
 static bool apply_time_sample(Runtime *rt, const ClockSample *sample)
@@ -2784,7 +2905,7 @@ void app_main(void)
     katmed_source_snapshot_boot_window_close();
     startup_heap_sample("after_images_reset");
     SharedSettings settings = app_default_settings();
-    const uint32_t image_count = image_status == KATMED_IMAGE_OK ? katmed_images_count() : 0;
+    const uint32_t image_count = image_status == KATMED_IMAGE_OK ? katmed_images_builtin_count() : 0;
     runtime.local = (LocalSettings){
         .orientation = ORIENTATION_0,
         .clock_style = DIGITAL_LARGE,
@@ -2869,6 +2990,9 @@ void app_main(void)
         .brightness_preview=brightness_preview,
         .night_copy_status=night_copy_status,
         .render_trace=render_trace_observer,
+#ifdef ESP_PLATFORM
+        .display_image=display_image,
+#endif
         .orientation_auto_available = orientation_auto_supported(),
         .orientation_automatic = orientation_automatic,
         .submit = submit_ui_dispatch,

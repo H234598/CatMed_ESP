@@ -10,3 +10,10 @@ void refinement_actual_tick(Store *store, AppState *state, const ClockSample *no
     tick_runtime(&runtime,now);
     *store=runtime.store;*state=runtime.state;
 }
+
+#ifdef KATMED_HOST_LOCAL_PLAYBACK
+uint32_t refinement_display_selection(void)
+{
+    return display_image(&runtime, runtime.state.image_id);
+}
+#endif

@@ -785,8 +785,17 @@ StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
             return store->last_error=decoded!=STORE_OK ? decoded :
                 (store->staged.device!=device ? STORE_CORRUPT : STORE_FULL);
         }
-        store->catalog_mismatch=std::memcmp(store->staged.catalog_id,catalog_id,KATMED_CATALOG_BYTES)!=0 ||
-                                store->staged.image_count!=image_count;
+        const bool same_catalog = std::memcmp(store->staged.catalog_id, catalog_id,
+                                              KATMED_CATALOG_BYTES) == 0;
+        if (same_catalog && katmed_legacy_image_count(image_count, store->staged.image_count)) {
+            store->staged.image_count = image_count;
+            if (store->staged.has_history) {
+                auto &history = store->staged.history;
+                history.image_count = image_count;
+                if (history.image_id >= image_count) history.image_id = 0;
+            }
+        }
+        store->catalog_mismatch = !same_catalog || store->staged.image_count != image_count;
         ++store->staged.epoch;
         store->staged.next_sequence=2;
         const StoreResult committed=write_record(store,store->staged);

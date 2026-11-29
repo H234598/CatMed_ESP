@@ -7,6 +7,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Used only between the device's display owner and the image renderer. */
+#define KATMED_DISPLAY_LOCAL_IMAGE UINT32_C(0x80000000)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
