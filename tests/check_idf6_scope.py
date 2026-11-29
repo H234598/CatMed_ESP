@@ -14,8 +14,8 @@ TOOL = Path(__file__).resolve().parents[1] / "tools/prepare_iot_bridge_compat.py
 SDK_NAME = "esp-idf-v6.1-acme-20261019"
 
 
-def load_tool():
-    spec = importlib.util.spec_from_file_location("iot_bridge_compat_scope", TOOL)
+def load_tool(path: Path = TOOL):
+    spec = importlib.util.spec_from_file_location("iot_bridge_compat_scope", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -48,6 +48,8 @@ def check_shared_tools_root(project: Path) -> None:
     script = checkout / "tools/idf_env.sh"
     script.parent.mkdir()
     shutil.copyfile(TOOL.with_name("idf_env.sh"), script)
+    compat_script = script.with_name(TOOL.name)
+    shutil.copyfile(TOOL, compat_script)
     for tools, override in ((shared_tools, ""), (custom_tools, str(custom_tools))):
         sdk = tools / SDK_NAME
         sdk.mkdir(parents=True)
@@ -58,20 +60,29 @@ def check_shared_tools_root(project: Path) -> None:
             text=True,
         )
         assert result.splitlines() == [str(tools), str(sdk)]
+        with patch.dict(os.environ, {"KATMED_TOOLS_DIR": override}):
+            compat = load_tool(compat_script)
+            assert compat.IDF6_PATH == sdk
+            assert compat._validate_idf_scope(sdk, "false") == sdk.resolve()
 
 
 def main() -> None:
-    with patch.dict(os.environ, {}, clear=True):
-        default_tool = load_tool()
-        default_sdk = Path.home() / ".local/share/katmed-tools" / SDK_NAME
-        assert default_tool.IDF6_PATH == default_sdk
-        assert default_tool._validate_idf_scope(default_sdk, "false") == default_sdk.resolve()
-        rejects(default_tool, default_sdk.parent / "esp-idf-v5.5.5", "false")
-        rejects(default_tool, Path("/opt/esp/idf"), "false")
-        assert default_tool._validate_idf_scope(Path("/opt/esp/idf"), "true") == Path("/opt/esp/idf")
-        rejects(default_tool, Path("/opt/esp/other"), "true")
-
     with tempfile.TemporaryDirectory(prefix="katmed-idf6-scope-") as scratch:
+        portable = Path(scratch) / "portable"
+        portable.mkdir()
+        script = portable / TOOL.name
+        shutil.copyfile(TOOL, script)
+        shutil.copyfile(TOOL.with_name("idf_env.sh"), portable / "idf_env.sh")
+        with patch.dict(os.environ, {"HOME": scratch}, clear=True):
+            default_tool = load_tool(script)
+            default_sdk = Path(scratch) / ".local/share/katmed-tools" / SDK_NAME
+            assert default_tool.IDF6_PATH == default_sdk
+            assert default_tool._validate_idf_scope(default_sdk, "false") == default_sdk.resolve()
+            rejects(default_tool, default_sdk.parent / "esp-idf-v5.5.5", "false")
+            rejects(default_tool, Path("/opt/esp/idf"), "false")
+            assert default_tool._validate_idf_scope(Path("/opt/esp/idf"), "true") == Path("/opt/esp/idf")
+            rejects(default_tool, Path("/opt/esp/other"), "true")
+
         with patch.dict(os.environ, {"KATMED_TOOLS_DIR": scratch}, clear=True):
             custom_tool = load_tool()
             custom_sdk = Path(scratch) / SDK_NAME

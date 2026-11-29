@@ -17,7 +17,9 @@ SOURCE_HASH = "eed2df8383f3aee4a38011cc96f4124aeff4fa0c07abf26e24d8a451c0306a77"
 PATCHED_HASH = "d52c296ce82fac29c8a00df8a13b2d744495cefb0ea913f68d5f9a8482a55ddd"
 CMAKE_HASH = "11b60a67081ccce988b99e8c9f0cb9664843ec03a968a60da9e87a69bf32a62f"
 CMAKE_MARKER = "KATMED_IOT_BRIDGE_IDF6_PATCH_GATE_1"
-IDF6_PATH = Path(os.environ.get("KATMED_TOOLS_DIR") or Path.home() / ".local/share/katmed-tools") / "esp-idf-v6.1-acme-20261019"
+IDF6_PATH = Path(subprocess.check_output(
+    ["bash", Path(__file__).with_name("idf_env.sh"), "--tools-dir"], text=True,
+).removesuffix("\n")) / "esp-idf-v6.1-acme-20261019"
 REPLACEMENTS = (
     (b'ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_cfg));',
      b'ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));'),
@@ -133,7 +135,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--component", type=Path, required=True)
     parser.add_argument("--check-only", action="store_true")
-    parser.add_argument("--idf", type=Path, default=Path(os.environ.get("IDF_PATH", ".")))
+    parser.add_argument("--idf", type=Path, default=Path(os.environ.get("IDF_PATH") or IDF6_PATH))
     args = parser.parse_args()
     print(prepare(args.component, args.check_only))
     _gate_legacy_lwip_patches(args.component / "CMakeLists.txt", args.check_only)

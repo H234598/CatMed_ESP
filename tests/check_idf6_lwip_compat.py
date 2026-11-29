@@ -49,6 +49,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="katmed-idf6-lwip-patch-") as tmp:
         scratch = Path(tmp)
+        subprocess.run(["git", "init", "--quiet", str(scratch)], check=True)
         source = scratch / MANIFEST["source"]
         source.parent.mkdir(parents=True)
         source.write_bytes(upstream)
