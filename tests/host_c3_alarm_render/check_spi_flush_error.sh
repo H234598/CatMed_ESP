@@ -79,3 +79,6 @@ for scenario in successor second-render early-sample rejected-sample wrong-sampl
     wrong-successor-display overlap-successor duplicate-successor; do
     "${scratch}/check_alarm_probe" "${scenario}"
 done
+for scenario in same-boot red-first early duplicate drain drain-failure foreign foreign-display overlap missing; do
+    "${scratch}/check_alarm_probe" "v2-${scenario}"
+done

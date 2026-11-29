@@ -60,7 +60,8 @@ def check_linked_provider(build: Path) -> None:
         raise ValueError("RISC-V toolchain nm is required")
     symbols = subprocess.check_output([nm, "--defined-only", str(elf)], text=True)  # nosec B603
     names = {line.split()[-1] for line in symbols.splitlines() if line.split()}
-    if not {"lvgl_port_c3_alarm_probe_snapshot", "lvgl_port_c3_alarm_probe_render_step"} <= names:
+    if not {"lvgl_port_c3_alarm_probe_snapshot", "lvgl_port_c3_alarm_probe_render_frame",
+            "lvgl_port_c3_alarm_probe_snapshot_v2"} <= names:
         raise ValueError("Diagnostic caller symbols are absent from the linked ELF")
     map_file = build / "katmed_foundation.map"
     reference = "espressif__esp_lvgl_port/liblvgl_port_lib.a(esp_lvgl_port_c3_alarm_probe.c.obj)"

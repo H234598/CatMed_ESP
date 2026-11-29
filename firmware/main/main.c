@@ -2381,6 +2381,31 @@ static uint32_t c3_probe_status_word(void)
            ((uint32_t)probe.sample_valid << 20) |
            ((uint32_t)probe.completion_valid << 21);
 }
+
+static void log_c3_probe_frames(void)
+{
+    static bool reported[LVGL_C3_ALARM_PROBE_COLOR_COUNT];
+    for (unsigned color = 0; color < LVGL_C3_ALARM_PROBE_COLOR_COUNT; ++color) {
+        lvgl_c3_alarm_probe_record_t record;
+        if (reported[color] || !lvgl_port_c3_alarm_probe_snapshot_v2(color, &record) ||
+            (record.result.state != LVGL_C3_ALARM_PROBE_COMPLETED &&
+             record.result.state != LVGL_C3_ALARM_PROBE_UNKNOWN)) {
+            continue;
+        }
+        const lvgl_c3_alarm_probe_frame_t *frame = &record.frame;
+        const lvgl_c3_alarm_probe_result_t *probe = &record.result;
+        ESP_LOGI("katmed_alarm", "c3_spi_probe_v2 color=%s boot=%" PRIu64
+                 " frame_ms=%" PRIu64 " utc_valid=%u utc_ms=%" PRId64
+                 " state=%u phase_valid=%u phase=%u sample_valid=%u pixel_class=%u completion=%u",
+                 frame->color == LVGL_C3_ALARM_PROBE_RED ? "red" : "yellow",
+                 frame->boot_domain, frame->monotonic_ms, (unsigned)frame->utc_valid,
+                 frame->utc_ms, (unsigned)probe->state, (unsigned)probe->phase_valid,
+                 (unsigned)(probe->phase_valid ? probe->phase_permyriad : 0u),
+                 (unsigned)probe->sample_valid, (unsigned)probe->pixel_class,
+                 (unsigned)probe->completion_valid);
+        reported[color] = true;
+    }
+}
 #endif
 
 static void process_usb(Runtime *rt, const ClockSample *now)
@@ -3238,6 +3263,7 @@ void app_main(void)
                      (unsigned)c3_alarm_probe.completion_valid);
             c3_alarm_probe_reported = true;
         }
+        log_c3_probe_frames();
 #endif
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
         finish_render_owner();

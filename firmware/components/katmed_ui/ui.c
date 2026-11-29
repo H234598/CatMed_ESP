@@ -235,8 +235,16 @@ static void display_metrics_event(lv_event_t *event)
                     probe_animation.phase_permyriad <= 4200u;
                 const uint16_t expected = eligible ? lv_color_to_u16(lv_color_hex(
                     probe_animation.color == ALARM_COLOR_RED ? 0xd50000 : 0xffc107)) : 0u;
-                lvgl_port_c3_alarm_probe_render_step(blink_metrics.display,
-                    eligible, eligible ? probe_animation.phase_permyriad : 0u,
+                const lvgl_c3_alarm_probe_frame_t frame = {
+                    .boot_domain = ui.clock.domain,
+                    .monotonic_ms = ui.clock.monotonic_ms,
+                    .utc_ms = ui.clock.utc_valid ? ui.clock.utc_ms : 0,
+                    .color = eligible && probe_animation.color == ALARM_COLOR_RED ?
+                        LVGL_C3_ALARM_PROBE_RED : LVGL_C3_ALARM_PROBE_YELLOW,
+                    .utc_valid = ui.clock.utc_valid,
+                };
+                lvgl_port_c3_alarm_probe_render_frame(blink_metrics.display,
+                    eligible ? &frame : NULL, eligible ? probe_animation.phase_permyriad : 0u,
                     expected);
             }
         }

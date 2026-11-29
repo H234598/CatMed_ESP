@@ -161,6 +161,8 @@ static esp_err_t lvgl_port_c3_alarm_probe_draw(lv_display_t *drv, esp_lcd_panel_
 }
 static void lvgl_port_c3_alarm_probe_color_done(lv_display_t *drv, esp_lcd_panel_io_handle_t handle)
 { assert(drv == &display && handle == &io); ++io.probe_callbacks; }
+static void lvgl_port_c3_alarm_probe_drain_done(lv_display_t *drv, esp_lcd_panel_io_handle_t handle)
+{ assert(drv == &display && handle == &io && handle->pending == 0); }
 #endif
 
 /* INSERT PREPARED PORT FUNCTIONS */

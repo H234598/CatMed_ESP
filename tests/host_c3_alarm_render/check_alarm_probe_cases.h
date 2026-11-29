@@ -49,6 +49,8 @@ static void inject_completion(struct Display *drv, struct Io *handle)
     unexpected_ready = false;
 }
 
+#include "check_alarm_probe_v2_cases.h"
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -61,6 +63,11 @@ int main(int argc, char **argv)
     context.flags.spi_flush_recovery = 1;
     display.driver_data = &context;
     display.width = display.height = 240;
+
+    if (!strncmp(scenario, "v2-", 3)) {
+        check_v2_probe(scenario + 3);
+        return 0;
+    }
 
     /* Black RGB565 pixels against a white intended fill, with the probe point
      * (5, 90) covered by a flush starting at row 88. */
