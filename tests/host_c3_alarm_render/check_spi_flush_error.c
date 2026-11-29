@@ -57,11 +57,18 @@ static struct Display display;
 static lvgl_port_display_ctx_t context;
 static uint8_t pixels[38400];
 static const char *TAG = "LVGL";
-static int mode, rows, draw_error_logs, drain_error_logs;
+static int mode, start_y, rows, draw_error_logs, drain_error_logs;
 enum { DEFERRED, EARLY, REJECT, REJECT_SPLIT, DRAIN_FAIL, SPLIT_OK };
+
+#ifdef KATMED_TEST_REAL_ALARM_PROBE
+static bool unexpected_ready;
+#endif
 
 static void lv_disp_flush_ready(lv_display_t *drv)
 {
+#ifdef KATMED_TEST_REAL_ALARM_PROBE
+    if (!unexpected_ready)
+#endif
     assert(drv == &display && drv->flushing && io.pending == 0);
     ++drv->ready;
     drv->flushing = 0;
@@ -112,7 +119,7 @@ static esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t handle, int x1
                                            int x2, int y2, const void *data)
 {
     assert(handle == &panel && handle->io == &io && data == pixels);
-    assert(x1 == 0 && y1 == 0 && x2 == display.width && y2 == rows);
+    assert(x1 == 0 && y1 == start_y && x2 == display.width && y2 == start_y + rows);
     if (mode == REJECT) return DRAW_ERROR;
     io.pending = mode == REJECT_SPLIT || mode == SPLIT_OK ? 2 : 1;
     if (mode == REJECT_SPLIT || mode == DRAIN_FAIL) return DRAW_ERROR;
@@ -134,7 +141,17 @@ static esp_err_t esp_lcd_panel_io_tx_param(esp_lcd_panel_io_handle_t handle,
     return ESP_OK;
 }
 
-#if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
+#ifdef KATMED_TEST_REAL_ALARM_PROBE
+/* All host calls run on one thread. Check balanced, non-nested lock use. */
+typedef bool portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED false
+#define portENTER_CRITICAL(mux) do { assert(!*(mux)); *(mux) = true; } while (0)
+#define portEXIT_CRITICAL(mux) do { assert(*(mux)); *(mux) = false; } while (0)
+#define portENTER_CRITICAL_ISR(mux) portENTER_CRITICAL(mux)
+#define portEXIT_CRITICAL_ISR(mux) portEXIT_CRITICAL(mux)
+#define IRAM_ATTR
+#include "esp_lvgl_port_c3_alarm_probe.c"
+#elif defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
 static esp_err_t lvgl_port_c3_alarm_probe_draw(lv_display_t *drv, esp_lcd_panel_io_handle_t handle,
     esp_lcd_panel_handle_t panel_handle, int x1, int y1, int x2, int y2,
     uint8_t *data, bool swap_bytes, bool orientation_zero)
@@ -147,6 +164,10 @@ static void lvgl_port_c3_alarm_probe_color_done(lv_display_t *drv, esp_lcd_panel
 #endif
 
 /* INSERT PREPARED PORT FUNCTIONS */
+
+#ifdef KATMED_TEST_REAL_ALARM_PROBE
+#include "check_alarm_probe_cases.h"
+#else
 
 static void one_case(int selected, int width)
 {
@@ -240,3 +261,4 @@ int main(void)
     non_spi_case(LVGL_PORT_DISP_TYPE_OTHER, false, false);
     puts("prepared_port_flush_error: SPI success/early/reject/drain/split and non-SPI bypass OK");
 }
+#endif

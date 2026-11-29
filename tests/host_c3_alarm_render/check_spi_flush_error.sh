@@ -61,3 +61,21 @@ for variant in normal diagnostic; do
             "${extra[@]}" - -o "${scratch}/check_spi_flush_error-${variant}"
     "${scratch}/check_spi_flush_error-${variant}"
 done
+
+# Use the same prepared callback functions, this time with the real provider
+# and its headers. The C fixture defines the host platform types and macros.
+mkdir -p -- "${scratch}/headers/freertos"
+touch -- "${scratch}/headers/"{esp_attr.h,esp_err.h,esp_lcd_panel_io.h,esp_lcd_panel_ops.h,lvgl.h,freertos/FreeRTOS.h}
+diagnostic="${scratch}/diagnostic"
+python3 "${test_dir}/check_spi_flush_error.py" "${diagnostic}/src/lvgl9/esp_lvgl_port_disp.c" \
+    "${test_dir}/check_spi_flush_error.c" |
+    cc -x c -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+        -DKATMED_C3_ALARM_DIAG=1 -DKATMED_TEST_REAL_ALARM_PROBE=1 \
+        -I "${test_dir}" -I "${scratch}/headers" -I "${diagnostic}/include" \
+        -I "${diagnostic}/priv_include" -I "${diagnostic}/src/lvgl9" \
+        - -o "${scratch}/check_alarm_probe"
+for scenario in successor second-render early-sample rejected-sample wrong-sample-io overlap-sample \
+    duplicate-sample removed-display early-successor rejected-successor recover-successor wrong-successor-io \
+    wrong-successor-display overlap-successor duplicate-successor; do
+    "${scratch}/check_alarm_probe" "${scenario}"
+done

@@ -155,7 +155,7 @@
 +#endif
 --- /dev/null
 +++ b/src/lvgl9/esp_lvgl_port_c3_alarm_probe.c
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,197 @@
 +/* SPDX-License-Identifier: Apache-2.0 */
 +/* Pinned, one-shot C3 alarm diagnostic for esp_lvgl_port 2.9.0.
 + * The IO callback remains owned by esp_lvgl_port_disp.c. */
@@ -168,11 +168,18 @@
 +#define PROBE_Y 90
 +#define PROBE_OPA 217u
 +
++typedef enum {
++    FOLLOWUP_IDLE,
++    FOLLOWUP_PREPARING,
++    FOLLOWUP_PENDING,
++} C3AlarmProbeFollowup;
++
 +typedef struct {
 +    lvgl_c3_alarm_probe_result_t result;
 +    lv_display_t *display;
 +    esp_lcd_panel_io_handle_t io;
 +    uint16_t expected_rgb565;
++    C3AlarmProbeFollowup followup;
 +} C3AlarmProbe;
 +
 +static portMUX_TYPE probe_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -226,7 +233,15 @@
 +                                            bool orientation_zero)
 +{
 +    portENTER_CRITICAL(&probe_mux);
-+    if (probe.result.state == LVGL_C3_ALARM_PROBE_PENDING &&
++    if (probe.result.state == LVGL_C3_ALARM_PROBE_COMPLETED) {
++        if (probe.followup != FOLLOWUP_IDLE &&
++            (probe.display == display || probe.io == io)) {
++            probe.result.completion_valid = false;
++            probe.result.state = LVGL_C3_ALARM_PROBE_UNKNOWN;
++        } else if (probe.display == display && probe.io == io) {
++            probe.followup = FOLLOWUP_PREPARING;
++        }
++    } else if (probe.result.state == LVGL_C3_ALARM_PROBE_PENDING &&
 +        probe.display == display) {
 +        probe.result.state = LVGL_C3_ALARM_PROBE_UNKNOWN;
 +    } else if (probe.result.state == LVGL_C3_ALARM_PROBE_ARMED &&
@@ -265,10 +280,14 @@
 +                                           esp_err_t result)
 +{
 +    portENTER_CRITICAL(&probe_mux);
-+    if (probe.result.state == LVGL_C3_ALARM_PROBE_PREPARING &&
-+        probe.display == display && probe.io == io) {
-+        probe.result.state = result == ESP_OK ? LVGL_C3_ALARM_PROBE_PENDING :
-+                                                LVGL_C3_ALARM_PROBE_UNKNOWN;
++    if (probe.display == display && probe.io == io) {
++        if (probe.result.state == LVGL_C3_ALARM_PROBE_PREPARING) {
++            probe.result.state = result == ESP_OK ? LVGL_C3_ALARM_PROBE_PENDING :
++                                                    LVGL_C3_ALARM_PROBE_UNKNOWN;
++        } else if (probe.result.state == LVGL_C3_ALARM_PROBE_COMPLETED &&
++                   probe.followup == FOLLOWUP_PREPARING) {
++            probe.followup = result == ESP_OK ? FOLLOWUP_PENDING : FOLLOWUP_IDLE;
++        }
 +    }
 +    portEXIT_CRITICAL(&probe_mux);
 +}
@@ -293,11 +312,16 @@
 +    /* This ISR-capable path only compares fixed fields under the existing
 +     * FreeRTOS spinlock. It does not allocate, wait, log or touch DMA data. */
 +    portENTER_CRITICAL_ISR(&probe_mux);
-+    if (probe.result.state == LVGL_C3_ALARM_PROBE_PREPARING ||
++    const bool matches = probe.display == display && probe.io == io;
++    if (probe.result.state == LVGL_C3_ALARM_PROBE_COMPLETED &&
++        probe.followup == FOLLOWUP_PENDING && matches) {
++        /* Serialized SPI IO delivers one terminal callback per accepted draw.
++         * Consume that completion without changing the one-shot measurement. */
++        probe.followup = FOLLOWUP_IDLE;
++    } else if (probe.result.state == LVGL_C3_ALARM_PROBE_PREPARING ||
 +        probe.result.state == LVGL_C3_ALARM_PROBE_PENDING ||
 +        probe.result.state == LVGL_C3_ALARM_PROBE_COMPLETED) {
-+        if (probe.result.state == LVGL_C3_ALARM_PROBE_PENDING &&
-+            probe.display == display && probe.io == io) {
++        if (probe.result.state == LVGL_C3_ALARM_PROBE_PENDING && matches) {
 +            probe.result.completion_valid = true;
 +            probe.result.state = LVGL_C3_ALARM_PROBE_COMPLETED;
 +        } else {

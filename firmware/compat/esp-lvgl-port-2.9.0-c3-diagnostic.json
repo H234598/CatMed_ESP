@@ -6,8 +6,8 @@
   "license": "Apache-2.0",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   "registry_inventory_sha256": "26efa00dfbb9c649d9a1fe526f5161f9fc9020f2cdbea51db0a990388ebac30e",
-  "prepared_inventory_sha256": "c1086eaace739a3f523ece5065e325f3d805c15f5a23b90c0be9a149bc43f84a",
-  "adapter_sha256": "84a7b6dcb1eeb161eefb1e55bc563c778d1f3a3d42901c398913f4aefb85e281",
+  "prepared_inventory_sha256": "cc5ea5faf2961479c6ade31fccd22eb74eaa822f699d6372177ed67788fbed25",
+  "adapter_sha256": "9719bf206ba6d2d7809cc9721432ff82283ce69699451b18e05d7288ee20bc24",
   "base_patch": "esp-lvgl-port-2.9.0-spi-flush-error.patch",
   "base_inventory_sha256": "8fc85f191c414b4f5c2072946649499e0f48f77c71202bef2bee7e870ddf8eda",
   "changes": {
@@ -44,7 +44,7 @@
     "src/lvgl9/esp_lvgl_port_c3_alarm_probe.c": {
       "registry_sha256": null,
       "command143_sha256": "0c73769beefc94d576f7ba5966beddb28d6ab8651c16340516b3a2c2d9cce017",
-      "prepared_sha256": "acaf708b4b3199d299f6ed0aab8eec91ee2f9edb51ec8dc9bf474d84d8975fa0"
+      "prepared_sha256": "21459a89ab7347ae1e2a33ce5edfdfde8ffae81900acf3859309a3766a33a78e"
     }
   }
 }
