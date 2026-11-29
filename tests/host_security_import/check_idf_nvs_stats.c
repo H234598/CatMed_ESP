@@ -56,9 +56,50 @@ esp_err_t nvs_get_stats(const char *partition, nvs_stats_t *out)
     return stats_result;
 }
 
+static esp_err_t blob_lookup, name_lookup;
+static unsigned name_queries;
+
+esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *out)
+{
+    assert(strcmp(ns, "katmed") == 0 && mode == NVS_READONLY && out);
+    *out = 1;
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t handle) { assert(handle == 1); }
+esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t *size)
+{
+    assert(handle == 1 && strcmp(key, "offline_state") == 0 && !data && size);
+    if (blob_lookup == ESP_OK) *size = 205;
+    return blob_lookup;
+}
+esp_err_t nvs_find_key(nvs_handle_t handle, const char *key, nvs_type_t *type)
+{
+    assert(handle == 1 && strcmp(key, "offline_state") == 0 && type);
+    ++name_queries;
+    return name_lookup;
+}
+static void check_offline_absence(void)
+{
+    size_t length = 0;
+    blob_lookup = ESP_ERR_NVS_NOT_FOUND;
+    name_lookup = ESP_OK; /* The name exists with a different NVS type. */
+    assert(read_blob(NULL, "katmed", "offline_state", NULL, &length) ==
+           KATMED_IMPORT_READ_ERROR && name_queries == 1);
+    name_lookup = ESP_FAIL;
+    assert(read_blob(NULL, "katmed", "offline_state", NULL, &length) ==
+           KATMED_IMPORT_READ_ERROR && name_queries == 2);
+    name_lookup = ESP_ERR_NVS_NOT_FOUND;
+    assert(read_blob(NULL, "katmed", "offline_state", NULL, &length) ==
+           KATMED_IMPORT_READ_ABSENT && name_queries == 3);
+    blob_lookup = ESP_OK;
+    assert(read_blob(NULL, "katmed", "offline_state", NULL, &length) ==
+           KATMED_IMPORT_READ_OK && name_queries == 3 && length == 205);
+}
+
 int main(void)
 {
     check_factory_identity();
+    check_offline_absence();
     size_t usable = 0;
     reported.free_entries = 882;
     reported.available_entries = 756;

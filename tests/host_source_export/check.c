@@ -61,7 +61,8 @@ static Entry entries[] = {
     { "netif_ip_info", "WIFI_AP_DEF", bridge_ip, sizeof(bridge_ip), NVS_TYPE_BLOB },
     { "netif_ip_info", "WIFI_AP__check", bridge_check, 1, NVS_TYPE_U8 },
     { "netif_ip_info", "WIFI_STA_DEF", bridge_ip, sizeof(bridge_ip), NVS_TYPE_BLOB },
-    { "netif_ip_info", "WIFI_STA_check", bridge_check, 1, NVS_TYPE_U8 }
+    { "netif_ip_info", "WIFI_STA_check", bridge_check, 1, NVS_TYPE_U8 },
+    { "katmed", "offline_state", NULL, 0, NVS_TYPE_BLOB }
 };
 static unsigned entry_count = 5;
 static unsigned nvs_scan_calls;
@@ -299,7 +300,7 @@ static unsigned read_le32(const unsigned char *p)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 4);
     Result r = run(true);
     assert(r.files == 7);
     assert(strcmp(r.paths[0], "nvs/katmed/state") == 0);
@@ -511,11 +512,24 @@ int main(int argc, char **argv)
     identity_valid[0] = '1'; identity_valid[1] = 'I'; identity_valid[2] = 'W'; identity_valid[3] = 'K';
     identity_valid[4] = 32; identity_valid[6] = 4;
     entries[3].data = identity_valid; entries[3].size = sizeof(identity_valid);
-    entry_count = 9;
+    FILE *offline_fixture = fopen(argv[3], "rb");
+    unsigned char offline[205];
+    assert(offline_fixture);
+    assert(fread(offline, 1, sizeof(offline), offline_fixture) == sizeof(offline));
+    assert(fgetc(offline_fixture) == EOF && fclose(offline_fixture) == 0);
+    entries[9].data = offline;
+    entries[9].size = sizeof(offline) - 1;
+    entry_count = 10;
+    assert(run(false).files == 0);
+    entries[9].size = sizeof(offline);
+    entries[9].type = NVS_TYPE_U8;
+    assert(run(false).files == 0);
+    entries[9].type = NVS_TYPE_BLOB;
     Result emitted = { .output = argv[2] };
     sink.context = &emitted;
     assert(katmed_source_export(&sink));
-    assert(emitted.finished && emitted.success && emitted.files == 11);
+    assert(emitted.finished && emitted.success && emitted.files == 12);
+    assert(strcmp(emitted.paths[9], "nvs/katmed/offline_state") == 0);
 
     /* Full read-only source inventory: 127 files and exactly 248 KiB of
      * synthetic content remain intact; one more path fails before emission. */

@@ -292,15 +292,17 @@ def require_security_partitions(partitions: dict, flash_bytes: int) -> int:
     for name, expected in critical.items():
         if partitions.get(name) != expected:
             raise ValueError(f"Security partition {name} differs from runtime contract")
-    # Match the KMS3 worst case: 123 images plus all five NVS values. IDF
-    # reserves one 126-entry page before reporting available_entries.
-    nvs_lengths = (4065, 2152, 1112, 1288, 2)
-    stage_length = 16 + sum(nvs_lengths) + 123 * 13
+    # Match KMS5 with all ten NVS records (including two Bridge U8s)
+    # and the remaining 118 file descriptors of the 128-record capsule.
+    # IDF reserves one 126-entry page before reporting available_entries.
+    blob_lengths = (4096, 2152, 1112, 1288, 2, 12, 12, 205)
+    stage_length = 26 + sum(blob_lengths) + 2 + 118 * 13
     required_entries = ((stage_length + 31) // 32 + 4 +
-                        sum((length + 31) // 32 + 4 for length in nvs_lengths) + 24)
+                        sum((length + 31) // 32 + 4 for length in blob_lengths) +
+                        2 + 24)
     available_entries = (partitions["nvs"][1] // 0x1000 - 1) * 126
     if available_entries < required_entries:
-        raise ValueError("Security NVS lacks usable entries for KMS3 maximum")
+        raise ValueError("Security NVS lacks usable entries for KMS5 maximum")
     return available_entries
 
 

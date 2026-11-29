@@ -49,8 +49,10 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
         "-lz", "-o", str(codec),
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     fixture = Path(base) / "synthetic.bin"
-    with fixture.open("wb") as stream:
-        subprocess.run([str(codec), "synthetic-fixture"], check=True, stdout=stream)
+    offline = Path(base) / "offline.bin"
+    for output, mode in ((fixture, "synthetic-fixture"), (offline, "synthetic-offline-fixture")):
+        with output.open("wb") as stream:
+            subprocess.run([str(codec), mode], check=True, stdout=stream)
     logical = Path(base) / "logical"
     for name in ("nvs/katmed", "nvs/katmed_web", "nvs/katmed_reset",
                  "nvs/netif_ip_info",
@@ -68,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     ]
     env = {"PATH": "/usr/bin:/bin", "TMPDIR": base}
     subprocess.run(command, check=True, cwd=base, env=env)  # nosec B603 - Verified system compiler, fixed flags, validated source path.
-    subprocess.run([str(binary), str(fixture), str(logical)], check=True)
+    subprocess.run([str(binary), str(fixture), str(logical), str(offline)], check=True)
     after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert before == after
     for path, data in before.items():
@@ -91,6 +93,7 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
                     "--source", str(logical), "--output", str(package)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert (package / "manifest.json").is_file()
+    assert (package / "nvs/katmed/offline_state").read_bytes() == offline.read_bytes()
     for key, value in bridge.items():
         assert (package / "nvs/netif_ip_info" / key).read_bytes() == value
 print("source adapter to host package: read-only contract passed")

@@ -57,8 +57,6 @@ typedef struct {
 } FileIdentity;
 static FileIdentity *file_ids;
 static size_t file_id_count;
-static uint8_t nvs_digests[9][32];
-static size_t nvs_lengths[9];
 #ifdef KATMED_SOURCE_EXPORT_HOST_TEST
 void (*katmed_source_test_before_admission)(void);
 #endif
@@ -173,8 +171,13 @@ static const Key keys[] = {
     {"netif_ip_info", "WIFI_AP_DEF", NVS_TYPE_BLOB},
     {"netif_ip_info", "WIFI_AP__check", NVS_TYPE_U8},
     {"netif_ip_info", "WIFI_STA_DEF", NVS_TYPE_BLOB},
-    {"netif_ip_info", "WIFI_STA_check", NVS_TYPE_U8}
+    {"netif_ip_info", "WIFI_STA_check", NVS_TYPE_U8},
+    {"katmed", "offline_state", NVS_TYPE_BLOB}
 };
+enum { NVS_KEY_COUNT = sizeof(keys) / sizeof(keys[0]) };
+_Static_assert(NVS_KEY_COUNT <= 16, "source inventory mask is uint16_t");
+static uint8_t nvs_digests[NVS_KEY_COUNT][32];
+static size_t nvs_lengths[NVS_KEY_COUNT];
 static const char *const acme_names[] = {
     "account.json", "directory.json", "account.pem", "order.json",
     "certkey.pem", "certificate.pem", "renewal.json"
@@ -278,7 +281,7 @@ static bool acme_name(const char *s)
 
 static int key_index(const nvs_entry_info_t *info)
 {
-    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+    for (unsigned i = 0; i < NVS_KEY_COUNT; ++i)
         if (strcmp(info->namespace_name, keys[i].name) == 0 &&
             strcmp(info->key, keys[i].key) == 0 &&
             info->type == keys[i].type) return (int)i;
@@ -436,6 +439,10 @@ static bool read_nvs(const KatmedSourceExportSink *sink, const Key *key,
     if (err != ESP_OK) return false;
     if (strcmp(key->name, "netif_ip_info") == 0)
         return key->type == NVS_TYPE_U8 ? buffer[0] <= 1 : *length == 12;
+    /* Fixed KMOF v1 size. The host package validates it against the Store
+     * codec and device ID before publishing the migration package. */
+    if (strcmp(key->name, "katmed") == 0 && strcmp(key->key, "offline_state") == 0)
+        return *length == 205;
     if (strcmp(key->name, "katmed_reset") == 0 &&
         (*length != 2 || buffer[0] != 0 || buffer[1] > 5)) return false;
     return true;
@@ -444,7 +451,7 @@ static bool read_nvs(const KatmedSourceExportSink *sink, const Key *key,
 static bool bind_nvs(const KatmedSourceExportSink *sink, uint16_t mask,
                      uint8_t buffer[MAX_NVS_BLOB], bool verify)
 {
-    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+    for (unsigned i = 0; i < NVS_KEY_COUNT; ++i) {
         if (!(mask & (1u << i))) continue;
         size_t length;
         uint8_t digest[32];
@@ -599,7 +606,7 @@ bool katmed_source_export(const KatmedSourceExportSink *sink)
     file_id_count = 0;
     bool ok = checkpoint(sink) && scan_nvs(sink, &mask);
     size_t nvs_count = 0;
-    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+    for (unsigned i = 0; i < NVS_KEY_COUNT; ++i)
         if (mask & (1u << i)) ++nvs_count;
     size_t scanned_count = nvs_count;
     if (ok) ok = scan_files(sink, &content, &acme_present, &scanned_count, false);
@@ -614,7 +621,7 @@ bool katmed_source_export(const KatmedSourceExportSink *sink)
                                 &checked_count, true) &&
                      checked_acme == acme_present && checked_count == scanned_count &&
                      checked_content == content && bind_nvs(sink, mask, buffer, true);
-        for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]) && ok; ++i) {
+        for (unsigned i = 0; i < NVS_KEY_COUNT && ok; ++i) {
             if (mask & (1u << i)) ok = send_nvs(sink, &keys[i], i, buffer);
             wipe(buffer, sizeof(buffer));
         }

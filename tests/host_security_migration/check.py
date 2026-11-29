@@ -39,8 +39,10 @@ class MigrationContract(unittest.TestCase):
                         str(ROOT / "firmware/components/katmed_mesh/katmed_mesh_status.cpp"),
                         "-lz", "-o", str(cls.codec)], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cls.fixture = subprocess.run([str(cls.codec), "synthetic-fixture"], check=True,
-                                     stdout=subprocess.PIPE).stdout
+        cls.fixture, cls.offline_fixture = (
+            subprocess.run([str(cls.codec), mode], check=True, stdout=subprocess.PIPE).stdout
+            for mode in ("synthetic-fixture", "synthetic-offline-fixture")
+        )
         cls.v11_fixture = subprocess.run([str(cls.codec), "synthetic-v11-fixture"], check=True,
                                          stdout=subprocess.PIPE).stdout
         cls.v10_fixture = subprocess.run([str(cls.codec), "synthetic-v10-fixture"], check=True,
@@ -135,6 +137,44 @@ class MigrationContract(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((folder / "nvs/katmed/state").stat().st_mode), 0o600)
         self.assertEqual(json.loads((self.package / "manifest.json").read_text())["format"],
                          "katmed-semantic-v1")
+
+    def test_optional_offline_record_roundtrip_and_binding(self):
+        path = "nvs/katmed/offline_state"
+        self.assertEqual(self.run_tool("export", self.source, self.package).returncode, 0)
+        self.assertEqual(self.run_tool("import-stage", self.package, self.staged).returncode, 0)
+        self.assertFalse((self.staged / path).exists())
+
+        value = self.offline_fixture
+        self.assertEqual(len(value), 205)
+        inventory_file = self.source / "source-inventory.json"
+        inventory = json.loads(inventory_file.read_text())
+        inventory["nvs"] = sorted(inventory["nvs"] + [path])
+        put(inventory_file, json.dumps(inventory).encode())
+        put(self.source / path, value)
+        package = self.root / "offline-package"
+        stage = self.root / "offline-stage"
+        self.assertEqual(self.run_tool("export", self.source, package).returncode, 0)
+        self.assertEqual(self.run_tool("import-stage", package, stage).returncode, 0)
+        self.assertEqual((stage / path).read_bytes(), value)
+
+        other_device = bytearray(value)
+        struct.pack_into("<Q", other_device, 12, 2)
+        struct.pack_into("<I", other_device, 8, zlib.crc32(other_device[12:]))
+        for index, invalid in enumerate((b"", value[:-1], bytes(4097), other_device)):
+            with self.subTest(index=index):
+                put(self.source / path, invalid)
+                bad_package = self.root / f"bad-offline-package-{index}"
+                self.assertNotEqual(self.run_tool("export", self.source, bad_package).returncode, 0)
+                self.assertFalse(bad_package.exists())
+                put(package / path, invalid)
+                manifest = json.loads((package / "manifest.json").read_text())
+                manifest["files"][path] = {
+                    "bytes": len(invalid), "sha256": hashlib.sha256(invalid).hexdigest(),
+                }
+                put(package / "manifest.json", json.dumps(manifest).encode())
+                bad_stage = self.root / f"bad-offline-stage-{index}"
+                self.assertNotEqual(self.run_tool("import-stage", package, bad_stage).returncode, 0)
+                self.assertFalse(bad_stage.exists())
 
     def test_bridge_ip_and_u8_roundtrip_with_maximal_store(self):
         values = {

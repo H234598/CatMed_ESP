@@ -41,8 +41,10 @@ def staged_capsule(root, label, files, codec):
 with tempfile.TemporaryDirectory(prefix="katmed-import-test-") as temporary:
     root = Path(temporary)
     codec = migration.compile_bridge(root)
-    fixture = subprocess.run([str(codec), "synthetic-fixture"], check=True,
-                             stdout=subprocess.PIPE).stdout
+    fixture, offline = (
+        subprocess.run([str(codec), mode], check=True, stdout=subprocess.PIPE).stdout
+        for mode in ("synthetic-fixture", "synthetic-offline-fixture")
+    )
     length = struct.unpack_from("<I", fixture)[0]
     state = fixture[4:4 + length]
     legacy = subprocess.run([str(codec), "synthetic-v10-fixture"], check=True,
@@ -152,6 +154,48 @@ with tempfile.TemporaryDirectory(prefix="katmed-import-test-") as temporary:
     assert sum(len(value) for name, value in near_files.items()
                if name.startswith("littlefs/")) == migration.MAX_CONTENT
     assert 0x40000 < near_full.stat().st_size <= migration.MAX_CAPSULE_BYTES
+    offline_path = root / "offline.bin"
+    offline_path.write_bytes(offline)
+    offline_capsule = staged_capsule(root, "offline", {
+        "nvs/katmed/state": state,
+        "nvs/katmed/offline_state": offline,
+        "littlefs/user-images/img-00000007.jpg": uploaded,
+    }, codec)
+    assert len(offline) == 205
+    bad_offline_path = root / "invalid-offline.bin"
+    bad_offline_path.write_bytes(migration.firmware_capsule({
+        "nvs/katmed/state": state,
+        "nvs/katmed/offline_state": offline[:-1],
+    }))
+
+    max_offline_files = {
+        name: data for name, data in near_files.items()
+        if name.startswith("littlefs/user-images/img-") and int(name[-12:-4], 16) < 118
+    }
+    max_offline_files["littlefs/user-images/cat-00-0.jpg"] = cached
+    max_offline_files.update({
+        "nvs/katmed/state": state,
+        "nvs/katmed/mesh_history": fixture[8 + length:],
+        "nvs/katmed/offline_state": offline,
+        "nvs/katmed_web/auth": auth,
+        "nvs/katmed_web/identity": identity,
+        "nvs/katmed_reset/journal": b"\0\0",
+        "nvs/netif_ip_info/WIFI_AP_DEF": bytes(range(12)),
+        "nvs/netif_ip_info/WIFI_AP__check": b"\x01",
+        "nvs/netif_ip_info/WIFI_STA_DEF": bytes(range(12, 24)),
+        "nvs/netif_ip_info/WIFI_STA_check": b"\x00",
+    })
+    assert len(max_offline_files) == 128
+    max_offline = staged_capsule(root, "offline-max", max_offline_files, codec)
+    offline_cases = [
+        (bad_offline_path, "reject"),
+        (partial, "offline_legacy_resume", "KMS2"),
+        (full_files, "offline_legacy_resume", "KMS3"),
+        (bridge, "offline_legacy_resume", "KMS4"),
+        (partial, "offline_legacy_cleanup"),
+        (offline_capsule, "offline_replay", str(offline_path)),
+        (max_offline, "offline_capacity", "671"),
+    ]
     old_near_files = {"nvs/katmed/state": state,
                       "littlefs/user-images/cat-00-0.jpg": padded_jpeg(cached, 55 * 1024)}
     old_near_files.update({
@@ -351,6 +395,6 @@ with tempfile.TemporaryDirectory(prefix="katmed-import-test-") as temporary:
     subprocess.run([str(binary), str(unknown_acme), "reject"], check=True)
     subprocess.run([str(binary), str(empty_acme), "reject"], check=True)
     subprocess.run([str(binary), str(raw_v10), "reject"], check=True)
-    for path in invalid_history:
-        subprocess.run([str(binary), str(path), "reject"], check=True)
+    for path, mode, *extra in offline_cases + [(item, "reject") for item in invalid_history]:
+        subprocess.run([str(binary), str(path), mode, *extra], check=True)
 print("synthetic product import and real LittleFS remount passed")

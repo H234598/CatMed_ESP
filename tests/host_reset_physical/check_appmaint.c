@@ -14,7 +14,11 @@ static uint8_t legacy[2], own[8], staged[8];
 static size_t legacy_len, own_len;
 static bool legacy_exists, own_exists, staged_exists, prepared;
 static bool files[2], directory_exists, foreign_entry, mount_fails;
-static bool keys[4];
+static const char *const key_names[] = {
+    "state", "mesh_history", "offline_state", "names_ctl", "names_view"
+};
+enum { OFFLINE_KEY = 2, APP_KEYS = sizeof(key_names) / sizeof(key_names[0]) };
+static bool keys[APP_KEYS];
 static unsigned deletions, namespace_clears, mount_calls;
 static int fail_delete_at, fail_key_at;
 static bool fail_after_delete, fail_own_write, fail_commit, fail_own_read;
@@ -30,7 +34,7 @@ static void fixture(void)
     legacy_exists = own_exists = staged_exists = prepared = false;
     files[0] = files[1] = directory_exists = true;
     foreign_entry = mount_fails = false;
-    for (unsigned i = 0; i < 4; ++i) keys[i] = true;
+    for (unsigned i = 0; i < APP_KEYS; ++i) keys[i] = true;
     deletions = namespace_clears = mount_calls = 0;
     fail_delete_at = fail_key_at = 0;
     fail_after_delete = fail_own_write = fail_commit = fail_own_read = false;
@@ -91,8 +95,8 @@ esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *data, size_t *size
 }
 static int key_index(const char *key)
 {
-    static const char *const names[] = {"state","mesh_history","names_ctl","names_view"};
-    for (int i = 0; i < 4; ++i) if (strcmp(key, names[i]) == 0) return i;
+    for (int i = 0; i < APP_KEYS; ++i)
+        if (strcmp(key, key_names[i]) == 0) return i;
     return -1;
 }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
@@ -192,13 +196,14 @@ int __wrap_rmdir(const char *path)
 static void no_delete(void)
 {
     assert(deletions == 0 && namespace_clears == 0);
-    assert(files[0] && files[1] && keys[0] && keys[1] && keys[2] && keys[3]);
+    assert(files[0] && files[1]);
+    for (unsigned i = 0; i < APP_KEYS; ++i) assert(keys[i]);
 }
 static void completed(void)
 {
     assert(katmed_reset_idf_maintenance_status(NULL) == KATMED_APPMAINT_COMPLETED);
     assert(!files[0] && !files[1] && !directory_exists);
-    for (unsigned i = 0; i < 4; ++i) assert(!keys[i]);
+    for (unsigned i = 0; i < APP_KEYS; ++i) assert(!keys[i]);
     assert(namespace_clears == 0);
 }
 int main(void)
@@ -253,7 +258,7 @@ int main(void)
     /* A committed but unreadable intent is held until an exact read succeeds. */
     assert(katmed_reset_idf_maintenance_status(NULL) == KATMED_APPMAINT_PENDING);
 
-    for (int fault = 1; fault <= 6; ++fault) {
+    for (int fault = 1; fault <= 2 + APP_KEYS; ++fault) {
         for (int after = 0; after <= 1; ++after) {
             fixture();
             assert(katmed_reset_idf_maintenance_preflight());
@@ -268,6 +273,11 @@ int main(void)
             completed();
         }
     }
+    fixture();
+    keys[OFFLINE_KEY] = false; /* Older installations lack the sidecar. */
+    assert(katmed_reset_begin(backend));
+    assert(katmed_reset_resume(backend, &pending) && !pending);
+    completed();
     for (unsigned boundary = 2; boundary <= 6; ++boundary) {
         fixture();
         assert(katmed_reset_idf_maintenance_preflight());
