@@ -3372,14 +3372,15 @@ int main(int argc, char **argv)
 
     /* Real LVGL glyph lookup and framebuffer snapshots for non-Latin copy. */
     lv_font_glyph_dsc_t glyph = {0};
-    const uint32_t codepoint[] = {0x0627, 0xfe8d, 0x836f, 0x85ac,
+    const uint32_t codepoint[] = {0x0627, 0x0651, 0xfe8d, 0x6307, 0x7d0b, 0x7eb9, 0x836f, 0x85ac,
                                   0x0109, 0x011d, 0x0135, 0x015c, 0x015d,
                                   0x0406, 0x0454, 0x0456, 0x0457};
     for (unsigned font_index = 0; font_index < 2; ++font_index) {
         const lv_font_t *font = font_index ? &katmed_font_14 : &katmed_font_12;
         for (unsigned i = 0; i < sizeof(codepoint) / sizeof(codepoint[0]); ++i) {
-            assert(lv_font_get_glyph_dsc(font, &glyph, codepoint[i], 0));
-            assert(glyph.adv_w > 0 && glyph.box_w > 0 && glyph.box_h > 0);
+            assert(lv_font_get_glyph_dsc(font, &glyph, codepoint[i], 0) && !glyph.is_placeholder);
+            /* Arabic shadda is a combining mark and may have no advance. */
+            assert((glyph.adv_w > 0 || codepoint[i] == 0x0651) && glyph.box_w > 0 && glyph.box_h > 0);
             lv_draw_buf_t *bitmap = lv_draw_buf_create(glyph.box_w, glyph.box_h,
                                                         LV_COLOR_FORMAT_A8, 0);
             assert(bitmap && lv_font_get_glyph_bitmap(&glyph, bitmap));
