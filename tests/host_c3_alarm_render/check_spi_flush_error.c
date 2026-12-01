@@ -51,13 +51,6 @@ static void *lv_display_get_screen_active(lv_display_t *drv) { return drv; }
 static void lv_display_send_event(lv_display_t *drv, int code, void *param)
 { (void)drv; (void)param; assert(code == LV_EVENT_REFR_REQUEST); ++retry_requests; }
 static void lv_obj_invalidate_area(void *screen, const lv_area_t *area);
-static void lv_area_join(lv_area_t *out, const lv_area_t *a, const lv_area_t *b)
-{
-    *out = (lv_area_t){a->x1 < b->x1 ? a->x1 : b->x1,
-                       a->y1 < b->y1 ? a->y1 : b->y1,
-                       a->x2 > b->x2 ? a->x2 : b->x2,
-                       a->y2 > b->y2 ? a->y2 : b->y2};
-}
 struct Io { int pending, drains, callbacks, probe_callbacks, drain_error; };
 struct Panel { struct Io *io; };
 static struct Io io;
@@ -206,7 +199,19 @@ static void one_case(int selected, int width)
     display.height = 320;
     display.flushing = 1;
     const lv_area_t area = {0, 0, width - 1, rows - 1};
+    if (selected == REJECT || selected == REJECT_SPLIT) {
+        context.retry_pending = true;
+        context.retry_area = selected == REJECT ? (lv_area_t){10, -4, width + 5, rows - 2}
+                                               : (lv_area_t){-4, 10, width - 2, rows + 5};
+    }
     lvgl_port_flush_callback(&display, &area, pixels);
+    if (selected == REJECT) {
+        const lv_area_t merged = {0, -4, width + 5, rows - 1};
+        assert(!memcmp(&context.retry_area, &merged, sizeof(merged)));
+    } else if (selected == REJECT_SPLIT) {
+        const lv_area_t merged = {-4, 0, width - 1, rows + 5};
+        assert(!memcmp(&context.retry_area, &merged, sizeof(merged)));
+    }
     const bool failed = selected == REJECT || selected == REJECT_SPLIT || selected == DRAIN_FAIL;
     /* Ownership is the primary regression: an old port returns without
      * flush_ready on a rejected final segment. */

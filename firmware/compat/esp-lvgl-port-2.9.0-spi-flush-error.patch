@@ -67,7 +67,7 @@
  
      int offsetx1 = area->x1;
      int offsetx2 = area->x2;
-@@ -755,7 +767,29 @@
+@@ -755,7 +767,33 @@
              xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
          }
      } else {
@@ -89,8 +89,12 @@
 +            if (drain_result == ESP_OK) {
 +                /* Coalesce only bounds of failed regions. Never re-use DMA or
 +                 * invalidate while rendering; request the existing next refresh. */
-+                if (disp_ctx->retry_pending) lv_area_join(&disp_ctx->retry_area, &disp_ctx->retry_area, &retry_area);
-+                else disp_ctx->retry_area = retry_area;
++                if (disp_ctx->retry_pending) {
++                    if (retry_area.x1 < disp_ctx->retry_area.x1) disp_ctx->retry_area.x1 = retry_area.x1;
++                    if (retry_area.y1 < disp_ctx->retry_area.y1) disp_ctx->retry_area.y1 = retry_area.y1;
++                    if (retry_area.x2 > disp_ctx->retry_area.x2) disp_ctx->retry_area.x2 = retry_area.x2;
++                    if (retry_area.y2 > disp_ctx->retry_area.y2) disp_ctx->retry_area.y2 = retry_area.y2;
++                } else disp_ctx->retry_area = retry_area;
 +                disp_ctx->retry_pending = true;
 +                lv_display_send_event(drv, LV_EVENT_REFR_REQUEST, NULL);
 +            }
@@ -98,7 +102,7 @@
      }
  
      if (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_RGB || (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_DSI
-@@ -821,6 +855,11 @@
+@@ -821,6 +859,11 @@
  {
      lvgl_port_display_ctx_t *disp_ctx = (lvgl_port_display_ctx_t *)lv_event_get_user_data(e);
      lv_area_t *area = (lv_area_t *)lv_event_get_param(e);
