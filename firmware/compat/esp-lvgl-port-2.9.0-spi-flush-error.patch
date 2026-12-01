@@ -1,0 +1,116 @@
+--- a/include/esp_lvgl_port_disp.h
++++ b/include/esp_lvgl_port_disp.h
+@@ -15,6 +15,10 @@
+ #include "esp_lcd_panel_io.h"
+ #include "esp_lcd_panel_ops.h"
+ #include "lvgl.h"
++
++#if LVGL_VERSION_MAJOR >= 9
++#define ESP_LVGL_PORT_SPI_FLUSH_RECOVERY_OPT_IN 1
++#endif
+ 
+ #if LVGL_VERSION_MAJOR == 8
+ #include "esp_lvgl_port_compatibility.h"
+@@ -67,6 +71,7 @@
+         unsigned int sw_rotate: 1;   /*!< Use software rotation (slower) or PPA if available */
+ #if LVGL_VERSION_MAJOR >= 9
+         unsigned int swap_bytes: 1;  /*!< Swap bytes in RGB565 (16-bit) color format before send to LCD driver */
++        unsigned int spi_flush_recovery: 1; /*!< Opt in only for a live serialized SPI panel IO */
+ #endif
+         unsigned int full_refresh: 1;/*!< 1: Always make the whole screen redrawn */
+         unsigned int direct_mode: 1; /*!< 1: Use screen-sized buffers and draw to absolute coordinates */
+--- a/src/lvgl9/esp_lvgl_port_disp.c
++++ b/src/lvgl9/esp_lvgl_port_disp.c
+@@ -67,12 +67,15 @@
+     lv_display_rotation_t     current_rotation;
+     SemaphoreHandle_t         trans_sem;      /* Idle transfer mutex */
+     lvgl_port_rounder_cb_t    rounder_cb;     /* Rounder callback for display area */
++    lv_area_t                 retry_area;    /* Owner-only failed logical-region bounds */
++    bool                      retry_pending;
+ #if LVGL_PORT_PPA
+     lvgl_port_ppa_handle_t    ppa_handle;
+ #endif //LVGL_PORT_PPA
+     struct {
+         unsigned int monochrome: 1;  /* True, if display is monochrome and using 1bit for 1px */
+         unsigned int swap_bytes: 1;  /* Swap bytes in RGB656 (16-bit) before send to LCD driver */
++        unsigned int spi_flush_recovery: 1; /* Only an explicitly bound SPI IO may drain */
+         unsigned int full_refresh: 1;   /* Always make the whole screen redrawn */
+         unsigned int direct_mode: 1;    /* Use screen-sized buffers and draw to absolute coordinates */
+         unsigned int sw_rotate: 1;    /* Use software rotation (slower) or PPA if available */
+@@ -340,6 +343,7 @@
+     disp_ctx->rotation.mirror_y = disp_cfg->rotation.mirror_y;
+     disp_ctx->flags.swap_bytes = disp_cfg->flags.swap_bytes;
+     disp_ctx->flags.sw_rotate = disp_cfg->flags.sw_rotate;
++    disp_ctx->flags.spi_flush_recovery = disp_cfg->flags.spi_flush_recovery;
+     disp_ctx->current_rotation = LV_DISPLAY_ROTATION_0;
+     disp_ctx->rounder_cb = disp_cfg->rounder_cb;
+ 
+@@ -446,6 +450,13 @@
+     lv_display_add_event_cb(disp, lvgl_port_disp_size_update_callback, LV_EVENT_RESOLUTION_CHANGED, disp_ctx);
+     lv_display_add_event_cb(disp, lvgl_port_display_invalidate_callback, LV_EVENT_INVALIDATE_AREA, disp_ctx);
+     lv_display_add_event_cb(disp, lvgl_port_display_invalidate_callback, LV_EVENT_REFR_REQUEST, disp_ctx);
++    if (disp_ctx->flags.spi_flush_recovery &&
++            !lv_display_add_event_cb(disp, lvgl_port_display_invalidate_callback, LV_EVENT_REFR_START, disp_ctx)) {
++        lv_display_delete(disp);
++        disp = NULL;
++        ret = ESP_ERR_NO_MEM;
++        goto err;
++    }
+ 
+     lv_display_set_driver_data(disp, disp_ctx);
+     disp_ctx->disp_drv = disp;
+@@ -671,6 +682,7 @@
+     assert(color_map != NULL);
+     lvgl_port_display_ctx_t *disp_ctx = (lvgl_port_display_ctx_t *)lv_display_get_driver_data(drv);
+     assert(disp_ctx != NULL);
++    const lv_area_t retry_area = *area; /* Retain logical coordinates before rotation. */
+ 
+     int offsetx1 = area->x1;
+     int offsetx2 = area->x2;
+@@ -755,7 +767,33 @@
+             xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
+         }
+     } else {
+-        esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
++        esp_err_t draw_result;
++        draw_result = esp_lcd_panel_draw_bitmap(disp_ctx->panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
++        if (draw_result != ESP_OK && disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_OTHER &&
++                disp_ctx->flags.spi_flush_recovery && disp_ctx->io_handle != NULL) {
++            /* Pinned IDF 6.1 SPI IO: a rejected final color segment has no
++             * completion callback. Drain accepted segments on this live,
++             * serialized IO before returning LVGL's DMA buffer. */
++            ESP_LOGE(TAG, "partial panel draw failed: %s", esp_err_to_name(draw_result));
++            esp_err_t drain_result = esp_lcd_panel_io_tx_param(disp_ctx->io_handle, -1, NULL, 0);
++            if (drain_result == ESP_OK) {
++                lv_disp_flush_ready(drv);
++            } else {
++                ESP_LOGE(TAG, "partial panel drain failed: %s", esp_err_to_name(drain_result));
++            }
++            if (drain_result == ESP_OK) {
++                /* Coalesce only bounds of failed regions. Never re-use DMA or
++                 * invalidate while rendering; request the existing next refresh. */
++                if (disp_ctx->retry_pending) {
++                    if (retry_area.x1 < disp_ctx->retry_area.x1) disp_ctx->retry_area.x1 = retry_area.x1;
++                    if (retry_area.y1 < disp_ctx->retry_area.y1) disp_ctx->retry_area.y1 = retry_area.y1;
++                    if (retry_area.x2 > disp_ctx->retry_area.x2) disp_ctx->retry_area.x2 = retry_area.x2;
++                    if (retry_area.y2 > disp_ctx->retry_area.y2) disp_ctx->retry_area.y2 = retry_area.y2;
++                } else disp_ctx->retry_area = retry_area;
++                disp_ctx->retry_pending = true;
++                lv_display_send_event(drv, LV_EVENT_REFR_REQUEST, NULL);
++            }
++        }
+     }
+ 
+     if (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_RGB || (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_DSI
+@@ -821,6 +859,11 @@
+ {
+     lvgl_port_display_ctx_t *disp_ctx = (lvgl_port_display_ctx_t *)lv_event_get_user_data(e);
+     lv_area_t *area = (lv_area_t *)lv_event_get_param(e);
++    if (disp_ctx != NULL && lv_event_get_code(e) == LV_EVENT_REFR_START && disp_ctx->retry_pending) {
++        const lv_area_t retry = disp_ctx->retry_area;
++        disp_ctx->retry_pending = false;
++        lv_obj_invalidate_area(lv_display_get_screen_active(disp_ctx->disp_drv), &retry);
++    }
+     if (area != NULL && disp_ctx != NULL && disp_ctx->rounder_cb != NULL) {
+         disp_ctx->rounder_cb(area);
+     }

@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -48,6 +49,7 @@ typedef struct {
 static const char *tag = "katmed_image_store";
 static SemaphoreHandle_t store_lock;
 static UploadSlot uploads[STORE_MAX_UPLOADS];
+static atomic_uint_least32_t local_generation = 1;
 static ReaderSlot readers[STORE_MAX_READERS];
 static uint32_t next_token = 1u;
 static bool mounted;
@@ -55,7 +57,11 @@ static bool mounted;
 static bool enter_store(void)
 {
     if (!mounted || store_lock == NULL || !katmed_source_writer_enter()) return false;
-    if (xSemaphoreTake(store_lock, portMAX_DELAY) == pdTRUE) return true;
+    katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,true,0);
+    const BaseType_t acquired=xSemaphoreTake(store_lock, portMAX_DELAY);
+    katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,false,
+                               (uint8_t)(acquired==pdTRUE));
+    if (acquired == pdTRUE) return true;
     katmed_source_writer_leave();
     return false;
 }
@@ -424,6 +430,7 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
     *out = (KatmedUserImageInfo){.id=id, .bytes=slot->written_bytes,
                                  .width=width, .height=height};
     memset(slot, 0, sizeof(*slot));
+    atomic_fetch_add(&local_generation, 1u);
     leave_store();
     return KATMED_IMAGE_OK;
 }
@@ -453,12 +460,24 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index,
     return katmed_image_store_get(CATALOG_CACHE_ID_FLAG | (index << 1u) | profile, out);
 }
 
-KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
+static KatmedImageStatus get_image(uint32_t id, KatmedUserImageInfo *out,
+                                   KatmedImageStatus not_admitted)
 {
-    if (id == 0u || out == NULL || !enter_store()) return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || out == NULL) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return not_admitted;
     KatmedImageStatus result = file_info_locked(id, out);
     leave_store();
     return result;
+}
+
+KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
+{
+    return get_image(id, out, KATMED_IMAGE_BAD_ID);
+}
+
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out)
+{
+    return get_image(id, out, KATMED_IMAGE_UNAVAILABLE);
 }
 
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)
@@ -499,8 +518,51 @@ KatmedImageStatus katmed_image_store_remove(uint32_t id)
     KatmedImageStatus result = KATMED_IMAGE_OK;
     if (unlink(path) != 0)
         result = errno == ENOENT ? KATMED_IMAGE_NOT_FOUND : KATMED_IMAGE_IO_ERROR;
+    else
+        atomic_fetch_add(&local_generation, 1u);
     leave_store();
     return result;
+}
+
+uint32_t katmed_image_store_local_generation(void)
+{
+    return atomic_load(&local_generation);
+}
+
+KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
+                                                uint32_t entropy,
+                                                KatmedLocalImageInventory *out)
+{
+    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    DIR *directory = opendir(STORE_DIRECTORY);
+    if (!directory) {
+        leave_store();
+        return KATMED_IMAGE_IO_ERROR;
+    }
+    KatmedLocalImageInventory inventory = {0};
+    uint32_t eligible = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(directory)) != NULL) {
+        uint32_t id;
+        if (!parse_image_name(entry->d_name, &id)) continue;
+        ++inventory.count;
+        if (id == current) {
+            inventory.contains_current = true;
+        } else if (random) {
+            /* Reservoir sampling needs only one pass and no directory copy. */
+            entropy = entropy * UINT32_C(1664525) + UINT32_C(1013904223);
+            if (entropy % ++eligible == 0) inventory.selected = id;
+        } else if (id > current && (inventory.selected == 0 || id < inventory.selected)) {
+            inventory.selected = id;
+        }
+    }
+    const bool complete = errno == 0;
+    closedir(directory);
+    leave_store();
+    if (!complete) return KATMED_IMAGE_IO_ERROR;
+    *out = inventory;
+    return KATMED_IMAGE_OK;
 }
 
 KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)

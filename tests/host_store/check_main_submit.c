@@ -2,19 +2,43 @@
 #define _DEFAULT_SOURCE 1
 #endif
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 
 #include <sys/time.h>
 static unsigned fake_wall_sets;
-static int fake_settimeofday(const struct timeval *value, const struct timezone *zone) {
-    (void)value;(void)zone;++fake_wall_sets;return 0;
+static unsigned fail_wall_set_on;
+static struct timeval fake_wall={.tv_sec=1600000000};
+static bool probe_setup_marker;
+static void assert_provisional_marker(void);
+static int fake_gettimeofday(struct timeval *value, void *zone) {
+    (void)zone;*value=fake_wall;return 0;
 }
+static int fake_settimeofday(const struct timeval *value, const struct timezone *zone) {
+    (void)zone;++fake_wall_sets;
+    if (probe_setup_marker) assert_provisional_marker();
+    if (fake_wall_sets==fail_wall_set_on) return -1;
+    fake_wall=*value;return 0;
+}
+#define gettimeofday fake_gettimeofday
 #define settimeofday fake_settimeofday
 #define KATMED_TEST_WIFI_CONFIG 1
 #define KATMED_FULL_STACK 1
 #define KATMED_WITH_CORE 1
-#include "../../firmware/main/main.c"
+#ifndef KATMED_TEST_MAIN_SOURCE
+#define KATMED_TEST_MAIN_SOURCE "../../firmware/main/main.c"
+#endif
+#include KATMED_TEST_MAIN_SOURCE
+static void assert_provisional_marker(void) {assert(manual_clock_marker==0);}
+#ifdef KATMED_TEST_PRE_COHERENCE
+/* Baseline Main has no published snapshot. This no-op only lets the NEW
+ * fixture invoke its old real readers; it supplies no policy or data. */
+static void publish_ui_owner(Runtime *rt){(void)rt;}
+#endif
 
 static unsigned setup_config_calls;
 int katmed_test_wifi_config(int iface, wifi_config_t *config)
@@ -32,7 +56,14 @@ static uint8_t committed[KATMED_STORE_BLOB_MAX];
 static size_t committed_length;
 static unsigned writes;
 static bool fail_commit;
+static unsigned fail_commit_on_write;
+static unsigned commit_then_unknown_on_write;
 static bool probe_display_write;
+static bool language_owner_probe;
+static bool probe_physical_clock;
+static bool probe_physical_intent;
+static UiRequest interleaved_intent;
+static pthread_t language_owner_thread;
 static unsigned display_write_probes;
 static int64_t fake_microseconds;
 static Orientation board_orientation;
@@ -45,6 +76,8 @@ static unsigned fake_mesh_start_calls, fake_mesh_history_calls, fake_web_policy_
 static bool fake_web_enabled;
 static unsigned fake_shared_calls;
 static unsigned fake_mesh_notifications;
+static unsigned fake_reconnect_calls;
+bool katmed_mesh_schedule_reconnect(void){++fake_reconnect_calls;return true;}
 static AppEvent fake_shared_event;
 static uint32_t fake_random_counter=UINT32_C(0x12345678);
 static bool reset_marker;
@@ -57,10 +90,24 @@ BoardResult board_set_brightness(uint8_t value){
     applied_brightness=value;return BOARD_OK;
 }
 BoardResult board_set_backlight(bool awake){(void)awake;return BOARD_OK;}
-bool lvgl_port_lock(uint32_t timeout){(void)timeout;return true;}
+static bool fail_ui_lock;
+bool lvgl_port_lock(uint32_t timeout){(void)timeout;return !fail_ui_lock;}
 void lvgl_port_unlock(void){}
 /* Standalone Main bridge only: native UI integration links its strong implementation. */
+static bool veto_display_rebuild;
+__attribute__((weak)) bool ui_prepare_display_rebuild(void){return !veto_display_rebuild;}
 __attribute__((weak)) void ui_set_display_awake(bool awake){(void)awake;}
+static unsigned deferred_calls,final_shared_calls,ui_completion_order;
+__attribute__((weak)) void ui_deferred_result(const UiRequest *request,UiSubmitResult result){
+    assert(request->kind==UI_REQUEST_SET_ROTATION_MODE && result==UI_SUBMIT_PENDING_SHARED);
+    assert(ui_completion_order==0);ui_completion_order=1;++deferred_calls;
+}
+__attribute__((weak)) void ui_shared_result(bool accepted){assert(!accepted && ui_completion_order==1);ui_completion_order=2;++final_shared_calls;}
+__attribute__((weak)) void ui_shared_timeout(void){assert(ui_completion_order==1);ui_completion_order=2;++final_shared_calls;}
+__attribute__((weak)) void ui_touch_sample(bool down,int16_t x,int16_t y,bool valid,uint64_t now){(void)down;(void)x;(void)y;(void)valid;(void)now;}
+__attribute__((weak)) UiView ui_current_view(void){return CLOCK;}
+__attribute__((weak)) void ui_render(const AppState *state,const LocalSettings *local,UiView view,const ClockSample *clock){(void)state;(void)local;(void)view;(void)clock;}
+
 
 static bool boot_mac_error,boot_mac_zero,boot_zero_epoch;
 static unsigned boot_legacy_calls;
@@ -112,9 +159,14 @@ static StoreResult test_read(void *context, uint8_t *out, size_t *length)
     *length = committed_length;
     return STORE_OK;
 }
+#ifdef KATMED_TEST_EMERGENCY_UI
+extern void host_emergency_press(void);
+static bool emergency_processing_probe;
+#endif
 static StoreResult test_write(void *context, const uint8_t *data, size_t length)
 {
     (void)context;
+    if (probe_setup_marker) assert_provisional_marker();
     if(probe_display_write){
         KatmedDisplaySettings snapshot;KatmedNightCopyStatus night;
         display_settings(&runtime,&snapshot);night_copy_status(&runtime,&night);
@@ -123,10 +175,36 @@ static StoreResult test_write(void *context, const uint8_t *data, size_t length)
         assert(submit_ui_dispatch(&runtime,&other)==UI_SUBMIT_UNAVAILABLE);
         ++display_write_probes;
     }
+#ifdef KATMED_TEST_EMERGENCY_UI
+    if(emergency_processing_probe){
+        emergency_processing_probe=false;assert(display_mailbox.state==2);
+        for(unsigned i=0;i<3;++i)host_emergency_press();
+        const UiRequest busy={.kind=UI_REQUEST_SET_CLOCK_STYLE,.value.clock_style=ANALOG};
+        assert(submit_ui_dispatch(&runtime,&busy)==UI_SUBMIT_UNAVAILABLE);
+        assert(display_mailbox.state==2 && runtime.emergency_button_sequence==0);
+    }
+#endif
     ++writes;
-    if (fail_commit) return STORE_COMMIT_UNKNOWN;
+    if (fail_commit || writes==fail_commit_on_write) return STORE_COMMIT_UNKNOWN;
     memcpy(committed, data, length);
     committed_length = length;
+    if (writes==commit_then_unknown_on_write) return STORE_COMMIT_UNKNOWN;
+    if(probe_physical_intent){
+        probe_physical_intent=false;
+        assert(submit_ui_dispatch(&runtime,&interleaved_intent)==UI_SUBMIT_QUEUED);
+    }
+    if(probe_physical_clock){
+        probe_physical_clock=false;
+        const UiRequest clock={.kind=UI_REQUEST_SET_CLOCK_STYLE,.value.clock_style=ANALOG};
+        UiSubmitResult result=submit_ui_dispatch(&runtime,&clock);
+        assert(result==UI_SUBMIT_COMMITTED || result==UI_SUBMIT_QUEUED);
+    }
+    if(language_owner_probe){
+        assert(pthread_equal(pthread_self(),language_owner_thread));
+        language_owner_probe=false;
+        const UiRequest display={.kind=UI_REQUEST_SET_BRIGHTNESS,.value.display_value=37};
+        assert(submit_ui_dispatch(&runtime,&display)==UI_SUBMIT_QUEUED);
+    }
     return STORE_OK;
 }
 int64_t esp_timer_get_time(void) { return fake_microseconds; }
@@ -138,6 +216,35 @@ bool katmed_mesh_connected(void) { return fake_mesh_connected; }
 bool katmed_mesh_is_coordinator(void) { return fake_mesh_coordinator; }
 StoreBackend store_idf_history_backend(StoreIdfNvs *nvs) {
     (void)nvs;return (StoreBackend){0};
+}
+static uint8_t offline_blob[KATMED_STORE_OFFLINE_BLOB_SIZE];
+static size_t offline_length;
+static unsigned offline_writes;
+static bool offline_read_failed;
+static bool offline_commit_unknown;
+static StoreResult offline_read(void *context, uint8_t *out, size_t *length)
+{
+    (void)context;
+    if (offline_read_failed) return STORE_IO;
+    if (!offline_length) return STORE_NOT_FOUND;
+    if (*length<offline_length) return STORE_CORRUPT;
+    memcpy(out,offline_blob,offline_length);
+    *length=offline_length;
+    return STORE_OK;
+}
+static StoreResult offline_write(void *context, const uint8_t *data, size_t length)
+{
+    (void)context;
+    assert(length==sizeof(offline_blob));
+    ++offline_writes;
+    memcpy(offline_blob,data,length);
+    offline_length=length;
+    return offline_commit_unknown ? STORE_COMMIT_UNKNOWN : STORE_OK;
+}
+StoreBackend store_idf_offline_backend(StoreIdfNvs *nvs)
+{
+    (void)nvs;
+    return (StoreBackend){NULL,offline_read,offline_write};
 }
 void katmed_mesh_history_backend(StoreBackend backend) {
     (void)backend;++fake_mesh_history_calls;
@@ -190,20 +297,29 @@ KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,
     return fake_mesh_result;
 }
 
-static void initialize_runtime(void)
+static void initialize_runtime_for(StoreBackend offline)
 {
     const StoreBackend backend = {NULL,test_read,test_write};
     uint8_t catalog[KATMED_CATALOG_BYTES] = {1,2,3};
     StoreRecovery recovery = {0};
     memset(&runtime,0,sizeof(runtime));
-    assert(store_open(&runtime.store,backend,UINT64_C(0xAC276E46BC2C),catalog,75,&recovery)==STORE_OK);
+    const uint64_t device=UINT64_C(0xAC276E46BC2C);
+    const StoreResult opened=offline.read
+        ? store_open_with_offline(&runtime.store,backend,offline,device,catalog,75,&recovery)
+        : store_open(&runtime.store,backend,device,catalog,75,&recovery);
+    assert(opened==STORE_OK);
     runtime.store_ready=true;
     runtime.boot=recovery.boot_identity;
     runtime.boot_domain=new_boot_domain(runtime.boot);
     runtime.local=recovery.local;
     ClockSample now=clock_sample(runtime.boot_domain);
     assert(app_init(&runtime.state,&recovery.shared,&now,runtime.boot,75,catalog)==APP_OK);
-    runtime.state.divergent=store_durable_divergent(&runtime.store);
+    runtime.state.divergent=!runtime.store.offline_active && store_durable_divergent(&runtime.store);
+}
+
+static void initialize_runtime(void)
+{
+    initialize_runtime_for((StoreBackend){0});
 }
 
 /* Existing tests of genuine due confirmations must no longer use START_BOOT
@@ -251,7 +367,7 @@ static void test_runtime_setup_and_emergency(void) {
     const unsigned offline_ap=setup_config_calls, offline_mesh=fake_mesh_start_calls;
     assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled &&
            setup_config_calls==offline_ap && fake_mesh_start_calls==offline_mesh);
-    UiNetworkStatus offline_status={0};network_status(&runtime,&offline_status);
+    publish_ui_owner(&runtime);UiNetworkStatus offline_status={0};network_status(&runtime,&offline_status);
     assert(offline_status.offline_setup_exited && offline_status.manual_clock_required &&
            !offline_status.configured && !offline_status.mesh_active);
     assert(store_request_setup(&runtime.store)==STORE_OK &&
@@ -312,7 +428,7 @@ static void test_runtime_setup_and_emergency(void) {
     runtime.reboot_required=false;
     AppState state=runtime.state;StoreRecord record=runtime.store.record;before=writes;
     UiRequest emergency={.kind=UI_REQUEST_EMERGENCY};
-    assert(submit_ui(&runtime,&emergency)==UI_SUBMIT_COMMITTED && runtime.emergency_button_sequence==1);
+    assert(submit_ui(&runtime,&emergency)==UI_SUBMIT_OBSERVED && runtime.emergency_button_sequence==1);
     assert(!memcmp(&state,&runtime.state,sizeof(state)) && !memcmp(&record,&runtime.store.record,sizeof(record)) && writes==before);
     request=(KatmedConfigRequest){.operation=KATMED_CONFIG_HA_GET};config_execute(&runtime,&request,&response);
     assert(response.status==KATMED_CONFIG_OK && response.ha.emergency_button_sequence==1 && !response.ha.last_dose_known && !response.ha.alarm_active);
@@ -341,10 +457,10 @@ static void test_offline_exit_clock_policy(void) {
     committed_length=0;fake_microseconds=1000000;
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
     assert(store_exit_setup(&runtime.store)==STORE_OK);
-    UiNetworkStatus status={0};network_status(&runtime,&status);
+    publish_ui_owner(&runtime);UiNetworkStatus status={0};network_status(&runtime,&status);
     assert(status.offline_setup_exited && status.manual_clock_required);
     assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),INT64_C(1792400400000),CLOCK_HOLDOVER));
-    network_status(&runtime,&status);
+    publish_ui_owner(&runtime);network_status(&runtime,&status);
     assert(status.offline_setup_exited && !status.manual_clock_required);
     puts("offline exit clock: missing prompts, valid local time skips");
 }
@@ -469,6 +585,426 @@ static void advance_to_real_due(void)
     assert(runtime.state.alarm_active && runtime.state.start_reason!=START_BOOT);
 }
 
+static void test_offline_deadline_restore(void)
+{
+    start_offline_due_test();
+    const int64_t deadline=runtime.store.record.manual_intent.effective_utc.ms;
+    const unsigned shared_calls=fake_shared_calls, notifications=fake_mesh_notifications;
+    initialize_runtime();
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    const unsigned boot_writes=writes;
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED && writes==boot_writes);
+    ClockSample now=clock_sample(runtime.boot_domain);
+    assert(!now.utc_valid);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.store.record.manual_intent.pending &&
+           runtime.state.start_reason==START_BOOT && writes==boot_writes);
+    assert(katmed_time_accept_utc(&runtime.time,now.monotonic_ms,deadline-120000,CLOCK_HOLDOVER));
+    now=clock_sample(runtime.boot_domain);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_MANUAL &&
+           runtime.state.deadline.effective_utc.ms==deadline);
+    const unsigned restored_writes=writes;
+    assert(restored_writes==boot_writes+2);
+    restore_manual_if_ready(&runtime,&now);
+    assert(writes==restored_writes && !runtime.state.has_last_confirmation &&
+           !runtime.store.record.last_confirmation.valid && !runtime.store.record.pending_count);
+    advance_to_real_due();
+    assert(runtime.state.start_reason==START_MANUAL && runtime.state.alarm_active &&
+           !runtime.state.has_last_confirmation && !runtime.store.record.last_confirmation.valid);
+    const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_COMMITTED);
+    const EventId confirmed=runtime.store.record.last_confirmation.id;
+    assert(runtime.store.record.last_confirmation.valid && !runtime.store.record.manual_intent.pending &&
+           !runtime.store.record.pending_count);
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_STALE &&
+           same_id(runtime.store.record.last_confirmation.id,confirmed));
+    assert(shared_calls==fake_shared_calls && notifications==fake_mesh_notifications);
+    puts("Offline deadline: no clock waits; reboot restores the exact deadline once; real due and one confirmation PASS");
+    committed_length=0;runtime=(Runtime){0};
+}
+
+static ClockSample reopen_manual_deadline_for(int64_t utc, StoreBackend offline)
+{
+    initialize_runtime_for(offline);
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),utc,CLOCK_HOLDOVER));
+    const ClockSample now=clock_sample(runtime.boot_domain);
+    if (utc<store_active_manual_intent(&runtime.store)->effective_utc.ms) {
+        const unsigned before=writes;
+        restore_manual_if_ready(&runtime,&now);
+        assert(runtime.state.alarm_active && writes==before);
+    }
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
+    return now;
+}
+
+static ClockSample reopen_manual_deadline(int64_t utc)
+{
+    return reopen_manual_deadline_for(utc,(StoreBackend){0});
+}
+
+static void test_offline_after_mesh(bool follower)
+{
+    committed_length=0;
+    offline_length=0;
+    fake_microseconds=1000000;
+    const StoreBackend offline_io=store_idf_offline_backend(NULL);
+    initialize_runtime_for(offline_io);
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+
+    const uint64_t peer=follower ? 41 : runtime.boot.device;
+    const ClockSample now={1000,9,INT64_C(1792758300000),true,CLOCK_SYNCHRONIZED};
+    const SharedSettings defaults=app_default_settings();
+    AppState root={0};
+    AppEffects effects;
+    const EventId origin=follower ? (EventId){peer,2,1} : runtime.boot;
+    ClockSample received=now;
+    received.domain=runtime.state.clock.domain;
+    ClockSample source=follower ? now : received;
+    source.monotonic_ms=0;
+    source.utc_ms-=2000;
+    assert(app_init(&root,&defaults,&source,origin,75,
+                    runtime.store.current_catalog)==APP_OK);
+    AppState *coordinator=follower ? &root : &runtime.state;
+    if (!follower) runtime.state=root;
+    assert(app_dismiss_boot_alarm(coordinator,&source,&effects)==APP_OK);
+    AppEvent event={.kind=EVENT_SET_MEDICATION_INTERVAL,.id={peer,origin.epoch,2},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true,.value.interval_seconds=1};
+    AppResult core=APP_OK;
+    if (follower) assert(app_apply_event(coordinator,&event,&source,&effects)==APP_OK);
+    else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    source.monotonic_ms+=1000;
+    source.utc_ms+=1000;
+    assert(app_tick(coordinator,&source,&effects)==APP_OK && coordinator->alarm_active);
+    event=(AppEvent){.kind=EVENT_CONFIRM,.id={peer,origin.epoch,3},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true};
+    if (follower) assert(app_apply_event(coordinator,&event,&source,&effects)==APP_OK);
+    else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    const EventId group_dose=event.id;
+    ManualTimePreview preview;
+    assert(app_preview_local_time(&source,14,30,&preview)==APP_OK);
+    event=(AppEvent){.kind=EVENT_SET_NEXT_LOCAL_TIME,.id={peer,origin.epoch,4},.sender=peer,
+        .round=coordinator->round,.parent_revision=coordinator->revision,.occurred_at=source,
+        .coordinator_accepted=true,.value.local_time={14,30,preview.regular_utc,preview.effective_utc}};
+    if (follower) {
+        assert(app_apply_event(&root,&event,&source,&effects)==APP_OK && effects.persistence_required);
+        StateSnapshot snapshot;
+        assert(app_make_snapshot(&root,&source,&snapshot)==APP_OK);
+        event=(AppEvent){.kind=EVENT_ADOPT_SNAPSHOT,.id={peer,2,5},.sender=peer,
+            .round=runtime.state.round,.parent_revision=runtime.state.revision,.occurred_at=received,
+            .coordinator_accepted=true,.value.snapshot=&snapshot};
+        assert(store_apply_event(&runtime.store,&runtime.state,&event,&received,false,&effects,&core)==STORE_OK);
+    } else {
+        assert(store_next_event_id(&runtime.store,&event.id)==STORE_OK);
+        assert(store_apply_event(&runtime.store,coordinator,&event,&source,false,&effects,&core)==STORE_OK);
+    }
+    const StoreRecord group=runtime.store.record;
+    assert(core==APP_OK && group.shared.revision.coordinator==peer &&
+           group.manual_intent.pending && !group.manual_intent.offline_local &&
+           group.last_confirmation.valid && same_id(group.last_confirmation.id,group_dose));
+
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    ClockSample local=reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_OK &&
+           runtime.state.revision.coordinator==runtime.boot.device &&
+           !store_active_manual_intent(&runtime.store)->pending &&
+           !store_active_confirmation(&runtime.store)->valid);
+    const UiRequest medication={.kind=UI_REQUEST_SET_MEDICATION_SECONDS,.value.seconds=86400};
+    const UiRequest images={.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=60};
+    const UiRequest random={.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM};
+    assert(submit_ui(&runtime,&medication)==UI_SUBMIT_COMMITTED &&
+           submit_ui(&runtime,&images)==UI_SUBMIT_COMMITTED &&
+           submit_ui(&runtime,&random)==UI_SUBMIT_COMMITTED);
+    assert(app_preview_local_time(&local,14,40,&preview)==APP_OK);
+    const UiRequest next={.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME,
+        .value.local_time={14,40,preview}};
+    assert(submit_ui(&runtime,&next)==UI_SUBMIT_COMMITTED);
+    const int64_t deadline=INT64_C(1792759200000);
+    const unsigned before_repeat=offline_writes;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK && offline_writes==before_repeat &&
+           store_active_manual_intent(&runtime.store)->effective_utc.ms==deadline);
+
+    local=reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(runtime.state.settings.medication_seconds==86400 &&
+           runtime.state.settings.image_seconds==60 &&
+           runtime.state.settings.rotation==ROTATION_RANDOM);
+    restore_manual_if_ready(&runtime,&local);
+    assert(runtime.state.start_reason==START_MANUAL && runtime.state.deadline.effective_utc.ms==deadline &&
+           !runtime.state.has_last_confirmation && !store_active_confirmation(&runtime.store)->valid);
+    const unsigned after_restore=offline_writes;
+    restore_manual_if_ready(&runtime,&local);
+    assert(offline_writes==after_restore);
+    const unsigned notifications=fake_mesh_notifications, mesh_calls=fake_shared_calls;
+    for (unsigned i=0;i<3;++i) {
+        const uint32_t prior_image=runtime.state.image_id;
+        fake_microseconds+=60000000;
+        local=clock_sample(runtime.boot_domain);
+        tick_runtime(&runtime,&local);
+        assert(runtime.state.image_id!=prior_image && !runtime.state.alarm_active &&
+               runtime.state.deadline.effective_utc.ms==deadline);
+    }
+    advance_to_real_due();
+    const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_COMMITTED);
+    const StoreConfirmationHistory local_dose=*store_active_confirmation(&runtime.store);
+    assert(local_dose.valid && local_dose.id.device==runtime.boot.device &&
+           !same_id(group_dose,local_dose.id) && !store_active_manual_intent(&runtime.store)->pending &&
+           fake_mesh_notifications==notifications && fake_shared_calls==mesh_calls);
+    const unsigned after_confirm=offline_writes;
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_STALE && offline_writes==after_confirm);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    initialize_runtime_for(offline_io);
+    const StoreRecord *returned=&runtime.store.record;
+    assert(returned->shared.revision.number==group.shared.revision.number &&
+           returned->shared.revision.coordinator==peer &&
+           returned->history.revision.number==group.history.revision.number &&
+           returned->history.revision.coordinator==peer &&
+           same_id(returned->manual_intent.source,group.manual_intent.source) &&
+           returned->manual_intent.effective_utc.ms==group.manual_intent.effective_utc.ms &&
+           returned->pending_count==group.pending_count && returned->conflict_count==group.conflict_count &&
+           returned->last_confirmation.valid && same_id(returned->last_confirmation.id,group_dose) &&
+           returned->shared.medication_seconds==group.shared.medication_seconds &&
+           returned->shared.image_seconds==group.shared.image_seconds && returned->shared.rotation==group.shared.rotation &&
+           !memcmp(returned->bound_group,group.bound_group,sizeof(group.bound_group)));
+    assert(!runtime.store.offline_active &&
+           same_id(store_active_confirmation(&runtime.store)->id,group_dose));
+    if (follower) {
+        source.utc_ms+=1000;
+        source.monotonic_ms+=1000;
+        assert(app_preview_local_time(&source,14,50,&preview)==APP_OK);
+        event=(AppEvent){.kind=EVENT_SET_NEXT_LOCAL_TIME,.id={peer,2,6},.sender=peer,
+            .round=root.round,.parent_revision=root.revision,.occurred_at=source,
+            .coordinator_accepted=true,.value.local_time={14,50,preview.regular_utc,preview.effective_utc}};
+        assert(app_apply_event(&root,&event,&source,&effects)==APP_OK);
+        StateSnapshot later;
+        assert(app_make_snapshot(&root,&source,&later)==APP_OK);
+        received=(ClockSample){runtime.state.clock.monotonic_ms,runtime.boot_domain,
+                               source.utc_ms,true,CLOCK_SYNCHRONIZED};
+        event=(AppEvent){.kind=EVENT_ADOPT_SNAPSHOT,.id={peer,2,7},.sender=peer,
+            .round=runtime.state.round,.parent_revision=runtime.state.revision,.occurred_at=received,
+            .coordinator_accepted=true,.value.snapshot=&later};
+        assert(store_apply_event(&runtime.store,&runtime.state,&event,&received,false,&effects,&core)==STORE_OK &&
+               core==APP_OK && runtime.state.revision.number>group.history.revision.number &&
+               same_id(store_active_confirmation(&runtime.store)->id,group_dose));
+    }
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    (void)reopen_manual_deadline_for(now.utc_ms,offline_io);
+    assert(store_active_confirmation(&runtime.store)->valid &&
+           same_id(store_active_confirmation(&runtime.store)->id,local_dose.id) &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    printf("Offline after persisted Mesh %s: local 14:40, three random images, one local dose, shared rejoin and local history PASS\n",
+           follower ? "follower" : "root");
+    committed_length=0;
+    offline_length=0;
+    runtime=(Runtime){0};
+}
+
+static void test_offline_domain_transactions(void)
+{
+    committed_length=offline_length=0;
+    const StoreBackend io=store_idf_offline_backend(NULL);
+    initialize_runtime_for(io);
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+
+    const unsigned before=writes;
+    offline_commit_unknown=true;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN &&
+           writes==before && offline_length==sizeof(offline_blob));
+    offline_commit_unknown=false;
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active && runtime.store.record.provision.network_mode==STORE_NETWORK_MESH_ONLY);
+
+    fail_commit_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active && runtime.store.record.provision.network_mode==STORE_NETWORK_MESH_ONLY);
+
+    commit_then_unknown_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&offline)==STORE_COMMIT_UNKNOWN);
+    const int64_t soon=INT64_C(1792758300000);
+    ClockSample now=reopen_manual_deadline_for(soon,io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_OK &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    schedule_manual_due_test();
+    const int64_t deadline=store_active_manual_intent(&runtime.store)->effective_utc.ms;
+    assert(deadline==INT64_C(1792758600000));
+
+    initialize_runtime_for(io);
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
+    now=clock_sample(runtime.boot_domain);
+    const unsigned before_clock=offline_writes;
+    assert(!now.utc_valid);
+    restore_manual_if_ready(&runtime,&now);
+    assert(offline_writes==before_clock && store_active_manual_intent(&runtime.store)->pending);
+    now=reopen_manual_deadline_for(deadline,io);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.manual_restore_status==KATMED_RESTORE_EXPIRED &&
+           !store_active_manual_intent(&runtime.store)->pending &&
+           !runtime.state.alarm_active && !store_active_confirmation(&runtime.store)->valid);
+
+    schedule_manual_due_test(); /* At 14:30, this schedules the following day. */
+    const StoreManualIntent held=*store_active_manual_intent(&runtime.store);
+    fail_commit_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && same_id(store_active_manual_intent(&runtime.store)->source,held.source));
+    commit_then_unknown_on_write=writes+1;
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_COMMIT_UNKNOWN);
+    initialize_runtime_for(io);
+    assert(!runtime.store.offline_active);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && !store_active_manual_intent(&runtime.store)->pending);
+
+    offline_read_failed=true;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_IO &&
+           !store_active_manual_intent(&runtime.store)->pending);
+    const unsigned before_fault=offline_writes;
+    const UiRequest interval={.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=120};
+    assert(submit_ui(&runtime,&interval)==UI_SUBMIT_UNAVAILABLE && offline_writes==before_fault);
+    offline_read_failed=false;
+    offline_blob[0]^=1;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_active && runtime.store.offline_status==STORE_CORRUPT &&
+           submit_ui(&runtime,&interval)==UI_SUBMIT_UNAVAILABLE && offline_writes==before_fault);
+    offline_blob[0]^=1;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK);
+    const uint32_t prior_images=runtime.state.settings.image_seconds;
+    KatmedConfigRequest web={.operation=KATMED_CONFIG_SAVE,.field=KATMED_CONFIG_IMAGE_HOURS,.value="2"};
+    config_revision(&runtime,web.revision);
+    KatmedConfigResponse response;
+    offline_commit_unknown=true;
+    config_execute(&runtime,&web,&response);
+    assert(response.status==KATMED_CONFIG_COMMIT_UNKNOWN && runtime.state.settings.image_seconds==prior_images);
+    offline_commit_unknown=false;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK && runtime.state.settings.image_seconds==7200 &&
+           runtime.store.record.shared.image_seconds==prior_images);
+    puts("Offline transactions: no authority before mode commit, uncertain entry/exit, no-clock/exact expiry, corrupt and unavailable are fail-closed PASS");
+    committed_length=offline_length=0;
+    runtime=(Runtime){0};
+}
+
+static void test_offline_domain_legacy(void)
+{
+    committed_length=offline_length=0;
+    initialize_offline_runtime();
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    mesh.group[0]=1;
+    mesh.secret[0]=2;
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK && store_save_setup(&runtime.store,&offline)==STORE_OK);
+    schedule_manual_due_test(); /* Persist a real 15d/v16 explicitly marked intent. */
+    const StoreManualIntent legacy=runtime.store.record.manual_intent;
+    assert(legacy.pending && legacy.offline_local && committed[4]==16);
+    const StoreBackend io=store_idf_offline_backend(NULL);
+    fail_commit_on_write=writes+2; /* Power loss after local commit, before consuming the marked source. */
+    assert(store_open_with_offline(&runtime.store,(StoreBackend){NULL,test_read,test_write},io,
+        runtime.boot.device,(const uint8_t[32]){1,2,3},75,&(StoreRecovery){0})!=STORE_OK);
+    const unsigned first_migration=offline_writes;
+    initialize_runtime_for(io);
+    assert(runtime.store.offline_status==STORE_OK && offline_writes==first_migration &&
+           !runtime.store.record.manual_intent.pending &&
+           same_id(store_active_manual_intent(&runtime.store)->source,legacy.source) &&
+           store_active_manual_intent(&runtime.store)->effective_utc.ms==legacy.effective_utc.ms &&
+           !store_active_confirmation(&runtime.store)->valid);
+    initialize_runtime_for(io);
+    assert(offline_writes==first_migration &&
+           same_id(store_active_manual_intent(&runtime.store)->source,legacy.source));
+    puts("Offline v16 migration: bound explicit local provenance copied once, interrupted cleanup idempotent, no inferred dose PASS");
+    committed_length=offline_length=0;
+    runtime=(Runtime){0};
+}
+
+static void test_offline_deadline_provenance(void)
+{
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    memset(mesh.group,1,sizeof(mesh.group));memset(mesh.secret,2,sizeof(mesh.secret));
+    const StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+
+    initialize_offline_runtime();
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    runtime.mesh_started=true;fake_mesh_coordinator=true;fake_mesh_result=MESH_ACCEPTED;
+    schedule_manual_due_test();
+    const StoreManualIntent shared=runtime.store.record.manual_intent;
+    assert(shared.pending && !shared.offline_local);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    const int64_t deadline=shared.effective_utc.ms;
+    ClockSample now=reopen_manual_deadline(deadline-120000);
+    const unsigned before=writes, prior_shared_calls=fake_shared_calls;
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_BOOT && !runtime.state.alarm_active &&
+           runtime.store.record.manual_intent.pending && writes==before);
+    assert(fake_shared_calls==prior_shared_calls);
+
+    initialize_offline_runtime();
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    schedule_manual_due_test();
+    const StoreManualIntent local=runtime.store.record.manual_intent;
+    assert(local.pending && local.offline_local && same_id(local.source,shared.source) &&
+           !memcmp(local.bound_group,shared.bound_group,sizeof(local.bound_group)) &&
+           local.revision.number==shared.revision.number &&
+           local.revision.coordinator==shared.revision.coordinator &&
+           local.effective_utc.ms==deadline);
+    now=reopen_manual_deadline(deadline-120000);
+    restore_manual_if_ready(&runtime,&now);
+    assert(runtime.state.start_reason==START_MANUAL &&
+           runtime.state.deadline.effective_utc.ms==deadline &&
+           runtime.store.record.manual_intent.offline_local);
+    StoreProvision foreign=mesh;
+    ++foreign.group[0];
+    assert(store_save_setup(&runtime.store,&foreign)==STORE_STALE &&
+           runtime.store.record.manual_intent.offline_local);
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK &&
+           !runtime.store.record.manual_intent.pending && runtime.store.record.has_history);
+    initialize_runtime();
+    runtime.mesh_started=true;
+    now=clock_sample(runtime.boot_domain);
+    restore_manual_if_ready(&runtime,&now);
+    assert(fake_shared_calls==prior_shared_calls && !runtime.store.record.manual_intent.pending);
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    initialize_runtime();
+    assert(!runtime.store.record.manual_intent.pending); /* No adoption across the mode round trip. */
+
+    for (int64_t offset=0;offset<=1000;offset+=1000) {
+        start_offline_due_test();
+        const int64_t effective=runtime.store.record.manual_intent.effective_utc.ms;
+        now=reopen_manual_deadline(effective+offset);
+        restore_manual_if_ready(&runtime,&now);
+        assert(runtime.manual_restore_status==KATMED_RESTORE_EXPIRED &&
+               !runtime.store.record.manual_intent.pending && runtime.state.start_reason==START_BOOT &&
+               !runtime.state.alarm_active && !runtime.store.record.last_confirmation.valid);
+    }
+    puts("Offline deadline provenance: same-bound same-source Mesh intent stays paused, explicit local restores; mode exit and exact/late expiry PASS");
+    committed_length=0;runtime=(Runtime){0};fake_mesh_coordinator=false;
+    fake_mesh_result=MESH_UNAVAILABLE;fake_shared_calls=0;
+}
+
 static void test_offline_confirmations_do_not_fill_mesh_queue(void)
 {
     start_offline_due_test();
@@ -553,6 +1089,17 @@ static void test_orientation_mode(void)
     assert(orientation_auto_for(&runtime)==c6);
     const AppState state=runtime.state;
     sensed_valid=true;
+    if (c6) {
+        const Orientation initial=runtime.local.orientation;
+        const Orientation applied=board_orientation;
+        sensed_orientation=(Orientation)((initial+1)%4);
+        veto_display_rebuild=true;
+        poll_auto_orientation(&runtime);
+        assert(runtime.local.orientation==initial && board_orientation==applied);
+        veto_display_rebuild=false;
+        poll_auto_orientation(&runtime);
+        assert(runtime.local.orientation==sensed_orientation && board_orientation==sensed_orientation);
+    }
     for(unsigned i=0;i<10;++i){sensed_orientation=(Orientation)(i%4);poll_auto_orientation(&runtime);}
     assert(writes==before && memcmp(&state,&runtime.state,sizeof(state))==0);
     if(c6)assert(runtime.local.orientation==ORIENTATION_90);
@@ -690,7 +1237,8 @@ static void test_brightness_preview_bridge(void)
     display_ui_poll(&runtime);display_policy_step(&runtime,&now);
     assert(writes==before+1 && applied_brightness==45 && !runtime.brightness_preview);
     UiRequest done;UiSubmitResult result;
-    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED &&
+           done.kind==UI_REQUEST_SET_BRIGHTNESS && done.value.display_value==45);
     initialize_runtime();assert(runtime.store.record.display.brightness==45); // durable reopen
     display_ui_publish(&runtime);runtime.brightness_applied=45;before=writes;
     assert(brightness_preview(&runtime,60));display_ui_poll(&runtime);display_policy_step(&runtime,&now);
@@ -709,8 +1257,29 @@ static void test_brightness_preview_bridge(void)
     assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
     assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_UNAVAILABLE && writes==before);
     fail_brightness=false;
+
+    /* A real minimum is distinguishable from a cancel (zero) and survives reopen. */
+    assert(brightness_preview(&runtime,1));
+    display_ui_poll(&runtime);display_policy_step(&runtime,&now);
+    assert(applied_brightness==1 && writes==before && runtime.store.record.display.brightness==45);
+    request.value.display_value=1;
+    assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_QUEUED);
+    display_ui_poll(&runtime);display_policy_step(&runtime,&now);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED &&
+           done.kind==UI_REQUEST_SET_BRIGHTNESS && done.value.display_value==1);
+    KatmedDisplaySettings snapshot;
+    display_settings(&runtime,&snapshot);
+    assert(writes==before+1 && snapshot.brightness==1 && applied_brightness==1 &&
+           !runtime.brightness_preview);
+    initialize_runtime();display_ui_publish(&runtime);
+    assert(runtime.store.record.display.brightness==1);
+    const unsigned after_reopen=writes; // opening the Store persists its boot identity
+    assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_QUEUED);
+    display_ui_poll(&runtime);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED &&
+           writes==after_reopen);
     assert(!runtime.display_policy.wake_until_ms && !fake_mesh_notifications);
-    puts("brightness preview: app-loop sole Board/Store owner, coalescing, zero preview writes, one release commit, cancel/reopen/unknown/Board failure rollback PASS");
+    puts("brightness preview: coalescing, zero preview writes, release and minimum commits, reopen, duplicate, Store/Board rollback PASS");
 }
 
 static void test_local_display_settings(void) {
@@ -743,8 +1312,856 @@ static void test_local_display_settings(void) {
     puts("night Main/UI/Web: local offline save, CAS, no medication/wake mutation and unavailable Mesh gate PASS");
 }
 
+typedef struct {uint8_t wanted,out;bool get;KatmedConfigStatus status;atomic_bool done;} LanguageClient;
+static void *language_client(void *ctx){
+    LanguageClient *c=ctx;
+#ifdef KATMED_TEST_LEGACY_LANGUAGE_API
+    bool ok=c->get ? web_language_get(&runtime,&c->out) : web_language_set(&runtime,c->wanted);
+    c->status=ok?KATMED_CONFIG_OK:KATMED_CONFIG_UNAVAILABLE;
+#else
+    c->status=c->get ? web_language_get(&runtime,&c->out) : web_language_set(&runtime,c->wanted,&c->out);
+#endif
+    atomic_store(&c->done,true);return NULL;
+}
+static void owner_call(LanguageClient *client){
+    pthread_t thread;assert(pthread_create(&thread,NULL,language_client,client)==0);
+    while(!atomic_load(&client->done)){
+        katmed_config_poll(config_execute,&runtime);
+        const struct timespec pause={0,1000000};nanosleep(&pause,NULL);
+    }
+    pthread_join(thread,NULL);
+}
+typedef struct {KatmedConfigRequest request;KatmedConfigResponse response;KatmedConfigStatus status;atomic_bool done;} TimedLanguageClient;
+static bool timed_language_started;
+static unsigned timed_gate_rejections;
+static void *timed_language_client(void *ctx){
+    TimedLanguageClient *c=ctx;c->status=katmed_config_exchange(&c->request,&c->response,100);
+    atomic_store(&c->done,true);return NULL;
+}
+static void slow_language_execute(void *ctx,const KatmedConfigRequest *request,KatmedConfigResponse *response){
+    timed_language_started=true;
+    KatmedConfigRequest blocked={.operation=KATMED_CONFIG_LANGUAGE_SAVE,.language=2};KatmedConfigResponse ignored={0};
+    assert(katmed_config_exchange(&blocked,&ignored,10)==KATMED_CONFIG_UNAVAILABLE);++timed_gate_rejections;
+    config_execute(ctx,request,response);
+    const struct timespec pause={0,200000000};nanosleep(&pause,NULL);
+}
+static void test_language_timeout_contract(void){
+    initialize_runtime();const unsigned before=writes;uint8_t old=runtime.store.record.language,wanted=old==0?1:0;
+    KatmedConfigRequest queued={.operation=KATMED_CONFIG_LANGUAGE_SAVE,.language=wanted};KatmedConfigResponse response={0};
+    assert(katmed_config_exchange(&queued,&response,20)==KATMED_CONFIG_UNAVAILABLE);
+    katmed_config_poll(config_execute,&runtime);assert(writes==before && runtime.store.record.language==old);
+    TimedLanguageClient running={.request={.operation=KATMED_CONFIG_LANGUAGE_SAVE,.language=wanted}};
+    pthread_t thread;assert(pthread_create(&thread,NULL,timed_language_client,&running)==0);
+    while(!atomic_load(&running.done) && !timed_language_started){katmed_config_poll(slow_language_execute,&runtime);const struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    pthread_join(thread,NULL);
+    assert(timed_language_started && timed_gate_rejections==1 && running.status==KATMED_CONFIG_COMMIT_UNKNOWN);
+    assert(runtime.store.record.language==wanted && writes==before+1);
+    LanguageClient get={.get=true,.out=255};owner_call(&get);assert(get.status==KATMED_CONFIG_OK && get.out==wanted);
+    puts("Real language bridge: gate wait unavailable; queued cancellation no sideeffect; processing timeout unknown after actual commit; subsequent owner GET PASS");
+}
+
+static void test_language_http_owner(void){
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);
+    assert(katmed_config_bridge_start());language_owner_thread=pthread_self();
+    const uint8_t original=runtime.store.record.language,wanted=original==0?1:0;
+    language_owner_probe=true;
+    LanguageClient save={.wanted=wanted,.out=255};owner_call(&save);
+    assert(save.status==KATMED_CONFIG_OK);
+#ifndef KATMED_TEST_LEGACY_LANGUAGE_API
+    assert(save.out==wanted);
+#endif
+    assert(!language_owner_probe);display_ui_poll(&runtime);
+    UiRequest done;UiSubmitResult result;assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED);
+    Store reopened;StoreRecovery recovery;uint8_t catalog[KATMED_CATALOG_BYTES]={3};
+    assert(store_open(&reopened,(StoreBackend){NULL,test_read,test_write},UINT64_C(0xAC276E46BC2C),catalog,75,&recovery)==STORE_OK);
+    assert(reopened.record.language==wanted && reopened.record.display.brightness==37);
+    LanguageClient get={.get=true,.out=255};owner_call(&get);assert(get.status==KATMED_CONFIG_OK && get.out==wanted);
+#ifndef KATMED_TEST_LEGACY_LANGUAGE_API
+    uint8_t unchanged=254;
+    assert(web_language_get(NULL,&unchanged)==KATMED_CONFIG_UNAVAILABLE && unchanged==254);
+    assert(web_language_set(NULL,1,&unchanged)==KATMED_CONFIG_UNAVAILABLE && unchanged==254);
+    assert(web_language_get(&runtime,NULL)==KATMED_CONFIG_UNAVAILABLE);
+    for(uint8_t locale=0;locale<KATMED_LANGUAGE_COUNT;++locale){
+        LanguageClient each={.wanted=locale,.out=255};owner_call(&each);
+        assert(each.status==KATMED_CONFIG_OK && each.out==locale && katmed_i18n_selected()==locale);
+    }
+    LanguageClient restore={.wanted=wanted,.out=255};owner_call(&restore);assert(restore.status==KATMED_CONFIG_OK);
+#endif
+    unsigned before=writes;LanguageClient noop={.wanted=wanted,.out=255};owner_call(&noop);assert(noop.status==KATMED_CONFIG_OK && writes==before);
+    LanguageClient invalid={.wanted=255,.out=254};owner_call(&invalid);assert(invalid.status==KATMED_CONFIG_INVALID && invalid.out==254 && writes==before);
+    fail_commit=true;LanguageClient failed={.wanted=original,.out=254};owner_call(&failed);fail_commit=false;
+    assert(failed.status==KATMED_CONFIG_COMMIT_UNKNOWN && failed.out==254 && runtime.store.record.language==wanted && katmed_i18n_selected()==wanted);
+    LanguageClient unavailable={.get=true,.out=254};owner_call(&unavailable);assert(unavailable.status==KATMED_CONFIG_UNAVAILABLE && unavailable.out==254);
+    test_language_timeout_contract();
+    puts("Real HTTP service -> real bridge -> Main -> real Store/Core: owner-thread backend, queued physical display, reopen retains both, GET/invalid/noop/uncertain commit PASS");
+}
+
+static int test_language_physical_clock(void){
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);assert(katmed_config_bridge_start());
+    const uint8_t wanted=runtime.store.record.language==0?1:0;probe_physical_clock=true;
+    LanguageClient save={.wanted=wanted,.out=255};owner_call(&save);assert(save.status==KATMED_CONFIG_OK);
+    display_ui_poll(&runtime);
+    Store reopened;StoreRecovery recovery;uint8_t catalog[KATMED_CATALOG_BYTES]={3};
+    assert(store_open(&reopened,(StoreBackend){NULL,test_read,test_write},UINT64_C(0xAC276E46BC2C),catalog,75,&recovery)==STORE_OK);
+    bool retained=reopened.record.language==wanted && reopened.record.local.clock_style==ANALOG;
+    printf("Actual owner language + physical clock boundary: both_retained=%d\n",retained);
+    return retained?0:3;
+}
+
+static void test_language_app_owner(void) {
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);
+    const uint8_t old=runtime.store.record.language,wanted=old==0?1:0;
+    const unsigned before=writes;
+    UiRequest language={.kind=UI_REQUEST_SET_LANGUAGE,.value.language=wanted};
+    assert(submit_ui_dispatch(&runtime,&language)==UI_SUBMIT_QUEUED);
+    assert(writes==before && runtime.store.record.language==old);
+    assert(submit_ui_dispatch(&runtime,&language)==UI_SUBMIT_UNAVAILABLE);
+    display_ui_poll(&runtime);
+    UiRequest done;UiSubmitResult result;
+    assert(display_mb_result(&display_mailbox,&done,&result));
+    assert(done.kind==UI_REQUEST_SET_LANGUAGE && result==UI_SUBMIT_COMMITTED);
+    assert(runtime.store.record.language==wanted && katmed_i18n_selected()==wanted);
+    UiRequest display={.kind=UI_REQUEST_SET_BRIGHTNESS,.value.display_value=37};
+    assert(submit_ui_dispatch(&runtime,&display)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED);
+    Store reopened;StoreRecovery recovery;uint8_t catalog[KATMED_CATALOG_BYTES]={3};
+    assert(store_open(&reopened,(StoreBackend){NULL,test_read,test_write},UINT64_C(0xAC276E46BC2C),catalog,75,&recovery)==STORE_OK);
+    assert(reopened.record.language==wanted && reopened.record.display.brightness==37);
+    unsigned duplicate=writes;
+    assert(submit_ui_dispatch(&runtime,&language)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_COMMITTED && writes==duplicate);
+    language.value.language=255;assert(submit_ui_dispatch(&runtime,&language)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_REJECTED && writes==duplicate);
+    language.value.language=old;fail_commit=true;
+    assert(submit_ui_dispatch(&runtime,&language)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);fail_commit=false;
+    assert(display_mb_result(&display_mailbox,&done,&result) && result==UI_SUBMIT_UNAVAILABLE);
+    assert(runtime.store.record.language==wanted && katmed_i18n_selected()==wanted);
+    puts("Real Main language dispatch: queued/notcommitted, busy failure, owner Store transaction, persisted language+display, duplicate/invalid/commitfailure PASS");
+}
+
+static UiSubmitResult take_owner_result(UiRequest *done)
+{
+    UiSubmitResult result;assert(display_mb_result(&display_mailbox,done,&result));return result;
+}
+static UiSubmitResult execute_physical(UiRequest request)
+{
+    const unsigned before=writes;
+    assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_QUEUED && writes==before);
+    assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_UNAVAILABLE);
+    request.value.seconds=0; /* caller stack can change after the POD copy */
+    display_ui_poll(&runtime);UiRequest done;return take_owner_result(&done);
+}
+static void test_one_physical_category(unsigned category)
+{
+    committed_length=0;initialize_offline_runtime();display_ui_publish(&runtime);assert(katmed_config_bridge_start());
+    UiRequest intents[]={
+        {.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM},
+        {.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=43200},
+        {.kind=UI_REQUEST_SET_MEDICATION_SECONDS,.value.seconds=86400},
+        {.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME}
+    };
+    assert(category<4);interleaved_intent=intents[category];
+    if(category==3){ClockSample now=clock_sample(runtime.boot_domain);ManualTimePreview preview;
+        assert(app_preview_local_time(&now,14,30,&preview)==APP_OK);
+        interleaved_intent.value.local_time.hour=14;interleaved_intent.value.local_time.minute=30;interleaved_intent.value.local_time.preview=preview;}
+    uint8_t wanted=runtime.store.record.language==0?1:0;probe_physical_intent=true;
+    LanguageClient save={.wanted=wanted,.out=255};owner_call(&save);assert(save.status==KATMED_CONFIG_OK && !probe_physical_intent);
+    display_ui_poll(&runtime);UiRequest done;assert(take_owner_result(&done)==UI_SUBMIT_COMMITTED && done.kind==interleaved_intent.kind);
+    Store reopened;StoreRecovery recovery;uint8_t catalog[KATMED_CATALOG_BYTES]={1,2,3};
+    assert(store_open(&reopened,(StoreBackend){NULL,test_read,test_write},runtime.boot.device,catalog,75,&recovery)==STORE_OK && reopened.record.language==wanted);
+    if(category==0)assert(reopened.record.shared.rotation==ROTATION_RANDOM);
+    if(category==1)assert(reopened.record.shared.image_seconds==43200);
+    if(category==2)assert(reopened.record.shared.medication_seconds==86400);
+    if(category==3)assert(reopened.record.manual_intent.pending && reopened.record.manual_intent.regular_utc.ms==interleaved_intent.value.local_time.preview.regular_utc.ms);
+    printf("Actual language/physical category %u backend interleave and reopen PASS\n",category);
+}
+static void test_all_physical_owners(void)
+{
+    /* This process has one real bridge; each backend interleave uses the real
+     * producer and real owner transaction, not a second Store policy. */
+    assert(katmed_config_bridge_start());
+    UiRequest intents[]={
+        {.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM},
+        {.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=43200},
+        {.kind=UI_REQUEST_SET_MEDICATION_SECONDS,.value.seconds=86400},
+        {.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME}
+    };
+    for(size_t i=0;i<sizeof(intents)/sizeof(intents[0]);++i){
+        committed_length=0;initialize_offline_runtime();display_ui_publish(&runtime);
+        if(intents[i].kind==UI_REQUEST_SET_NEXT_LOCAL_TIME){
+            ClockSample now=clock_sample(runtime.boot_domain);ManualTimePreview preview;
+            assert(app_preview_local_time(&now,14,30,&preview)==APP_OK);
+            intents[i].value.local_time.hour=14;intents[i].value.local_time.minute=30;intents[i].value.local_time.preview=preview;
+        }
+        const uint8_t wanted=runtime.store.record.language==0?1:0;
+        interleaved_intent=intents[i];probe_physical_intent=true;
+        LanguageClient save={.wanted=wanted,.out=255};owner_call(&save);assert(save.status==KATMED_CONFIG_OK && !probe_physical_intent);
+        display_ui_poll(&runtime);UiRequest done;assert(take_owner_result(&done)==UI_SUBMIT_COMMITTED && done.kind==intents[i].kind);
+        Store reopened;StoreRecovery recovery;uint8_t catalog[KATMED_CATALOG_BYTES]={1,2,3};
+        assert(store_open(&reopened,(StoreBackend){NULL,test_read,test_write},runtime.boot.device,catalog,75,&recovery)==STORE_OK);
+        assert(reopened.record.language==wanted);
+        if(i==0)assert(reopened.record.shared.rotation==ROTATION_RANDOM);
+        if(i==1)assert(reopened.record.shared.image_seconds==43200);
+        if(i==2)assert(reopened.record.shared.medication_seconds==86400);
+        if(i==3)assert(reopened.record.manual_intent.pending && reopened.record.manual_intent.regular_utc.ms==intents[i].value.local_time.preview.regular_utc.ms);
+    }
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_DISMISS_BOOT})==UI_SUBMIT_DISMISSED);
+    const unsigned before=writes;
+    assert(submit_ui(&runtime,&(UiRequest){.kind=UI_REQUEST_EMERGENCY})==UI_SUBMIT_OBSERVED && runtime.emergency_button_sequence==1 && writes==before);
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_SET_SYSTEM_TIME,.value.local_datetime="2026-10-23T14:25"})==UI_SUBMIT_COMMITTED);
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_OPEN_SETUP})==UI_SUBMIT_COMMITTED && runtime.store.record.setup_requested);
+    runtime.reboot_required=false;runtime.setup_ap=true;
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_EXIT_SETUP})==UI_SUBMIT_COMMITTED && runtime.store.record.setup_dismissed);
+    runtime.reboot_required=false;
+    UiRequest invalid={.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=(RotationMode)255};
+    assert(execute_physical(invalid)!=UI_SUBMIT_COMMITTED);
+    committed_length=0;initialize_offline_runtime();display_ui_publish(&runtime);
+    UiRequest guarded={.kind=UI_REQUEST_CONFIRM,.guard_model=true,.expected_round=runtime.state.round,.expected_revision=runtime.state.revision};
+    assert(submit_ui_dispatch(&runtime,&guarded)==UI_SUBMIT_QUEUED);
+    ++runtime.state.round.ordinal;
+    unsigned count=writes;display_ui_poll(&runtime);UiRequest done;
+    assert(take_owner_result(&done)==UI_SUBMIT_STALE && writes==count);
+    /* Actual domain authority/PENDING_SHARED/event ID path is still executed
+     * by submit_ui_with_id, just on its owner rather than on taskLVGL. */
+    committed_length=0;initialize_runtime();runtime.mesh_started=true;fake_mesh_connected=true;fake_mesh_coordinator=false;fake_mesh_result=MESH_PENDING;
+    UiRequest rotate={.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM};
+    assert(execute_physical(rotate)==UI_SUBMIT_PENDING_SHARED && runtime.shared_pending);
+    EventId pending=runtime.shared_id;
+    assert(execute_physical(rotate)==UI_SUBMIT_UNAVAILABLE && same_id(pending,runtime.shared_id));
+    mesh_shared_result(&runtime,pending,MESH_SHARED_REJECTED);assert(!runtime.shared_pending && runtime.shared_feedback==-1);
+    fake_mesh_result=MESH_UNAVAILABLE;
+    assert(execute_physical(rotate)==UI_SUBMIT_UNAVAILABLE && !runtime.shared_pending);
+    puts("All physical owner categories: actual producer/backend interleave, copied intent, busy/stale/domain/PENDING_SHARED/result ownership PASS");
+}
+
+typedef struct {unsigned action;bool ok,value;atomic_bool done;size_t count;KatmedWebWifiStatusDiagnostic diagnostic;KatmedWebWifiProfileUpdate update;KatmedWebWifiProfileView views[KATMED_CONFIG_WIFI_MAX];} WifiClient;
+static void *wifi_client(void *context)
+{
+    WifiClient *c=context;
+    switch(c->action){
+    case 0:c->ok=web_wifi_save_profiles(&runtime,&c->update,1);break;
+    case 1:c->ok=web_wifi_list_profiles(&runtime,c->views,KATMED_CONFIG_WIFI_MAX,&c->count);break;
+    case 2:c->ok=web_wifi_delete_profile(&runtime,c->update.id);break;
+    case 3:c->ok=web_wifi_configured(&runtime,&c->value,&c->diagnostic);break;
+    case 5:c->ok=web_wifi_recovery_available(&runtime,&c->value,&c->diagnostic);break;
+    case 6:c->ok=web_wifi_profile_limit(&runtime,&c->count,&c->diagnostic);break;
+    case 4:c->ok=web_wifi_schedule_reconnect(&runtime);break;
+    }
+    atomic_store(&c->done,true);return NULL;
+}
+static void wifi_owner_call(WifiClient *c)
+{
+    pthread_t thread;assert(pthread_create(&thread,NULL,wifi_client,c)==0);
+    while(!atomic_load(&c->done)){katmed_config_poll(config_execute,&runtime);const struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    pthread_join(thread,NULL);
+}
+static void test_wifi_owner(void)
+{
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);assert(katmed_config_bridge_start());language_owner_thread=pthread_self();
+    WifiClient status={.action=3};wifi_owner_call(&status);assert(status.ok && !status.value);
+    assert(status.diagnostic.available && status.diagnostic.bridge==KATMED_CONFIG_OK &&
+           status.diagnostic.bridge_diag==KATMED_CONFIG_BRIDGE_DIAG_RESPONSE &&
+           (status.diagnostic.trace.valid & (KATMED_CONFIG_TRACE_POLL_ENTER |
+             KATMED_CONFIG_TRACE_POLL_COMPLETE | KATMED_CONFIG_TRACE_WAIT_RETURN |
+             KATMED_CONFIG_TRACE_DECISION)) == (KATMED_CONFIG_TRACE_POLL_ENTER |
+             KATMED_CONFIG_TRACE_POLL_COMPLETE | KATMED_CONFIG_TRACE_WAIT_RETURN |
+             KATMED_CONFIG_TRACE_DECISION) &&
+           status.diagnostic.trace.wait_signalled &&
+           status.diagnostic.trace.slot_at_decision==KATMED_CONFIG_TRACE_SLOT_DONE &&
+           !(status.diagnostic.trace.valid & KATMED_CONFIG_TRACE_PHASE_ENQUEUE));
+    status=(WifiClient){.action=5};wifi_owner_call(&status);assert(status.ok && status.value);
+    status=(WifiClient){.action=6};wifi_owner_call(&status);assert(status.ok && status.count==KATMED_STORE_WIFI_PROFILE_MAX);
+    LanguageClient language={.wanted=1,.out=255};owner_call(&language);assert(language.status==KATMED_CONFIG_OK);
+    WifiClient save={.update={.priority=1,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_REPLACE,.ssid="synthetic-network",.password="synthetic-only"}};
+    language_owner_probe=true;wifi_owner_call(&save);assert(save.ok && !language_owner_probe);
+    display_ui_poll(&runtime);UiRequest done;assert(take_owner_result(&done)==UI_SUBMIT_COMMITTED);
+    assert(runtime.store.record.language==1 && runtime.store.record.display.brightness==37 && runtime.store.record.wifi_profile_count==1);
+    WifiClient list={.action=1};wifi_owner_call(&list);assert(list.ok && list.count==1 && list.views[0].secured && !strcmp(list.views[0].ssid,"synthetic-network"));
+    save=(WifiClient){.update={.id=list.views[0].id,.priority=1,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_KEEP,.ssid="synthetic-renamed"}};
+    wifi_owner_call(&save);assert(save.ok && runtime.store.record.wifi_profiles[0].password_length==14);
+    WifiClient invalid={.update={.id=list.views[0].id,.priority=0,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_KEEP,.ssid="synthetic-renamed"}};
+    unsigned before=writes;wifi_owner_call(&invalid);assert(!invalid.ok && writes==before);
+    invalid=(WifiClient){.update={.priority=1,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_REPLACE}};memset(invalid.update.ssid,'x',sizeof(invalid.update.ssid));
+    wifi_owner_call(&invalid);assert(!invalid.ok && writes==before);
+    invalid=(WifiClient){.update={.id=list.views[0].id,.priority=1,.credential_action=(KatmedWebWifiCredentialAction)256,.ssid="synthetic-renamed"}};
+    wifi_owner_call(&invalid);assert(!invalid.ok && writes==before);
+    runtime.mesh_started=true;WifiClient reconnect={.action=4};unsigned calls=fake_reconnect_calls;wifi_owner_call(&reconnect);assert(reconnect.ok && fake_reconnect_calls==calls+1);
+    WifiClient remove={.action=2,.update.id=list.views[0].id};wifi_owner_call(&remove);assert(remove.ok && runtime.store.record.wifi_profile_count==0 && runtime.store.record.language==1);
+    KatmedConfigRequest queued={.operation=KATMED_CONFIG_WIFI_SAVE,.wifi.count=0};KatmedConfigResponse response={0};
+    before=writes;assert(katmed_config_exchange(&queued,&response,20)==KATMED_CONFIG_UNAVAILABLE);katmed_config_poll(config_execute,&runtime);assert(writes==before);
+    save=(WifiClient){.update={.priority=1,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_OPEN,.ssid="synthetic-open"}};
+    fail_commit=true;wifi_owner_call(&save);fail_commit=false;assert(!save.ok && runtime.store.uncertain);
+    KatmedConfigResponse unknown={0};config_execute(&runtime,&queued,&unknown);assert(unknown.status==KATMED_CONFIG_COMMIT_UNKNOWN);
+    status=(WifiClient){.action=5};wifi_owner_call(&status);assert(status.ok && !status.value);
+    status=(WifiClient){.action=3};wifi_owner_call(&status);assert(!status.ok);
+    puts("Real HTTP WiFi callbacks -> copied bridge -> owner -> real Store: list/KEEP/save/delete/reconnect/invalid/cancel/commitfailure/physical interleave PASS");
+}
+
+static void test_owner_domain_completion(void)
+{
+    committed_length=0;start_offline_due_test();advance_to_real_due();
+    UiRequest confirm={.kind=UI_REQUEST_CONFIRM,.guard_model=true,.expected_round=runtime.state.round,.expected_revision=runtime.state.revision};
+    assert(execute_physical(confirm)==UI_SUBMIT_COMMITTED && !runtime.state.alarm_active && runtime.store.record.last_confirmation.valid && runtime.store.record.pending_count==0);
+    assert(execute_physical(confirm)==UI_SUBMIT_STALE);
+    committed_length=0;initialize_offline_runtime();
+    StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
+    memset(mesh.group,1,sizeof(mesh.group));memset(mesh.secret,2,sizeof(mesh.secret));
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);
+    StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);schedule_manual_due_test();
+    assert(store_save_setup(&runtime.store,&mesh)==STORE_OK);advance_to_real_due();
+    runtime.mesh_started=true;fake_mesh_coordinator=false;fake_mesh_connected=true;
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_CONFIRM})==UI_SUBMIT_PENDING && runtime.store.record.pending_count==1 && runtime.state.confirmation_pending_sync);
+    committed_length=0;initialize_offline_runtime();
+    UiRequest revision={.kind=UI_REQUEST_SET_ROTATION_MODE,.guard_model=true,.expected_round=runtime.state.round,.expected_revision=runtime.state.revision,.value.rotation=ROTATION_RANDOM};
+    ++revision.expected_revision.number;unsigned before=writes;
+    assert(execute_physical(revision)==UI_SUBMIT_STALE && writes==before);
+    fail_commit=true;
+    assert(execute_physical((UiRequest){.kind=UI_REQUEST_SET_IMAGE_SECONDS,.value.seconds=43200})==UI_SUBMIT_UNAVAILABLE);
+    fail_commit=false;assert(runtime.store.uncertain);
+    committed_length=0;initialize_runtime();runtime.mesh_started=true;fake_mesh_coordinator=false;fake_mesh_connected=true;fake_mesh_result=MESH_PENDING;
+    UiRequest rotation={.kind=UI_REQUEST_SET_ROTATION_MODE,.value.rotation=ROTATION_RANDOM};
+    assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
+    assert(runtime.shared_pending);mesh_shared_result(&runtime,runtime.shared_id,MESH_SHARED_REJECTED);
+    ClockSample now=clock_sample(runtime.boot_domain);fail_ui_lock=true;
+    assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==-1 && deferred_calls==0 && final_shared_calls==0);
+    fail_ui_lock=false;publish_ui_owner(&runtime);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==0 && deferred_calls==1 && final_shared_calls==1 && ui_completion_order==2);
+    UiRequest done;UiSubmitResult result;assert(!display_mb_result(&display_mailbox,&done,&result));
+    assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);(void)take_owner_result(&done);
+    puts("Real queued confirm/domain/uncertain Store result and render lock miss -> deferred pending before final Mesh result -> no stuck slot PASS");
+}
+
+static void test_owner_snapshot(void)
+{
+    committed_length=0;initialize_runtime();publish_ui_owner(&runtime);
+    AppState state;LocalSettings local;ClockSample clock;
+    assert(read_ui_model(&runtime,&state,&local,&clock) && storage_ready(&runtime));
+    const ClockStyle old=local.clock_style;
+    LocalSettings wanted=runtime.local;wanted.clock_style=ANALOG;
+    assert(store_set_local(&runtime.store,&runtime.local,&wanted)==STORE_OK);
+    assert(read_ui_model(&runtime,&state,&local,&clock) && local.clock_style==old);
+    publish_ui_owner(&runtime);assert(read_ui_model(&runtime,&state,&local,&clock) && local.clock_style==ANALOG);
+    runtime.store.uncertain=true;
+    assert(storage_ready(&runtime));publish_ui_owner(&runtime);assert(!storage_ready(&runtime));
+#ifndef KATMED_TEST_PRE_COHERENCE
+    printf("Published owner POD snapshots PASS; sizeof UI snapshot=%zu request=%zu response=%zu intent=%zu\n",sizeof(ui_owner_snapshot),sizeof(KatmedConfigRequest),sizeof(KatmedConfigResponse),sizeof(UiRequest));
+#endif
+}
+
+#ifdef KATMED_TEST_EMERGENCY_UI
+extern void host_emergency_attach(const UiServices *services);
+extern void host_emergency_press(void);
+extern void host_emergency_duplicate_release(void);
+extern void host_emergency_invalid_press(void);
+extern const char *host_emergency_feedback(void);
+extern unsigned host_emergency_feedback_calls(void);
+extern unsigned host_emergency_observed_feedback(void);
+extern unsigned host_emergency_failed_feedback(void);
+extern unsigned host_emergency_ordinary_feedback(void);
+static void render_emergency_results(void)
+{
+    publish_ui_owner(&runtime);ClockSample now=clock_sample(runtime.boot_domain);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+}
+static void test_emergency_owner(void)
+{
+    const UiServices services={.context=&runtime,.submit=submit_ui_dispatch,.read_model=read_ui_model};
+    for(unsigned phase=0;phase<4;++phase){
+        committed_length=0;initialize_runtime();display_ui_publish(&runtime);
+        host_emergency_attach(&services);
+        assert(display_mailbox.state==0 && display_mailbox.emergency_pending==0 && display_mailbox.emergency_observed==0 && display_mailbox.emergency_failed==0);
+        const StoreRecord before=runtime.store.record;const AppState state=runtime.state;const unsigned before_writes=writes;
+        const UiRequest ordinary={.kind=UI_REQUEST_SET_CLOCK_STYLE,.value.clock_style=ANALOG};
+        if(phase){assert(services.submit(services.context,&ordinary)==UI_SUBMIT_QUEUED);}
+        if(phase==2){
+            emergency_processing_probe=true;display_ui_poll(&runtime);assert(!emergency_processing_probe);
+        }else{
+            if(phase==3)display_ui_poll(&runtime); /* completed but UI has not drained it */
+            assert(display_mailbox.state==(phase==0 ? 0u : phase==1 ? 1u : 3u));
+            for(unsigned i=0;i<3;++i)host_emergency_press();
+            assert(runtime.emergency_button_sequence==0 && display_mailbox.emergency_pending==3);
+            assert(!strcmp(host_emergency_feedback(),"Änderung vorgemerkt"));
+            host_emergency_duplicate_release();host_emergency_invalid_press();
+            assert(display_mailbox.emergency_pending==3); /* actual touch guard, no double release */
+            if(!phase)assert(services.submit(services.context,&ordinary)==UI_SUBMIT_QUEUED);
+            else assert(services.submit(services.context,&ordinary)==UI_SUBMIT_UNAVAILABLE);
+            display_ui_poll(&runtime);
+        }
+        assert(runtime.emergency_button_sequence==3 && display_mailbox.state==3 && display_mailbox.emergency_observed==3 && !display_mailbox.emergency_failed);
+        StoreRecord expected=before;expected.local.clock_style=ANALOG;
+        assert(writes==before_writes+1 && !memcmp(&expected,&runtime.store.record,sizeof(expected)) && !memcmp(&state,&runtime.state,sizeof(state)));
+        KatmedConfigRequest get={.operation=KATMED_CONFIG_HA_GET};KatmedConfigResponse response={0};config_execute(&runtime,&get,&response);
+        assert(response.status==KATMED_CONFIG_OK && response.ha.emergency_button_sequence==3);
+        unsigned feedbacks=host_emergency_feedback_calls();
+        if(phase==3){
+            fail_ui_lock=true;ClockSample now=clock_sample(runtime.boot_domain);
+            assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+            assert(display_mailbox.state==3 && display_mailbox.emergency_observed==3 && host_emergency_feedback_calls()==feedbacks);
+            fail_ui_lock=false;
+        }
+        render_emergency_results();
+        assert(display_mailbox.state==0 && display_mailbox.emergency_observed==0 && display_mailbox.emergency_failed==0);
+        assert(host_emergency_observed_feedback()==1 && host_emergency_ordinary_feedback()==1 && host_emergency_failed_feedback()==0);
+        assert(host_emergency_feedback_calls()==feedbacks+2 && !strcmp(host_emergency_feedback(),"Gespeichert"));
+        /* Ordinary result remains the final feedback; the emergency completion
+         * cannot steal its slot or falsely report an ordinary commit. */
+        display_ui_poll(&runtime);render_emergency_results();
+        assert(runtime.emergency_button_sequence==3 && writes==before_writes+1 && host_emergency_feedback_calls()==feedbacks+2);
+        printf("Actual touch/registered dispatch phase %u: 3 presses/HA sequence3; ordinary retained; typed UI completions consumed once\n",phase);
+    }
+    committed_length=0;initialize_runtime();display_ui_publish(&runtime);host_emergency_attach(&services);
+    const StoreRecord original=runtime.store.record;unsigned before=writes;
+    host_emergency_press();emergency_ui_poll(&runtime);assert(runtime.emergency_button_sequence==1);
+    runtime.reboot_required=true;host_emergency_press();emergency_ui_poll(&runtime);
+    assert(display_mailbox.emergency_observed==1 && display_mailbox.emergency_failed==1 && runtime.emergency_button_sequence==1 && writes==before);
+    render_emergency_results();assert(host_emergency_observed_feedback()==1 && host_emergency_failed_feedback()==1 && !strcmp(host_emergency_feedback(),"Speichern derzeit nicht verfügbar"));
+    runtime.reboot_required=false;runtime.store.uncertain=true;host_emergency_press();emergency_ui_poll(&runtime);
+    assert(runtime.emergency_button_sequence==2 && writes==before);render_emergency_results();
+    assert(!memcmp(&original,&runtime.store.record,sizeof(original)));
+    /* Synthetic arithmetic boundaries, not billions of physical presses.
+     * Preserve the original UINT32 sequence saturation without wrapping. A
+     * separate completion counter must not silently overflow or lose presses. */
+    runtime.emergency_button_sequence=UINT32_MAX-1;host_emergency_press();host_emergency_press();emergency_ui_poll(&runtime);
+    assert(runtime.emergency_button_sequence==UINT32_MAX);render_emergency_results();
+    DISPLAY_MB_LOCK(&display_mailbox);display_mailbox.emergency_pending=UINT64_MAX-1;DISPLAY_MB_UNLOCK(&display_mailbox);
+    host_emergency_press();assert(display_mailbox.emergency_pending==UINT64_MAX && !strcmp(host_emergency_feedback(),"Änderung vorgemerkt"));
+    host_emergency_press();assert(display_mailbox.emergency_pending==UINT64_MAX && !strcmp(host_emergency_feedback(),"Speichern derzeit nicht verfügbar"));
+    emergency_ui_poll(&runtime);assert(runtime.emergency_button_sequence==UINT32_MAX && display_mailbox.emergency_observed==UINT64_MAX);
+    host_emergency_press();assert(!display_mailbox.emergency_pending); /* capacity includes unconsumed completions */
+    render_emergency_results();host_emergency_press();emergency_ui_poll(&runtime);render_emergency_results();
+    assert(runtime.emergency_button_sequence==UINT32_MAX && !display_mailbox.emergency_pending && !display_mailbox.emergency_observed && !display_mailbox.emergency_failed && writes==before);
+    puts("Emergency owner: exact HA sequence, original uint32 limit, explicit counter-capacity failure, queued vs RAM-observed, reboot failure and unknown-Store independence PASS");
+}
+
+#endif
+
+static void setup_with_existing_manual_marker(KatmedConfigRequest *save)
+{
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    commit_then_unknown_on_write=0;probe_setup_marker=false;
+    fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+    fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
+    assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
+    assert(store_request_setup(&runtime.store)==STORE_OK);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    assert(accept_manual_clock(&runtime,"2026-10-23T12:00") &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
+    fake_microseconds+=1000000;
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && reply.setup.configured && reply.setup.setup_open);
+    *save=(KatmedConfigRequest){.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save->revision,sizeof(save->revision),"%s",reply.snapshot.revision);
+    save->setup.mode=STORE_NETWORK_OFFLINE;
+    snprintf(save->setup.local_datetime,sizeof(save->setup.local_datetime),"2026-10-23T14:25");
+}
+
+static void assert_sw_boot_skips_untrusted_wall(void)
+{
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store_ready && runtime.store.record.provision.configured &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_OFFLINE &&
+           ESP_RST_SW!=ESP_RST_POWERON);
+    /* Exercise the app_main software-boot trust condition with the retained RTC marker. */
+    if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready &&
+       runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
+        struct timeval wall;
+        assert(gettimeofday(&wall,NULL)==0);
+        assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),
+            (int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER));
+        ClockSample sample=clock_sample(runtime.boot_domain);
+        if(apply_time_sample(&runtime,&sample)) runtime.utc_source=3;
+    }
+    assert(!runtime.time.utc_known && runtime.utc_source==0);
+}
+
+static void test_setup_marker_rollback_failures(void)
+{
+    for (unsigned failure=0; failure<5; ++failure) {
+        KatmedConfigRequest save;
+        setup_with_existing_manual_marker(&save);
+        const AppState old_state=runtime.state;
+        const KatmedTime old_time=runtime.time;
+        const struct timeval old_wall=fake_wall;
+        const unsigned old_writes=writes, old_wall_sets=fake_wall_sets;
+        if (failure==1 || failure==2)
+            runtime.time_sequence=runtime.time_sequence_end; /* Force ID reservation failure. */
+        if (failure) fail_commit_on_write=writes+1;
+        if (failure==0) fail_wall_set_on=fake_wall_sets+1;
+        if (failure==2 || failure==4) fail_wall_set_on=fake_wall_sets+2;
+        probe_setup_marker=true;
+        KatmedConfigResponse reply={0};config_execute(&runtime,&save,&reply);
+        probe_setup_marker=false;fail_commit_on_write=0;fail_wall_set_on=0;
+        assert(reply.status==(failure==0 ? KATMED_CONFIG_TIME_UNAVAILABLE :
+               KATMED_CONFIG_COMMIT_UNKNOWN) &&
+               writes==old_writes+(failure ? 1u : 0u) &&
+               fake_wall_sets==old_wall_sets+(failure ? 2u : 1u) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               runtime.utc_source==3 && runtime.setup_ap && !runtime.reboot_required &&
+               manual_clock_marker==((failure==2 || failure==4) ? 0 : MANUAL_CLOCK_MARKER));
+        if (failure==2 || failure==4) {
+            assert(fake_wall.tv_sec!=old_wall.tv_sec);
+            assert_sw_boot_skips_untrusted_wall();
+        } else assert(fake_wall.tv_sec==old_wall.tv_sec);
+    }
+}
+
+static void test_setup_save_clock_transaction(void)
+{
+    for (unsigned variant=0; variant<2; ++variant) {
+        const uint8_t mode=variant ? STORE_NETWORK_MESH_ONLY : STORE_NETWORK_OFFLINE;
+        committed_length=0;fail_commit=false;fail_commit_on_write=0;
+        fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+        fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+        initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+        assert(start_runtime_network(&runtime) && runtime.setup_ap && fake_web_enabled);
+        KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+        KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && reply.setup.setup_open &&
+               !reply.setup.configured && reply.setup.clock_required);
+        KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+        save.setup.mode=mode;
+        snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+        if (mode==STORE_NETWORK_MESH_ONLY) {
+            save.setup.group_action=2;save.setup.group[0]=1;save.setup.secret[0]=2;
+        }
+        const StoreProvision old_provision=runtime.store.record.provision;
+        const AppState old_state=runtime.state;
+        const KatmedTime old_time=runtime.time;
+        const struct timeval old_wall=fake_wall;
+        const unsigned before=writes;
+        fail_wall_set_on=fake_wall_sets+1;
+        config_execute(&runtime,&save,&reply);fail_wall_set_on=0;
+        assert(reply.status==KATMED_CONFIG_TIME_UNAVAILABLE && writes==before &&
+               fake_wall_sets==1 && fake_wall.tv_sec==old_wall.tv_sec &&
+               !runtime.reboot_required && runtime.setup_ap &&
+               !memcmp(&runtime.store.record.provision,&old_provision,sizeof(old_provision)) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               manual_clock_marker==0 && runtime.utc_source==0);
+
+        /* Reject the nonpersistent TIME_SYNC event after settimeofday succeeds. */
+        runtime.state.has_time_sync=true;
+        runtime.state.last_time_sync=runtime.state.clock;
+        runtime.state.last_time_sync.utc_valid=true;
+        runtime.state.last_time_sync.utc_ms=INT64_C(1792758300000);
+        runtime.state.last_time_sync.quality=CLOCK_HOLDOVER;
+        runtime.state.last_time_sync_id=runtime.boot;
+        const AppState rejected_state=runtime.state;
+        const unsigned app_before=writes, wall_before=fake_wall_sets;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_TIME_UNAVAILABLE &&
+               writes==app_before+1 && fake_wall_sets==wall_before+2 &&
+               fake_wall.tv_sec==old_wall.tv_sec &&
+               !memcmp(&runtime.state,&rejected_state,sizeof(rejected_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               !runtime.store.record.provision.configured &&
+               !runtime.reboot_required && manual_clock_marker==0 && runtime.utc_source==0 &&
+               store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_OK);
+        runtime.state=old_state;
+        const unsigned stale_before=writes, stale_wall=fake_wall_sets;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_STALE && writes==stale_before &&
+               fake_wall_sets==stale_wall);
+        config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && !reply.setup.configured &&
+               reply.setup.clock_required);
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+
+        if (mode==STORE_NETWORK_MESH_ONLY) {
+            save.setup.group[0]=0;save.setup.secret[0]=0;
+            const unsigned rejected_before=writes, rejected_wall=fake_wall_sets;
+            config_execute(&runtime,&save,&reply);
+            assert(reply.status==KATMED_CONFIG_INVALID && writes==rejected_before &&
+                   fake_wall_sets==rejected_wall+2 && fake_wall.tv_sec==old_wall.tv_sec &&
+                   !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+                   !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+                   !runtime.store.record.provision.configured && !runtime.reboot_required &&
+                   manual_clock_marker==0 && runtime.utc_source==0);
+            fail_wall_set_on=fake_wall_sets+2;
+            config_execute(&runtime,&save,&reply);fail_wall_set_on=0;
+            assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN &&
+                   !runtime.store.record.provision.configured &&
+                   !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+                   !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+                   !runtime.reboot_required && manual_clock_marker==0 && runtime.utc_source==0);
+            fake_wall=old_wall; /* Simulate external recovery of the failed wall-clock rollback. */
+            save.setup.group[0]=1;save.setup.secret[0]=2;
+        }
+
+        /* The reserved ID is durable; only this setup write has an uncertain result. */
+        const unsigned commit_before=writes, commit_wall=fake_wall_sets;
+        fail_commit_on_write=writes+1;
+        config_execute(&runtime,&save,&reply);fail_commit_on_write=0;
+        assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==commit_before+1 &&
+               fake_wall_sets==commit_wall+2 && fake_wall.tv_sec==old_wall.tv_sec &&
+               !memcmp(&runtime.store.record.provision,&old_provision,sizeof(old_provision)) &&
+               !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+               !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+               !runtime.reboot_required && runtime.setup_ap &&
+               manual_clock_marker==0 && runtime.utc_source==0 &&
+               store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_UNAVAILABLE);
+
+        /* Reopen the committed blob after the uncertain result, then retry. */
+        initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+        assert(!runtime.store.record.provision.configured && manual_clock_marker==0 &&
+               !clock_sample(runtime.boot_domain).utc_valid);
+        assert(start_runtime_network(&runtime) && runtime.setup_ap && fake_web_enabled);
+        config_execute(&runtime,&get,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && reply.setup.setup_open &&
+               !reply.setup.configured && reply.setup.clock_required);
+        snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+               runtime.setup_ap && runtime.store.record.provision.configured &&
+               runtime.store.record.provision.network_mode==mode &&
+               runtime.utc_source==3 && manual_clock_marker==MANUAL_CLOCK_MARKER &&
+               clock_sample(runtime.boot_domain).quality==CLOCK_HOLDOVER);
+        if (mode==STORE_NETWORK_MESH_ONLY)
+            assert(runtime.store.record.provision.group[0]==1 &&
+                   runtime.store.record.provision.secret[0]==2);
+        runtime.reboot_required=false;
+        config_execute(&runtime,&save,&reply);
+        assert(reply.status==KATMED_CONFIG_STALE);
+    }
+    /* A configured group with synthetic shared data rejects a new binding. */
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    fake_microseconds=1000000;fake_wall=(struct timeval){.tv_sec=1600000000};
+    manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    runtime.store.record.shared.image_seconds=8u*3600u;
+    StoreProvision bound={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY,
+                          .group={1},.secret={2}};
+    assert(store_save_setup(&runtime.store,&bound)==STORE_OK);
+    assert(store_request_setup(&runtime.store)==STORE_OK);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && reply.setup.configured && reply.setup.setup_open);
+    KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_MESH_ONLY;save.setup.group_action=2;
+    save.setup.group[0]=3;save.setup.secret[0]=4;
+    snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+    const AppState prior_state=runtime.state;
+    const KatmedTime prior_time=runtime.time;
+    const struct timeval prior_wall=fake_wall;
+    const StoreProvision prior_provision=runtime.store.record.provision;
+    const unsigned bound_before=writes, bound_wall=fake_wall_sets;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_STALE && writes==bound_before+1 &&
+           fake_wall_sets==bound_wall+2 && fake_wall.tv_sec==prior_wall.tv_sec &&
+           !memcmp(&runtime.state,&prior_state,sizeof(prior_state)) &&
+           !memcmp(&runtime.time,&prior_time,sizeof(prior_time)) &&
+           !memcmp(&runtime.store.record.provision,&prior_provision,sizeof(prior_provision)) &&
+           runtime.store.record.bound_group[0]==1 &&
+           runtime.setup_ap && !runtime.reboot_required &&
+           manual_clock_marker==0 && runtime.utc_source==0 &&
+           store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_OK);
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store.record.provision.group[0]==1 &&
+           runtime.store.record.provision.secret[0]==2);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    config_execute(&runtime,&get,&reply);
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.group[0]=1;save.setup.secret[0]=2;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+           runtime.store.record.provision.group[0]==1 &&
+           runtime.store.record.provision.secret[0]==2 &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER);
+    /* Online setup retains its store-only path and does not set a manual clock. */
+    committed_length=0;fake_microseconds=1000000;manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK);
+    save=(KatmedConfigRequest){.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_ONLINE;save.setup.group_action=2;
+    save.setup.group[0]=1;save.setup.secret[0]=2;
+    snprintf(save.setup.ssid,sizeof(save.setup.ssid),"synthetic");
+    snprintf(save.setup.password,sizeof(save.setup.password),"test-only");
+    snprintf(save.setup.time_source,sizeof(save.setup.time_source),"time.test");
+    const unsigned online_wall=fake_wall_sets;
+    config_execute(&runtime,&save,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && runtime.reboot_required &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_ONLINE &&
+           runtime.store.record.wifi_profile_count==1 &&
+           fake_wall_sets==online_wall && !runtime.time.utc_known &&
+           manual_clock_marker==0 && runtime.utc_source==0);
+    puts("setup save clock transaction: offline/mesh failures, rollback, reopen, retry passed");
+}
+
+static void test_setup_commit_unknown_after_write(void)
+{
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    commit_then_unknown_on_write=0;probe_setup_marker=false;
+    fake_microseconds=1000000;fake_wall_sets=0;fail_wall_set_on=0;
+    fake_wall=(struct timeval){.tv_sec=1600000000};manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(start_runtime_network(&runtime) && runtime.setup_ap);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && !reply.setup.configured);
+    KatmedConfigRequest save={.operation=KATMED_CONFIG_SETUP_SAVE};
+    snprintf(save.revision,sizeof(save.revision),"%s",reply.snapshot.revision);
+    save.setup.mode=STORE_NETWORK_OFFLINE;
+    snprintf(save.setup.local_datetime,sizeof(save.setup.local_datetime),"2026-10-23T14:25");
+    const AppState old_state=runtime.state;
+    const KatmedTime old_time=runtime.time;
+    const struct timeval old_wall=fake_wall;
+    const unsigned before=writes;
+    commit_then_unknown_on_write=writes+2; /* ID reservation, then setup blob. */
+    probe_setup_marker=true;
+    config_execute(&runtime,&save,&reply);
+    probe_setup_marker=false;commit_then_unknown_on_write=0;
+    assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==before+2 &&
+           runtime.store.uncertain && !runtime.store.record.provision.configured &&
+           !runtime.reboot_required && runtime.setup_ap &&
+           !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+           !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+           fake_wall.tv_sec==old_wall.tv_sec && manual_clock_marker==0 &&
+           runtime.utc_source==0);
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    assert(runtime.store.record.provision.configured &&
+           runtime.store.record.provision.network_mode==STORE_NETWORK_OFFLINE &&
+           manual_clock_marker==0 && !runtime.time.utc_known);
+}
+
+static void test_independent_system_datetime(void)
+{
+    committed_length=0;fail_commit=false;fake_microseconds=1000000;fake_wall_sets=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    StoreProvision online={.configured=true,.network_mode=STORE_NETWORK_ONLINE,
+        .group={1},.secret={2},.ssid="synthetic",.ssid_length=9,
+        .password="test-only",.password_length=9,.time_source="time.test",.time_source_length=9};
+    assert(store_save_setup(&runtime.store,&online)==STORE_OK);
+    const StoreRecord original=runtime.store.record;
+    const uint32_t medication=runtime.state.settings.medication_seconds;
+    const uint32_t images=runtime.state.settings.image_seconds;
+    const unsigned shared_calls=fake_shared_calls,mesh_calls=fake_mesh_start_calls;
+    const unsigned ap_calls=setup_config_calls,web_calls=fake_web_policy_calls;
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && !reply.snapshot.system_datetime[0]);
+    KatmedConfigRequest set={.operation=KATMED_CONFIG_SAVE,.field=KATMED_CONFIG_SYSTEM_DATETIME};
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    const char *invalid[]={"2026-03-29T02:30","2026-10-25T02:30","2026-02-30T12:00","14:25"};
+    const unsigned before_invalid=writes;
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+        snprintf(set.value,sizeof(set.value),"%s",invalid[i]);
+        config_execute(&runtime,&set,&reply);
+        assert(reply.status==KATMED_CONFIG_INVALID && fake_wall_sets==0 && writes==before_invalid);
+    }
+    snprintf(set.value,sizeof(set.value),"2026-10-23T14:25");
+    config_execute(&runtime,&set,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && fake_wall_sets==1 &&
+           !strcmp(reply.snapshot.system_datetime,set.value) && writes>before_invalid);
+    assert(runtime.utc_source==3 && !time_shareable(&runtime) &&
+           clock_sample(runtime.boot_domain).quality==CLOCK_HOLDOVER);
+    const unsigned before_stale=writes;
+    config_execute(&runtime,&set,&reply);
+    assert(reply.status==KATMED_CONFIG_STALE && fake_wall_sets==1 && writes==before_stale);
+    fake_microseconds+=INT64_C(60000000);
+    config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && !strcmp(reply.snapshot.system_datetime,"2026-10-23T14:26"));
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    snprintf(set.value,sizeof(set.value),"2026-10-23T15:00");
+    config_execute(&runtime,&set,&reply);
+    assert(reply.status==KATMED_CONFIG_OK && fake_wall_sets==2);
+    config_execute(&runtime,&set,&reply);
+    assert(reply.status==KATMED_CONFIG_STALE && fake_wall_sets==2);
+    assert(!memcmp(&original.provision,&runtime.store.record.provision,sizeof(original.provision)) &&
+           !memcmp(original.wifi_profiles,runtime.store.record.wifi_profiles,sizeof(original.wifi_profiles)) &&
+           !memcmp(&original.local,&runtime.store.record.local,sizeof(original.local)) &&
+           !memcmp(&original.display,&runtime.store.record.display,sizeof(original.display)) &&
+           !memcmp(&original.last_confirmation,&runtime.store.record.last_confirmation,sizeof(original.last_confirmation)));
+    assert(runtime.state.start_reason==START_BOOT && runtime.state.alarm_active &&
+           !runtime.store.record.last_confirmation.valid &&
+           runtime.state.settings.medication_seconds==medication && runtime.state.settings.image_seconds==images);
+    assert(!runtime.reboot_required && !runtime.setup_ap && fake_shared_calls==shared_calls &&
+           fake_mesh_start_calls==mesh_calls && setup_config_calls==ap_calls && fake_web_policy_calls==web_calls);
+    config_execute(&runtime,&get,&reply);
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    snprintf(set.value,sizeof(set.value),"2026-10-23T16:00");
+    const KatmedTime previous=runtime.time;
+    const struct timeval previous_wall=fake_wall;
+    const unsigned failure_writes=writes, failure_wall_sets=fake_wall_sets;
+    const uint32_t failure_trace=runtime.store.backend_commit_failures;
+    fake_microseconds+=1000000;
+    runtime.time_sequence=runtime.time_sequence_end;
+    fail_commit=true;config_execute(&runtime,&set,&reply);fail_commit=false;
+    assert(reply.status==KATMED_CONFIG_INVALID && writes==failure_writes+1 &&
+           runtime.store.backend_commit_failures==failure_trace+1 &&
+           runtime.store.uncertain && fake_wall_sets==failure_wall_sets+2 &&
+           fake_wall.tv_sec==previous_wall.tv_sec &&
+           !memcmp(&previous,&runtime.time,sizeof(previous)) &&
+           manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
+    puts("independent system datetime: owner/CAS/getter/DST/failure/profile isolation passed; wall clock is fake");
+}
+
+static void test_independent_system_datetime_failed_rollback(void)
+{
+    KatmedConfigRequest setup_save;
+    setup_with_existing_manual_marker(&setup_save);
+    KatmedConfigRequest get={.operation=KATMED_CONFIG_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK);
+    KatmedConfigRequest set={.operation=KATMED_CONFIG_SAVE,
+                             .field=KATMED_CONFIG_SYSTEM_DATETIME};
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    snprintf(set.value,sizeof(set.value),"2026-10-23T16:00");
+    const AppState old_state=runtime.state;
+    const KatmedTime old_time=runtime.time;
+    const struct timeval old_wall=fake_wall;
+    const unsigned before=writes, before_wall=fake_wall_sets;
+    const uint32_t before_failures=runtime.store.backend_commit_failures;
+    runtime.time_sequence=runtime.time_sequence_end;
+    fail_commit_on_write=writes+1;
+    fail_wall_set_on=fake_wall_sets+2;
+    probe_setup_marker=true;
+    config_execute(&runtime,&set,&reply);
+    probe_setup_marker=false;fail_commit_on_write=0;fail_wall_set_on=0;
+    assert(reply.status==KATMED_CONFIG_INVALID && writes==before+1 &&
+           runtime.store.backend_commit_failures==before_failures+1 &&
+           runtime.store.uncertain && fake_wall_sets==before_wall+2 &&
+           fake_wall.tv_sec!=old_wall.tv_sec &&
+           !memcmp(&runtime.state,&old_state,sizeof(old_state)) &&
+           !memcmp(&runtime.time,&old_time,sizeof(old_time)) &&
+           manual_clock_marker==0 && runtime.utc_source==3);
+    assert_sw_boot_skips_untrusted_wall();
+}
+
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"system_datetime")){
+        test_independent_system_datetime();
+        test_independent_system_datetime_failed_rollback();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"setup_save_clock")){
+        test_setup_save_clock_transaction();
+        test_setup_marker_rollback_failures();
+        test_setup_commit_unknown_after_write();return 0;
+    }
+#ifdef KATMED_TEST_EMERGENCY_UI
+    if(argc==2 && !strcmp(argv[1],"emergency_owner")){test_emergency_owner();return 0;}
+#endif
+    if(argc==2 && !strcmp(argv[1],"owner_completion")){test_owner_domain_completion();return 0;}
+    if(argc==2 && !strncmp(argv[1],"physical_category_",18)){test_one_physical_category((unsigned)(argv[1][18]-'0'));return 0;}
+    if(argc==2 && !strcmp(argv[1],"physical_owners")){test_all_physical_owners();return 0;}
+    if(argc==2 && !strcmp(argv[1],"wifi_owner")){test_wifi_owner();return 0;}
+    if(argc==2 && !strcmp(argv[1],"owner_snapshot")){test_owner_snapshot();return 0;}
+    if(argc==2 && !strcmp(argv[1],"language_clock_owner")){return test_language_physical_clock();}
+    if(argc==2 && !strcmp(argv[1],"language_http_owner")){test_language_http_owner();return 0;}
+    if(argc==2 && !strcmp(argv[1],"language_owner")){test_language_app_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"boot_identity")){test_boot_factory_identity();return 0;}
     if(argc==2 && !strcmp(argv[1],"night_bridge")){test_display_app_loop_bridge();test_brightness_preview_bridge();test_boot_factory_identity();return 0;}
     if(argc==2 && !strcmp(argv[1],"night")){test_local_display_settings();return 0;}
@@ -758,10 +2175,34 @@ int main(int argc, char **argv)
     if (argc==2 && strcmp(argv[1],"offline_deadline")==0) {
         test_offline_manual_deadline_preserves_guards();return 0;
     }
+    if (argc==2 && strcmp(argv[1],"offline_deadline_restore")==0) {
+        test_offline_deadline_restore();return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_deadline_provenance")==0) {
+        test_offline_deadline_provenance();return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_after_mesh_follower")==0) {
+        test_offline_after_mesh(true);return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_after_mesh_root")==0) {
+        test_offline_after_mesh(false);return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_domain_transactions")==0) {
+        test_offline_domain_transactions();return 0;
+    }
+    if (argc==2 && strcmp(argv[1],"offline_domain_legacy")==0) {
+        test_offline_domain_legacy();return 0;
+    }
     assert(argc==1);
     test_offline_confirmations_do_not_fill_mesh_queue();
     test_offline_random_commits_without_mesh();
     test_offline_manual_deadline_preserves_guards();
+    test_offline_deadline_restore();
+    test_offline_deadline_provenance();
+    test_offline_after_mesh(true);
+    test_offline_after_mesh(false);
+    test_offline_domain_transactions();
+    test_offline_domain_legacy();
     Runtime setup={0};
     assert(start_setup_ap(&setup) && setup.setup_ap && setup_config_calls==1);
     test_runtime_setup_and_emergency();
@@ -816,6 +2257,7 @@ int main(int argc, char **argv)
     initialize_runtime(); // Actual decode and fresh boot identity, no reused timer.
     assert(runtime.state.alarm_active && runtime.state.start_reason==START_BOOT);
     assert(runtime.local.orientation==ORIENTATION_270 && runtime.local.clock_style==ANALOG);
+    publish_ui_owner(&runtime);
     assert(pending_confirmations(&runtime)==1 && storage_ready(&runtime));
     ClockSample historical={0};
     assert(historical_confirmation(&runtime,&historical));
@@ -853,6 +2295,7 @@ int main(int argc, char **argv)
     const AppState before_state=runtime.state;
     fake_microseconds+=1000000;
     assert(submit_due_confirm()==UI_SUBMIT_UNAVAILABLE);
+    publish_ui_owner(&runtime);
     assert(runtime.state.alarm_active==before_state.alarm_active &&
            runtime.state.round.ordinal==before_state.round.ordinal && !storage_ready(&runtime));
     /* Real board callback + Core + durable Store, with no authenticated peer.

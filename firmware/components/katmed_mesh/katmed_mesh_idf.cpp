@@ -15,6 +15,8 @@
 #include "esp_app_desc.h"
 #include "esp_bridge.h"
 #include "esp_event.h"
+#include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_mesh_lite.h"
 #include "esp_mesh_lite_espnow.h"
 #include "esp_netif.h"
@@ -22,6 +24,38 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+
+#if KATMED_VENDOR_IE_DIAG
+namespace {
+constexpr unsigned kVendorIeSampleLimit = 32;
+std::atomic<unsigned> vendor_ie_samples{0};
+std::atomic<bool> vendor_ie_start_logged{false};
+std::atomic<bool> sdk_state_logged{false};
+
+bool claim_vendor_ie_sample() {
+    unsigned count = vendor_ie_samples.load(std::memory_order_relaxed);
+    while (count < kVendorIeSampleLimit) {
+        if (vendor_ie_samples.compare_exchange_strong(count, count + 1,
+                std::memory_order_relaxed, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+}
+
+extern "C" esp_err_t __real_esp_wifi_set_vendor_ie(
+    bool enable, wifi_vendor_ie_type_t type, wifi_vendor_ie_id_t idx, const void *payload);
+
+extern "C" __attribute__((noinline)) esp_err_t __wrap_esp_wifi_set_vendor_ie(
+    bool enable, wifi_vendor_ie_type_t type, wifi_vendor_ie_id_t idx, const void *payload) {
+    void *caller = __builtin_extract_return_addr(__builtin_return_address(0));
+    const esp_err_t result = __real_esp_wifi_set_vendor_ie(enable, type, idx, payload);
+    /* Forward the opaque pointer unchanged; never inspect or log IE contents. */
+    if (claim_vendor_ie_sample())
+        ESP_LOGI("katmed_vendor_ie", "pc=%p enable=%u type=%u slot=%u rc=%d",
+                 caller, unsigned(enable), unsigned(type), unsigned(idx), int(result));
+    return result;
+}
+#endif
 
 /* Mesh-Lite 1.0.2 selects ESP-NOW v2 payloads with IDF 5.5.5 on both targets.
  * Fail the target build rather than truncate an authenticated snapshot. */
@@ -35,6 +69,7 @@ constexpr uint64_t kPendingIntervalMs=1000;
 constexpr uint64_t kSharedTimeoutMs=10000;
 constexpr uint64_t kRecoveryDiscoveryMs=5000;
 constexpr uint64_t kRecoveryLimitMs=10000;
+constexpr uint64_t kPeerRefreshMs=2*kStateIntervalMs;
 constexpr unsigned kRxQueue=3;
 constexpr unsigned kPendingBurst=3;
 constexpr uint64_t kIdBlock=256;
@@ -46,6 +81,12 @@ union ReceiveScratch {
     uint64_t name_page[89];
 };
 struct Candidate { StorePendingConfirm pending; uint64_t age_ms_at_send; };
+// Directed HELLO extensions preserve the ordinary payload and session envelope.
+enum HelloRefresh : uint8_t { HELLO_PLAIN=0, HELLO_CHALLENGE=1, HELLO_PROOF=2 };
+struct PeerRefresh {
+    uint8_t nonce[16]{}, proof[16]{};
+    uint64_t issued=0;
+};
 struct DiagnosticCounters {
     std::atomic<uint32_t> sdk_send_failures{0}, rx_queue_drops{0},
         observed_level_changes{0}, ip_got_transitions{0}, ip_lost_transitions{0},
@@ -74,6 +115,7 @@ struct Context {
     bool diagnostic_session_live=false;
     KatmedMeshSessions sessions{};
     MeshStatusState status{};
+    PeerRefresh peer_refresh[KATMED_MESH_PEERS]{};
     AppEvent shared_event{};
     uint64_t shared_since=0, last_state=0, last_pending=0;
     uint64_t next_id=0, remaining_ids=0;
@@ -102,6 +144,7 @@ uint64_t pending_admission[KATMED_MESH_PEERS]{};
 bool admission_verified[KATMED_MESH_PEERS]{};
 uint64_t greeting_id=0,greeting_until=0;
 void night_cancel();
+void night_forget_peer(unsigned,uint64_t);
 bool root();
 bool linked();
 void apply_hostname();
@@ -110,6 +153,7 @@ void ensure_root_name();
 bool names_enabled();
 void names_legacy_map(uint64_t);
 void names_reset_rights();
+void names_forget_peer(uint64_t);
 void names_activity(uint64_t,uint64_t);
 void names_hello(uint64_t,uint64_t);
 void names_frame(const KatmedMeshFrame &,uint64_t);
@@ -139,11 +183,19 @@ bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
     /* Mesh-Lite's connect API owns STA reconnect and parent selection. */
     if (disconnect_first) {
         ctx.wifi_switch_disconnect.store(true,std::memory_order_release);
-        if (esp_mesh_lite_disconnect()!=ESP_OK)
+        const esp_err_t result=esp_mesh_lite_disconnect();
+        if (result!=ESP_OK)
             ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
+        ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECT_RESULT uptime_ms=%llu result=%d",
+                 static_cast<unsigned long long>(esp_timer_get_time()/1000),static_cast<int>(result));
     }
-    if (!set_router_profile(priority)) return false;
+    const bool setup=set_router_profile(priority);
+    ESP_LOGI("katmed_net_event","schema=1 event=PROFILE_SETUP uptime_ms=%llu ok=%d",
+             static_cast<unsigned long long>(esp_timer_get_time()/1000),setup);
+    if (!setup) return false;
     esp_mesh_lite_connect();
+    ESP_LOGI("katmed_net_event","schema=1 event=CONNECT_CALLED uptime_ms=%llu",
+             static_cast<unsigned long long>(esp_timer_get_time()/1000));
     return true;
 }
 void bind_interaction(uint64_t now){
@@ -200,6 +252,7 @@ bool rekey(){
     const bool clock_valid=ctx.status.clock_valid;
     ctx.status=MeshStatusState{};ctx.status.now_ms=observed;
     ctx.status.clock_valid=clock_valid;ctx.status.started_ms=observed;
+    for(auto &peer:ctx.peer_refresh)peer=PeerRefresh{};
     ctx.pending_cursor=0;
     ctx.candidate_count=0;ctx.recovery_candidates=false;
     /* An ACK belongs to the old root session. Keep the original UI timeout
@@ -400,16 +453,53 @@ void send_time(const ClockSample *now){
     p64(f.payload,uint64_t(now->utc_ms));f.payload[8]=uint8_t(now->quality);
     f.payload_length=9;(void)send(f);
 }
-void send_hello(uint64_t recipient=0,const uint8_t *echo=nullptr){
+void send_hello(uint64_t recipient=0,const uint8_t *echo=nullptr,
+                HelloRefresh refresh=HELLO_PLAIN,const uint8_t *proof=nullptr){
     EventId id{};if(!next_event_id(id))return;
     auto f=frame_for(MESH_HELLO,id,recipient);
     uint8_t zero[16]{};
     uint8_t pending=0;
     if(store_get_status(ctx.services.store,nullptr,&pending,nullptr)!=STORE_OK)return;
-    if(katmed_mesh_encode_hello(echo?echo:zero,ctx.services.state->catalog_id,
+    if(!katmed_mesh_encode_hello(echo?echo:zero,ctx.services.state->catalog_id,
         esp_app_get_description()->version,pending,
         f.payload,sizeof(f.payload),&f.payload_length))
-        (void)send(f);
+        return;
+    if(refresh!=HELLO_PLAIN){
+        f.payload[f.payload_length++]=refresh;
+        std::memcpy(f.payload+f.payload_length,proof,16);
+        f.payload_length+=16;
+    }
+    (void)send(f);
+}
+bool refresh_fresh(const PeerRefresh &refresh,uint64_t now){
+    uint8_t zero[16]{};
+    return now>=refresh.issued&&now-refresh.issued<kPeerRefreshMs&&
+           std::memcmp(refresh.proof,zero,16)!=0;
+}
+void challenge_peer(unsigned index,const KatmedMeshFrame &frame,uint64_t now){
+    auto &refresh=ctx.peer_refresh[index];
+    if(!refresh_fresh(refresh,now)){
+        std::memcpy(refresh.nonce,frame.session_nonce,16);
+        esp_fill_random(refresh.proof,sizeof(refresh.proof));
+        refresh.issued=now;
+    }
+    if(refresh_fresh(refresh,now)&&std::memcmp(refresh.nonce,frame.session_nonce,16)==0)
+        send_hello(frame.sender,frame.session_nonce,HELLO_CHALLENGE,refresh.proof);
+}
+void forget_peer_state(unsigned index,uint64_t device){
+    ctx.peer_refresh[index]=PeerRefresh{};
+    ctx.status.peers[index]=MeshStatusPeer{};
+    for(unsigned i=0;i<KATMED_MESH_PEERS;++i)if(pending_admission[i]==device){
+        pending_admission[i]=0;admission_verified[i]=false;
+    }
+    unsigned kept=0;
+    for(unsigned i=0;i<ctx.candidate_count;++i)
+        if(ctx.candidates[i].pending.sender!=device)
+            ctx.candidates[kept++]=ctx.candidates[i];
+    ctx.candidate_count=uint8_t(kept);
+    interaction.forget_peer(device);
+    names_forget_peer(device);
+    night_forget_peer(index,device);
 }
 bool send_name_map(uint64_t destination){
     if(names_enabled())return false;
@@ -652,23 +742,45 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
     if(f.recipient!=0&&f.recipient!=ctx.services.store->record.device)return;
     if(f.sender==ctx.services.store->record.device)return;
     if(f.kind==MESH_HELLO){
+        if(f.payload_length<55)return;
+        const unsigned plain_length=54u+f.payload[52];
+        const bool extended=f.payload_length==plain_length+17u;
+        const unsigned decode_length=extended?plain_length:f.payload_length;
         uint8_t echo[16],advertised=0;bool catalog_mismatch=false;
-        if(!katmed_mesh_decode_hello(f.payload,f.payload_length,
+        if(!katmed_mesh_decode_hello(f.payload,decode_length,
            ctx.services.state->catalog_id,esp_app_get_description()->version,
            echo,&catalog_mismatch,&advertised))return;
-        if(std::memcmp(echo,ctx.sessions.local_nonce,16)==0&&
-           katmed_mesh_sessions_nonce_changed(&ctx.sessions,f.sender,f.session_nonce)){
-            /* A peer booted again. Rotate our challenge so an old HELLO
-             * echoing the former challenge cannot resurrect its old session. */
+        const int previous=status_peer(f.sender);
+        const bool echoed=std::memcmp(echo,ctx.sessions.local_nonce,16)==0;
+        const bool changed=previous>=0&&std::memcmp(ctx.sessions.peers[previous].nonce,f.session_nonce,16)!=0;
+        bool refreshed=false;
+        if(extended){
+            if(!echoed||!f.recipient||previous<0)return;
+            const uint8_t *proof=f.payload+plain_length+1;
+            if(f.payload[plain_length]==HELLO_CHALLENGE){
+                // Reply only to the currently authenticated, fresh coordinator.
+                uint8_t zero[16]{};
+                if(!root()&&!changed&&ctx.coordinator_device==f.sender&&fresh_hello(unsigned(previous))&&
+                   std::memcmp(proof,zero,16)!=0&&katmed_mesh_sessions_check(
+                       &ctx.sessions,f.sender,f.session_nonce,f.session_counter,true))
+                    send_hello(f.sender,f.session_nonce,HELLO_PROOF,proof);
+                return;
+            }
+            const auto &refresh=ctx.peer_refresh[previous];
+            if(f.payload[plain_length]!=HELLO_PROOF||!root()||!changed||
+               !refresh_fresh(refresh,now->monotonic_ms)||
+               std::memcmp(refresh.nonce,f.session_nonce,16)!=0||
+               std::memcmp(refresh.proof,proof,16)!=0)return;
+            refreshed=true;
+        }else if(echoed&&changed){
+            if(root()){challenge_peer(unsigned(previous),f,now->monotonic_ms);return;}
+            // A real coordinator session change still invalidates leaf state.
             if(!rekey()){katmed_mesh_stop();return;}
             send_hello();
             return;
         }
         if(names_expire(now->monotonic_ms)){send_hello(f.sender,f.session_nonce);return;}
-        bool already=false;
-        for(const auto &peer:ctx.sessions.peers)
-            if(peer.live&&peer.device==f.sender&&
-               std::memcmp(peer.nonce,f.session_nonce,16)==0){already=true;break;}
+        const bool already=previous>=0&&!changed;
         const bool verified=katmed_mesh_sessions_accept_hello(&ctx.sessions,
             f.sender,f.session_nonce,echo);
         if(!verified){
@@ -680,6 +792,7 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
         }
         if(!katmed_mesh_sessions_check(&ctx.sessions,f.sender,
                                        f.session_nonce,f.session_counter,true))return;
+        if(refreshed)forget_peer_state(unsigned(previous),f.sender);
         if(catalog_mismatch)
             ctx.services.state->catalog_mismatch=true;
         for(auto &peer:ctx.sessions.peers)
@@ -860,17 +973,27 @@ void ip_event(void *,esp_event_base_t base,int32_t id,void *){
             if(!ctx.has_ip)
                 saturating_increment(ctx.diagnostics.ip_got_transitions);
             ctx.has_ip=true;
+            ESP_LOGI("katmed_net_event","schema=1 event=GOT_IP uptime_ms=%llu",
+                     static_cast<unsigned long long>(esp_timer_get_time()/1000));
         }
         if(id==IP_EVENT_STA_LOST_IP){
             if(ctx.has_ip)
                 saturating_increment(ctx.diagnostics.ip_lost_transitions);
             ctx.has_ip=false;
+            ESP_LOGI("katmed_net_event","schema=1 event=LOST_IP uptime_ms=%llu",
+                     static_cast<unsigned long long>(esp_timer_get_time()/1000));
         }
     }
 }
-void wifi_event(void *,esp_event_base_t,int32_t id,void *) {
+void wifi_event(void *,esp_event_base_t,int32_t id,void *data) {
     if (id==WIFI_EVENT_STA_DISCONNECTED && ctx.started) {
-        if (ctx.wifi_switch_disconnect.exchange(false,std::memory_order_acq_rel)) return;
+        const bool explicit_disconnect=ctx.wifi_switch_disconnect.exchange(false,std::memory_order_acq_rel);
+        const auto *event=static_cast<const wifi_event_sta_disconnected_t *>(data);
+        ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECTED uptime_ms=%llu "
+                 "reason_valid=%d reason=%u explicit_disconnect=%d",
+                 static_cast<unsigned long long>(esp_timer_get_time()/1000),event!=nullptr,
+                 event?static_cast<unsigned>(event->reason):0u,explicit_disconnect);
+        if (explicit_disconnect) return;
         ctx.wifi_retry_pending.store(true,std::memory_order_release);
     }
 }
@@ -941,6 +1064,7 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
         return MESH_UNAVAILABLE;
     ctx.services=*services;ctx.provision=*provision;
     ctx.status=MeshStatusState{};
+    for(auto &peer:ctx.peer_refresh)peer=PeerRefresh{};
     mesh_history_open(&history,provision->group,services->store->scratch);
     if(mesh_history_add(&history,services->store->record.device))history.self_initial=services->store->record.device;
     mesh_history_commit(&history,services->store->scratch);
@@ -961,6 +1085,12 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
     config.vendor_id[0]=provision->group[1];config.vendor_id[1]=provision->group[2];
     config.max_node_number=8;config.join_mesh_ignore_router_status=true;
     config.join_mesh_without_configured_wifi=true;config.leaf_node=false;
+#if KATMED_VENDOR_IE_DIAG
+    if (!vendor_ie_start_logged.exchange(true, std::memory_order_relaxed))
+        ESP_LOGI("katmed_vendor_ie", "start ignore_router=%u without_wifi=%u leaf=%u max_nodes=%u",
+                 unsigned(config.join_mesh_ignore_router_status), unsigned(config.join_mesh_without_configured_wifi),
+                 unsigned(config.leaf_node), unsigned(config.max_node_number));
+#endif
     static constexpr char transport_ssid[]="Katmed_ESP_optout_nomap";
     static_assert(sizeof(transport_ssid)-1u==23u && sizeof(transport_ssid)<=sizeof(ctx.ap_ssid));
     std::memcpy(ctx.ap_ssid,transport_ssid,sizeof(transport_ssid));
@@ -1112,6 +1242,11 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
     const uint8_t next_priority=katmed_wifi_profile_reselect(
         disconnected,explicit_reconnect,static_cast<uint8_t>(ctx.wifi_profile_index+1u),
         profile_count);
+    if (disconnected || explicit_reconnect)
+        ESP_LOGI("katmed_net_event","schema=1 event=RECONNECT_SELECT uptime_ms=%llu "
+                 "explicit_reconnect=%d disconnect_trigger=%d selected=%d",
+                 static_cast<unsigned long long>(esp_timer_get_time()/1000),
+                 explicit_reconnect,disconnected,next_priority!=0);
     if (ctx.provision.network_mode==STORE_NETWORK_ONLINE && next_priority)
         (void)reconnect_router_profile(next_priority,explicit_reconnect);
     if(!ctx.status.clock_valid){ctx.status.clock_valid=true;ctx.status.started_ms=now->monotonic_ms;}
@@ -1122,6 +1257,20 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
         ctx.status.warning_until_ms=now->monotonic_ms+MESH_STATUS_FRESH_MS;
     ctx.status.observed_drops=drops;ctx.status.observed_sends=sends;
     const uint8_t level=esp_mesh_lite_get_level();
+#if KATMED_VENDOR_IE_DIAG
+    if (level >= ROOT && !sdk_state_logged.exchange(true, std::memory_order_relaxed)) {
+        esp_mesh_lite_networking_mode_t mode{};
+        const esp_err_t mode_rc = esp_mesh_lite_get_networking_mode(&mode);
+        const unsigned allowed = esp_mesh_lite_get_allowed_level();
+        const unsigned disallowed = esp_mesh_lite_get_disallowed_level();
+        const unsigned leaf = unsigned(esp_mesh_lite_is_leaf_node());
+        /* Sequential public getters, not an atomic core-state snapshot. The
+         * independent once flag is never reset by stop, rekey or mode error. */
+        ESP_LOGI("katmed_vendor_ie", "sdk_state mode_rc=%d mode=%u allowed=%u disallowed=%u leaf=%u level=%u",
+                 int(mode_rc), mode_rc == ESP_OK ? unsigned(mode) : 255u,
+                 allowed, disallowed, leaf, unsigned(level));
+    }
+#endif
     if(level!=ctx.last_level){
         ctx.last_level=level;
         saturating_increment(ctx.diagnostics.observed_level_changes);

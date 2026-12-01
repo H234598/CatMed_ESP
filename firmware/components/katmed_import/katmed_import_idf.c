@@ -6,6 +6,7 @@
 #include "sdkconfig.h"
 #include "katmed_web_import.h"
 #include "katmed_import_files_idf.h"
+#include <string.h>
 
 #if CONFIG_NVS_ENCRYPTION
 /* Factory MAC is the same read-only local identity used by boot_identity().
@@ -32,6 +33,14 @@ static KatmedImportRead read_blob(void *context, const char *ns, const char *key
         return KATMED_IMPORT_READ_ABSENT;
     if (err != ESP_OK) return KATMED_IMPORT_READ_ERROR;
     err = nvs_get_blob(handle, key, out, length);
+    /* A typed IDF read can report NOT_FOUND for a name with another type.
+     * The offline import must establish true absence before writing it. */
+    if (err == ESP_ERR_NVS_NOT_FOUND &&
+        strcmp(ns, "katmed") == 0 && strcmp(key, "offline_state") == 0) {
+        nvs_type_t type;
+        if (nvs_find_key(handle, key, &type) != ESP_ERR_NVS_NOT_FOUND)
+            err = ESP_FAIL;
+    }
     nvs_close(handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) return KATMED_IMPORT_READ_ABSENT;
     return err == ESP_OK ? KATMED_IMPORT_READ_OK : KATMED_IMPORT_READ_ERROR;

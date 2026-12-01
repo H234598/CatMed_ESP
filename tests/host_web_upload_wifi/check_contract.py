@@ -62,7 +62,15 @@ class RouteContractTests(unittest.TestCase):
         self.assertIn("reevaluate_priority", source)
         self.assertIn("legacy", header.lower())
         self.assertNotIn("httpd_resp_send(req, password", source)
-        self.assertNotIn("ESP_LOG", source)
+        approved_warnings = (
+            'ESP_LOGW("katmed_wifi", "get_failed stage=%u", failed_stage);',
+            'ESP_LOGW("katmed_wifi", "get_failed stage=%u", 4u);',
+        )
+        lines = [line.strip() for line in source.splitlines()]
+        for warning in approved_warnings:
+            self.assertEqual(lines.count(warning), 1)
+        other_lines = [line for line in lines if line not in approved_warnings]
+        self.assertNotIn("ESP_LOG", "\n".join(other_lines))
         # Credentials are parsed only for the atomic save callback, never copied
         # into the metadata GET representation.
         get_source = source[source.index("static esp_err_t wifi_get"):source.index("static bool read_body")]

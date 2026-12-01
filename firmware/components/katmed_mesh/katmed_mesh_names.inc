@@ -56,6 +56,13 @@ void names_reset_rights(){
     for(auto &p:name_peers)p=NamePeer{};
     names_round_bound=false;names_started=ctx.status.now_ms;
 }
+void names_forget_peer(uint64_t device){
+    if(auto *peer=name_peer(device))*peer=NamePeer{};
+    if(names_job_kind==1&&names_merge.active&&names_merge.source_device==device){
+        names_merge_cancel(&names_merge);
+        names_job_kind=0;names_merge_last=0;
+    }
+}
 void names_legacy_map(uint64_t device){if(names_bound&&!root()&&device==ctx.coordinator_device)names.error=NAMES_UNSUPPORTED;}
 void names_activity(uint64_t device,uint64_t now){
     if(!names_bound)return;

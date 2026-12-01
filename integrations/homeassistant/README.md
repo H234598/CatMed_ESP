@@ -1,15 +1,17 @@
 # Katmed ESP: local read-only Home Assistant adapter
 
-This is an implemented **HA-side candidate**, not an available feature of the
-currently installed firmware. `/api/ha/status` is the agreed planned contract from the firmware owner, awaiting
-its actual implementation and independent review. The current firmware has no such
-endpoint. Do not deploy this candidate expecting the existing device to work.
+This HA-side adapter targets firmware containing the v1 `GET /api/ha/status`
+endpoint. The firmware source in this tree registers that route and implements
+its authenticated snapshot handler; the firmware installed on any device has
+not been verified. Do not assume that an older or experimental device build
+contains this endpoint.
 An isolated Home Assistant Core 2026.10.2 lifecycle fixture passes; no live HA instance or device has been contacted.
 
 ## Scope
 
-Copy `custom_components/katmed_esp` to HA's `custom_components` only after the
-firmware contract and independent review are complete. Configure a literal device
+Copy `custom_components/katmed_esp` to HA's `custom_components` only for a
+device running compatible firmware with the v1 endpoint, an existing web
+password and a valid, trusted TLS certificate. Configure a literal device
 IPv4 address, its existing web password, and optionally the path of a trusted CA
 PEM file **inside HA's filesystem**. The existing web password must already have
 been set with the on-display setup code. This integration never performs first
@@ -43,10 +45,11 @@ and cannot guarantee every emergency click, exactly-once delivery or its exact
 time. This integration is not an emergency transport guarantee. No HA service,
 button or automation command sends a medication acknowledgment.
 
-## Agreed planned snapshot v1 (endpoint not implemented yet)
+## Firmware snapshot v1 (implemented in source; device response unverified)
 
-Authenticated `GET /api/ha/status`, JSON at most 4096 bytes. It must be a
-consistent read-only snapshot; it must not mutate Store or initiate an alarm.
+Authenticated `GET /api/ha/status`; the HA client accepts JSON responses of at
+most 4096 bytes. The firmware reads a snapshot through the existing main bridge
+without mutating Store or initiating an alarm.
 The response contains exactly:
 
 | Field | Meaning |
@@ -60,7 +63,7 @@ The response contains exactly:
 | `next_due` | UTC ISO8601 timestamp or null when unavailable |
 | `last_dose` | UTC ISO8601 timestamp or null when unavailable |
 | `last_dose_known` | boolean; false requires null `last_dose` |
-| `emergency_button_sequence` | integer 0..2^53-1, incremented once per accepted local emergency-menu click within a boot |
+| `emergency_button_sequence` | firmware uint32 counter, 0..2^32-1 per boot, saturated at its maximum; HA parser accepts exact JSON integers through 2^53-1 |
 
 No SSID, private group/key, medication history, certificate private material,
 firmware digest, IP diagnostics or mutable configuration is requested. The
@@ -71,7 +74,7 @@ when the status session expires; this never retries a medical write.
 
 ## Verification and remaining work
 
-Run only synthetic adapter tests:
+Run the synthetic adapter tests:
 
 ```
 python3 -B -m unittest discover -s tests/ha_integration -v
@@ -81,6 +84,21 @@ The tests exercise the actual parser, event cursor and async client using fake
 HTTP responses, including fragmented bodies, oversize/redirect rejection,
 strict identity/UTC/schema checks, cookie injection rejection and bounded auth
 renewal. They do not start HA, contact a host or trigger an automation.
+
+The existing host Web test also compiles the real `ha_status_get`, `utc_json`,
+response serializer and Main snapshot projection with pinned local cJSON and
+LVGL sources. It passes the resulting cJSON wire bytes to `Snapshot.parse` and
+keeps those bytes inside the test's temporary files. With a synthetic device
+identity and boot domain, it checks rejection before the Main owner, absence
+of a synthetic secret, no Store write from GET or emergency observation, a
+boot notice without a last dose and a Main-counted local emergency click:
+
+```
+python3 -B -m unittest discover -s tests/host_web_ui -p 'test_setup_time_source.py' -v
+```
+
+The host test stubs the request/session ingress and does not perform an HTTPS
+handshake, verify a real certificate or read an actual device response.
 
 The standard HA config flow, coordinator and entity modules are included.
 The actual loader, config-flow manager, seven entity platforms/states,
@@ -98,12 +116,12 @@ The fixture pins its expected Core version. The initial registry initialization
 error was test setup only. An actual compatibility correction renamed the
 reauth identity-mismatch translation key to `unique_id_mismatch`; the guard
 already rejected the different device. No other product behavior changed.
-The browser frontend, TLS handshake with a real device, actual firmware snapshot
-and external automation delivery remain untested. Independent nonauthor review
-is still required. No host packages were downgraded or changed, and no firmware
-build was run. The exclusive author paths are this
-folder and `tests/ha_integration/`; all firmware/shared endpoints belong to the
-main owner.
+The browser frontend, TLS handshake with a real device, actual device response
+and external automation delivery remain untested. The host wire test exercises
+the firmware HTTP JSON serializer with synthetic Main state; the fake-HTTP
+client tests and Main-only tests cover different boundaries. Independent
+nonauthor review and real device acceptance remain open. No host packages were
+downgraded or changed, and no firmware build was run.
 
 Official sources consulted:
 

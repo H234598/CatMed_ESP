@@ -1,0 +1,50 @@
+{
+  "component": "espressif/esp_lvgl_port",
+  "version": "2.9.0",
+  "origin": "ESP Component Registry; reviewed Katmed Command 143 diagnostic transfer",
+  "registry_component_hash": "d3c020b45c3dfc0d1706a83b63a1c34a6eb444a6e935f9afff79f92b7b94dcef",
+  "license": "Apache-2.0",
+  "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  "registry_inventory_sha256": "26efa00dfbb9c649d9a1fe526f5161f9fc9020f2cdbea51db0a990388ebac30e",
+  "prepared_inventory_sha256": "496a17204a1a22fbce275f37a1eddc941b63cf0a4ef4257f4c282ecf13c48096",
+  "adapter_sha256": "095dfcaaf81b4eb96ae7f5dc6a4a048639d143494fd15aecb30a416980b86109",
+  "base_patch": "esp-lvgl-port-2.9.0-spi-flush-error.patch",
+  "base_inventory_sha256": "7b075bb6506347bb7ccbbe3bbc6834fe0db644ad4cfe7db6c35cb1649cecd7cd",
+  "changes": {
+    "CMakeLists.txt": {
+      "registry_sha256": "22d7db501dea05c95d53dc6242985c4e146b1d497b44ec47e7c254960c7a6987",
+      "command143_sha256": "3ea27b3a312462b0b3bcd66565db80b771ddc68745a01566133c3235f20a1deb",
+      "prepared_sha256": "3ea27b3a312462b0b3bcd66565db80b771ddc68745a01566133c3235f20a1deb"
+    },
+    "CMakeLists_v2.txt": {
+      "registry_sha256": "7d4aed3113df5ecfb66000ab1fa11d41128527446a5e90fd4a1ed5525576375a",
+      "command143_sha256": "49cdd48f8917bbfd751bf3113633cd147582949a660c401f0d15a5f9238cd8ae",
+      "prepared_sha256": "49cdd48f8917bbfd751bf3113633cd147582949a660c401f0d15a5f9238cd8ae"
+    },
+    "src/lvgl9/esp_lvgl_port_disp.c": {
+      "registry_sha256": "4a1bcfd9088b6216ff33509dfc15c86886426d545012568e2f21f77239c3b0f0",
+      "command143_sha256": "192f9444fc8e9f48455b0f383668d788eff7ef555b68e900d15d160b4c204816",
+      "prepared_sha256": "9097d7a9c44da4316a5a32995865a3256197b3c072f52906303b77f6cdbd2a98"
+    },
+    "include/esp_lvgl_port_disp.h": {
+      "registry_sha256": "0938ac0f248c03bac10427baebe0c674a90eed90c64769d835d9947fadd73227",
+      "command143_sha256": "0938ac0f248c03bac10427baebe0c674a90eed90c64769d835d9947fadd73227",
+      "prepared_sha256": "6564f8b48f190c9aaf00a424f758622d6a887e671534bfcb6528752015b3261e"
+    },
+    "include/esp_lvgl_port_c3_alarm_probe.h": {
+      "registry_sha256": null,
+      "command143_sha256": "0ad75f17db251ce1e20f8a2ae8b7bded7e9380f46be365d49aebc6cc4533b8ec",
+      "prepared_sha256": "865dec6f989b03b5e7c3389ed13b740bb592738328d428f6f57b8cde26cd1055"
+    },
+    "priv_include/esp_lvgl_port_c3_alarm_probe_priv.h": {
+      "registry_sha256": null,
+      "command143_sha256": "ac06757d3e73ec787dd2ce3dcb00a0599edd7e09d3a3991c087323e282f09d5d",
+      "prepared_sha256": "a48c4dc7edec2cd787af4f07c14862cae3cbff0b5e293aae5d08d788a5ea0dca"
+    },
+    "src/lvgl9/esp_lvgl_port_c3_alarm_probe.c": {
+      "registry_sha256": null,
+      "command143_sha256": "0c73769beefc94d576f7ba5966beddb28d6ab8651c16340516b3a2c2d9cce017",
+      "prepared_sha256": "150bc2fa4b68a8e36ef154bbb0c7ecc3c322499c0a39043cb54c4076af45c667"
+    }
+  }
+}
