@@ -157,6 +157,7 @@ elif [[ "$mode" == host ]]; then
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_main/check_main_contact.sh
     bash tests/host_mesh/check_interaction.sh
     bash tests/host_mesh/check_admission.sh
+    python3 tests/host_mesh/check_vendor_ie_diag.py
     bash tests/host_store/check_store.sh
     bash tests/host_security/check.sh
     python3 tests/host_source_export/check.py
