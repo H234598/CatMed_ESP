@@ -26,6 +26,21 @@
 #include "freertos/queue.h"
 
 #if KATMED_VENDOR_IE_DIAG
+namespace {
+constexpr unsigned kVendorIeSampleLimit = 32;
+std::atomic<unsigned> vendor_ie_samples{0};
+std::atomic<bool> vendor_ie_start_logged{false};
+
+bool claim_vendor_ie_sample() {
+    unsigned count = vendor_ie_samples.load(std::memory_order_relaxed);
+    while (count < kVendorIeSampleLimit) {
+        if (vendor_ie_samples.compare_exchange_strong(count, count + 1,
+                std::memory_order_relaxed, std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+}
+
 extern "C" esp_err_t __real_esp_wifi_set_vendor_ie(
     bool enable, wifi_vendor_ie_type_t type, wifi_vendor_ie_id_t idx, const void *payload);
 
@@ -34,8 +49,9 @@ extern "C" __attribute__((noinline)) esp_err_t __wrap_esp_wifi_set_vendor_ie(
     void *caller = __builtin_extract_return_addr(__builtin_return_address(0));
     const esp_err_t result = __real_esp_wifi_set_vendor_ie(enable, type, idx, payload);
     /* Forward the opaque pointer unchanged; never inspect or log IE contents. */
-    ESP_LOGI("katmed_vendor_ie", "pc=%p enable=%u type=%u slot=%u rc=%d",
-             caller, unsigned(enable), unsigned(type), unsigned(idx), int(result));
+    if (claim_vendor_ie_sample())
+        ESP_LOGI("katmed_vendor_ie", "pc=%p enable=%u type=%u slot=%u rc=%d",
+                 caller, unsigned(enable), unsigned(type), unsigned(idx), int(result));
     return result;
 }
 #endif
@@ -1069,9 +1085,10 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
     config.max_node_number=8;config.join_mesh_ignore_router_status=true;
     config.join_mesh_without_configured_wifi=true;config.leaf_node=false;
 #if KATMED_VENDOR_IE_DIAG
-    ESP_LOGI("katmed_vendor_ie", "start ignore_router=%u without_wifi=%u leaf=%u max_nodes=%u",
-             unsigned(config.join_mesh_ignore_router_status), unsigned(config.join_mesh_without_configured_wifi),
-             unsigned(config.leaf_node), unsigned(config.max_node_number));
+    if (!vendor_ie_start_logged.exchange(true, std::memory_order_relaxed))
+        ESP_LOGI("katmed_vendor_ie", "start ignore_router=%u without_wifi=%u leaf=%u max_nodes=%u",
+                 unsigned(config.join_mesh_ignore_router_status), unsigned(config.join_mesh_without_configured_wifi),
+                 unsigned(config.leaf_node), unsigned(config.max_node_number));
 #endif
     static constexpr char transport_ssid[]="Katmed_ESP_optout_nomap";
     static_assert(sizeof(transport_ssid)-1u==23u && sizeof(transport_ssid)<=sizeof(ctx.ap_ssid));
