@@ -83,6 +83,14 @@ static void check_phase_pixels(Host *host, AppState *state, LocalSettings *local
         if (coalesce && i % 2 == 0) continue;
         memset(flush_starts_at_row, 0, sizeof(flush_starts_at_row));
         draw();
+        if (c3 && ((!coalesce && i % 4 == 2) || (coalesce && i % 4 == 3))) {
+            /* This request crossed the full endpoint. It must be presented
+             * first; only then may the unchanged same-time geometry follow. */
+            ui_render(state, local, ALARM, clock);
+            draw();
+            ui_render(state, local, ALARM, clock);
+            draw();
+        }
         const int top = c3 ? sample->c3_top : sample->c6_top;
         const int end = c3 ? sample->c3_end : sample->c6_end;
         /* The 16-line profile must split these transitions. With 80 lines,

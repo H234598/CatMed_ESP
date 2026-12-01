@@ -6,10 +6,10 @@
   "license": "Apache-2.0",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   "registry_inventory_sha256": "26efa00dfbb9c649d9a1fe526f5161f9fc9020f2cdbea51db0a990388ebac30e",
-  "prepared_inventory_sha256": "f6da7882c8be15019cc7eb62e344c74dde0bfd80485b151cffad9410c67f79b5",
+  "prepared_inventory_sha256": "fb030ffe141dacc3a317f0cd633bf84380d604f5fbae30e6334966a741e49e98",
   "adapter_sha256": "095dfcaaf81b4eb96ae7f5dc6a4a048639d143494fd15aecb30a416980b86109",
   "base_patch": "esp-lvgl-port-2.9.0-spi-flush-error.patch",
-  "base_inventory_sha256": "8fc85f191c414b4f5c2072946649499e0f48f77c71202bef2bee7e870ddf8eda",
+  "base_inventory_sha256": "aef58811d30f28ed9d866263ad7276215be38d7760f6ddf0c8730c1cb9fe68ae",
   "changes": {
     "CMakeLists.txt": {
       "registry_sha256": "22d7db501dea05c95d53dc6242985c4e146b1d497b44ec47e7c254960c7a6987",
@@ -24,7 +24,7 @@
     "src/lvgl9/esp_lvgl_port_disp.c": {
       "registry_sha256": "4a1bcfd9088b6216ff33509dfc15c86886426d545012568e2f21f77239c3b0f0",
       "command143_sha256": "192f9444fc8e9f48455b0f383668d788eff7ef555b68e900d15d160b4c204816",
-      "prepared_sha256": "bc5043faa968b5738323e383ac1e600c2a12e486124b2dda39a63813ee7a0600"
+      "prepared_sha256": "32484ed8d356d4d3036a6cf61c5341c3ad4fe1defbc9a16ddaeb72ebeb63fa89"
     },
     "include/esp_lvgl_port_disp.h": {
       "registry_sha256": "0938ac0f248c03bac10427baebe0c674a90eed90c64769d835d9947fadd73227",

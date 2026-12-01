@@ -195,6 +195,21 @@ static void sync_brightness_slider(void)
 }
 static bool display_time_edit(void){return ui.edit==EDIT_NIGHT_START || ui.edit==EDIT_NIGHT_END;}
 static BlinkMetricsState blink_metrics;
+/* Presentation debt is independent of coalesced model requests. Keep the
+ * next full/empty pair until LVGL actually renders it, without rebasing time. */
+static struct {
+    uint16_t last_phase, endpoints[2];
+    unsigned pending;
+    bool have_phase, selected, rendering;
+} alarm_presentation;
+
+static void alarm_endpoint(uint16_t phase)
+{
+    unsigned n = alarm_presentation.pending;
+    if (n < 2 && (!n || alarm_presentation.endpoints[n - 1] != phase))
+        alarm_presentation.endpoints[alarm_presentation.pending++] = phase;
+}
+
 
 static uint64_t metrics_now_us(void)
 {
@@ -212,6 +227,7 @@ static void display_metrics_event(lv_event_t *event)
     if (lv_event_get_target(event) != blink_metrics.display) return;
     switch (lv_event_get_code(event)) {
     case LV_EVENT_RENDER_START:
+        alarm_presentation.rendering = alarm_presentation.selected;
         if (blink_metrics.pending_changes == 0) break;
         blink_metrics.rendering = true;
         blink_metrics.render_started_us = metrics_now_us();
@@ -225,7 +241,7 @@ static void display_metrics_event(lv_event_t *event)
             if (probe_area && probe_area->x1 <= 5 && probe_area->x2 >= 5 &&
                 probe_area->y1 <= 90 && probe_area->y2 >= 90) {
                 AlarmAnimation probe_animation;
-                const bool eligible = ui.have_state && ui.view == ALARM &&
+                const bool eligible = !alarm_presentation.selected && ui.have_state && ui.view == ALARM &&
                     ui.state.alarm_active && ui.local.orientation == ORIENTATION_0 &&
                     app_alarm_animation(&ui.state, &ui.clock,
                                         &probe_animation) == APP_OK &&
@@ -282,6 +298,11 @@ static void display_metrics_event(lv_event_t *event)
         }
         break;
     case LV_EVENT_REFR_READY:
+        if (alarm_presentation.rendering && alarm_presentation.pending) {
+            --alarm_presentation.pending;
+            alarm_presentation.endpoints[0] = alarm_presentation.endpoints[1];
+        }
+        alarm_presentation.rendering = false;
         /* A visibility change on an inactive screen need not draw anything. */
         if (!blink_metrics.rendering) blink_metrics.pending_changes = 0;
         break;
@@ -300,6 +321,7 @@ static void watch_display(lv_display_t *display)
         lv_display_remove_event_cb_with_user_data(blink_metrics.display,
                                                    display_metrics_event, NULL);
     blink_metrics = (BlinkMetricsState){.display = display};
+    memset(&alarm_presentation, 0, sizeof(alarm_presentation));
     lv_display_add_event_cb(display, display_metrics_event, LV_EVENT_ALL, NULL);
 }
 
@@ -2812,7 +2834,8 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     const bool timed = state->alarm_active &&
         app_alarm_animation(state, clock, &animation) == APP_OK;
     const AlarmColor color = timed ? animation.color : ALARM_COLOR_BLUE;
-    if (!ui.alarm_color_shown || ui.shown_alarm_color != color) {
+    const bool color_changed = !ui.alarm_color_shown || ui.shown_alarm_color != color;
+    if (color_changed) {
         lv_color_t actual = alarm_color(color);
         lv_obj_set_style_bg_color(ui.alarm_bar, actual, 0);
         for (unsigned i = 0; i < ALARM_STRIPS; ++i)
@@ -2827,6 +2850,21 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     const int height = lv_obj_get_height(ui.alarm_bar);
     const bool c3_panel = lv_obj_get_width(ui.screen) == 240 &&
                           lv_obj_get_height(ui.screen) == 240;
+    if (!timed || !c3_panel || color_changed)
+        memset(&alarm_presentation, 0, sizeof(alarm_presentation));
+    if (timed && c3_panel) {
+        uint16_t phase = animation.phase_permyriad;
+        if (alarm_presentation.have_phase) {
+            uint16_t previous = alarm_presentation.last_phase;
+            bool wrapped = phase < previous;
+            if (previous < 5000u && (phase >= 5000u || wrapped)) alarm_endpoint(5000u);
+            if (wrapped) alarm_endpoint(0u);
+        }
+        alarm_presentation.last_phase = phase;
+        alarm_presentation.have_phase = true;
+        if (alarm_presentation.pending) animation.phase_permyriad = alarm_presentation.endpoints[0];
+        alarm_presentation.selected = alarm_presentation.pending != 0;
+    }
     unsigned fill = 0, erased = 0;
     if (timed) {
         if (animation.phase_permyriad < 5000u)
@@ -2887,6 +2925,8 @@ void ui_render(const AppState *state, const LocalSettings *local,
         ui.state.alarm_active && ui.state.start_reason != START_BOOT &&
         !state->alarm_active && state->has_last_confirmation &&
         same_round(ui.state.round, state->last_confirmed_round);
+    if (round_changed || alarm_started || !state->alarm_active)
+        memset(&alarm_presentation, 0, sizeof(alarm_presentation));
     if (round_changed && ui.touch_down) ui.reject_contact = true;
     if (round_changed) ui.morse_alarm_confirmed = false;
     if (remote_morse_confirmed) ui.morse_alarm_confirmed = true;

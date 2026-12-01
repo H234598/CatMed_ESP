@@ -16,7 +16,8 @@ def production_function(source: str, name: str) -> str:
 port, fixture = map(Path, sys.argv[1:])
 source = port.read_text()
 body = "\n\n".join(production_function(source, name) for name in
-                 ("lvgl_port_flush_io_ready_callback", "lvgl_port_flush_callback"))
+                 ("lvgl_port_flush_io_ready_callback", "lvgl_port_flush_callback",
+                  "lvgl_port_display_invalidate_callback"))
 marker = "/* INSERT PREPARED PORT FUNCTIONS */"
 template = fixture.read_text()
 if template.count(marker) != 1:

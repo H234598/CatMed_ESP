@@ -45,10 +45,33 @@ typedef struct {
     int current_rotation;
     SemaphoreHandle_t trans_sem;
     lvgl_port_rounder_cb_t rounder_cb;
+    lv_area_t retry_area;
+    bool retry_pending;
     struct { unsigned monochrome:1, swap_bytes:1, spi_flush_recovery:1, full_refresh:1, direct_mode:1, sw_rotate:1; } flags;
 } lvgl_port_display_ctx_t;
 
-struct Display { lvgl_port_display_ctx_t *driver_data; int ready, flushing, width, height; };
+struct Display { lvgl_port_display_ctx_t *driver_data; int ready, flushing, width, height; bool rendering; };
+typedef struct { void *user_data; void *param; int code; } lv_event_t;
+#define LV_EVENT_REFR_START 1
+#define LV_EVENT_REFR_REQUEST 2
+#define LVGL_PORT_EVENT_DISPLAY 1
+static unsigned retry_invalidations, retry_requests;
+static lv_area_t retry_invalidated_area;
+static void *lv_event_get_user_data(lv_event_t *event) { return event->user_data; }
+static void *lv_event_get_param(lv_event_t *event) { return event->param; }
+static int lv_event_get_code(lv_event_t *event) { return event->code; }
+static void lvgl_port_task_wake(int event, void *data) { (void)event; (void)data; }
+static void *lv_display_get_screen_active(lv_display_t *drv) { return drv; }
+static void lv_display_send_event(lv_display_t *drv, int code, void *param)
+{ (void)drv; (void)param; assert(code == LV_EVENT_REFR_REQUEST); ++retry_requests; }
+static void lv_obj_invalidate_area(void *screen, const lv_area_t *area);
+static void lv_area_join(lv_area_t *out, const lv_area_t *a, const lv_area_t *b)
+{
+    *out = (lv_area_t){a->x1 < b->x1 ? a->x1 : b->x1,
+                       a->y1 < b->y1 ? a->y1 : b->y1,
+                       a->x2 > b->x2 ? a->x2 : b->x2,
+                       a->y2 > b->y2 ? a->y2 : b->y2};
+}
 struct Io { int pending, drains, callbacks, probe_callbacks, drain_error; };
 struct Panel { struct Io *io; };
 static struct Io io;
@@ -58,6 +81,13 @@ static lvgl_port_display_ctx_t context;
 static uint8_t pixels[38400];
 static const char *TAG = "LVGL";
 static int mode, start_y, rows, draw_error_logs, drain_error_logs;
+static void lv_obj_invalidate_area(void *screen, const lv_area_t *area)
+{
+    assert(screen == &display && !display.rendering && !display.flushing && io.pending == 0);
+    ++retry_invalidations;
+    retry_invalidated_area = *area;
+}
+
 enum { DEFERRED, EARLY, REJECT, REJECT_SPLIT, DRAIN_FAIL, SPLIT_OK };
 
 #ifdef KATMED_TEST_REAL_ALARM_PROBE
@@ -197,6 +227,7 @@ static void one_case(int selected, int width)
     assert(display.ready == (int)(selected == EARLY || selected == REJECT || selected == REJECT_SPLIT));
     assert(io.drains == (int)failed);
     assert(draw_error_logs == (int)failed);
+    assert(context.retry_pending == (failed && selected != DRAIN_FAIL));
     assert(drain_error_logs == (int)(selected == DRAIN_FAIL));
 #if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
     assert(io.probe_callbacks == (int)(selected == EARLY));
@@ -242,10 +273,57 @@ static void non_spi_case(int type, bool marked, bool has_io)
     assert(display.flushing == (type != LVGL_PORT_DISP_TYPE_RGB));
     assert(io.drains == 0 && io.callbacks == 0 && io.pending == 0);
     assert(draw_error_logs == 0 && drain_error_logs == 0);
+    assert(!context.retry_pending);
+}
+
+static int lost_clear_retry(void)
+{
+    memset(&io, 0, sizeof(io)); memset(&display, 0, sizeof(display));
+    memset(&context, 0, sizeof(context)); memset(pixels, 0, sizeof(pixels));
+    retry_invalidations = retry_requests = 0;
+    context.disp_type = LVGL_PORT_DISP_TYPE_OTHER;
+    context.io_handle = &io; context.panel_handle = &panel;
+    context.flags.spi_flush_recovery = 1;
+    context.disp_drv = &display;
+    display.driver_data = &context; display.width = display.height = 240;
+    start_y = 80; rows = 8; mode = REJECT;
+    const lv_area_t area = {0, 80, 239, 87};
+    bool old_panel_band_present = true;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        display.flushing = 1; display.rendering = true;
+        lvgl_port_flush_callback(&display, &area, pixels);
+        assert(!display.flushing && io.pending == 0 && io.drains == (int)attempt + 1);
+        assert(retry_requests == attempt + 1);
+        assert(retry_invalidations == attempt && old_panel_band_present);
+        display.rendering = false;
+        lv_event_t next_refresh = {.user_data = &context, .code = LV_EVENT_REFR_START};
+        lvgl_port_display_invalidate_callback(&next_refresh);
+        if (retry_invalidations != attempt + 1) {
+            puts("lost_clear: drained_buffer_safe=1 panel_old_band=1 exact_retry_requested=0");
+            return 1;
+        }
+        assert(!memcmp(&retry_invalidated_area, &area, sizeof(area)));
+    }
+    /* The existing owner presents only the requested rectangle again. The
+     * fake transport accepts it; its final completion releases the same DMA. */
+    mode = DEFERRED; display.flushing = 1; display.rendering = true;
+    lvgl_port_flush_callback(&display, &retry_invalidated_area, pixels);
+    assert(io.pending == 1 && display.flushing && retry_invalidations == 2);
+    io.pending = 0; old_panel_band_present = false;
+    lvgl_port_flush_io_ready_callback(&io, NULL, &display);
+    display.rendering = false;
+    lv_event_t after_success = {.user_data = &context, .code = LV_EVENT_REFR_START};
+    lvgl_port_display_invalidate_callback(&after_success);
+    assert(!old_panel_band_present && retry_invalidations == 2 && !display.flushing);
+    puts("lost_clear: repeated_failure_safe=1 selective_retry_exact=1 accepted_clear_completed=1");
+    return 0;
 }
 
 int main(void)
 {
+#ifdef KATMED_TEST_RETRY_REPRODUCER
+    return lost_clear_retry();
+#endif
     for (int width = 240; width <= 320; width += 80) {
 #if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
         if (width != 240) continue;

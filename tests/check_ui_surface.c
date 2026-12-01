@@ -2426,6 +2426,14 @@ int main(int argc, char **argv)
             AlarmAnimation animation;
             assert(app_alarm_animation(&display_state, &clock, &animation) == APP_OK);
             ui_render(&display_state, &local, ALARM, &clock);
+            if (host.height == 240) {
+                /* Endpoint frames are presentation obligations. Complete them
+                 * before checking the unchanged same-time interval oracle. */
+                for (unsigned settle = 0; settle < 3; ++settle) {
+                    draw();
+                    ui_render(&display_state, &local, ALARM, &clock);
+                }
+            }
             lv_obj_update_layout(screen);
             int total_height = expected_end - expected_y;
             int edge = animation.phase_permyriad < 5000 ?

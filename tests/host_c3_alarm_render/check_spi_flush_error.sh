@@ -60,6 +60,11 @@ for variant in normal diagnostic; do
         cc -x c -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
             "${extra[@]}" - -o "${scratch}/check_spi_flush_error-${variant}"
     "${scratch}/check_spi_flush_error-${variant}"
+    python3 "${test_dir}/check_spi_flush_error.py" "${source}" "${test_dir}/check_spi_flush_error.c" |
+        cc -x c -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+            "${extra[@]}" -DKATMED_TEST_RETRY_REPRODUCER=1 - \
+            -o "${scratch}/check_spi_flush_retry-${variant}"
+    "${scratch}/check_spi_flush_retry-${variant}"
 done
 
 # Use the same prepared callback functions, this time with the real provider

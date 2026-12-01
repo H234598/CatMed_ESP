@@ -30,6 +30,7 @@ namespace {
 constexpr unsigned kVendorIeSampleLimit = 32;
 std::atomic<unsigned> vendor_ie_samples{0};
 std::atomic<bool> vendor_ie_start_logged{false};
+std::atomic<bool> sdk_state_logged{false};
 
 bool claim_vendor_ie_sample() {
     unsigned count = vendor_ie_samples.load(std::memory_order_relaxed);
@@ -1256,6 +1257,20 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
         ctx.status.warning_until_ms=now->monotonic_ms+MESH_STATUS_FRESH_MS;
     ctx.status.observed_drops=drops;ctx.status.observed_sends=sends;
     const uint8_t level=esp_mesh_lite_get_level();
+#if KATMED_VENDOR_IE_DIAG
+    if (level >= ROOT && !sdk_state_logged.exchange(true, std::memory_order_relaxed)) {
+        esp_mesh_lite_networking_mode_t mode{};
+        const esp_err_t mode_rc = esp_mesh_lite_get_networking_mode(&mode);
+        const unsigned allowed = esp_mesh_lite_get_allowed_level();
+        const unsigned disallowed = esp_mesh_lite_get_disallowed_level();
+        const unsigned leaf = unsigned(esp_mesh_lite_is_leaf_node());
+        /* Sequential public getters, not an atomic core-state snapshot. The
+         * independent once flag is never reset by stop, rekey or mode error. */
+        ESP_LOGI("katmed_vendor_ie", "sdk_state mode_rc=%d mode=%u allowed=%u disallowed=%u leaf=%u level=%u",
+                 int(mode_rc), mode_rc == ESP_OK ? unsigned(mode) : 255u,
+                 allowed, disallowed, leaf, unsigned(level));
+    }
+#endif
     if(level!=ctx.last_level){
         ctx.last_level=level;
         saturating_increment(ctx.diagnostics.observed_level_changes);
