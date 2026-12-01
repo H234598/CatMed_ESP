@@ -21,7 +21,15 @@
          unsigned int direct_mode: 1; /*!< 1: Use screen-sized buffers and draw to absolute coordinates */
 --- a/src/lvgl9/esp_lvgl_port_disp.c
 +++ b/src/lvgl9/esp_lvgl_port_disp.c
-@@ -73,6 +73,7 @@
+@@ -67,12 +67,15 @@
+     lv_display_rotation_t     current_rotation;
+     SemaphoreHandle_t         trans_sem;      /* Idle transfer mutex */
+     lvgl_port_rounder_cb_t    rounder_cb;     /* Rounder callback for display area */
++    lv_area_t                 retry_area;    /* Owner-only failed logical-region bounds */
++    bool                      retry_pending;
+ #if LVGL_PORT_PPA
+     lvgl_port_ppa_handle_t    ppa_handle;
+ #endif //LVGL_PORT_PPA
      struct {
          unsigned int monochrome: 1;  /* True, if display is monochrome and using 1bit for 1px */
          unsigned int swap_bytes: 1;  /* Swap bytes in RGB656 (16-bit) before send to LCD driver */
@@ -29,7 +37,7 @@
          unsigned int full_refresh: 1;   /* Always make the whole screen redrawn */
          unsigned int direct_mode: 1;    /* Use screen-sized buffers and draw to absolute coordinates */
          unsigned int sw_rotate: 1;    /* Use software rotation (slower) or PPA if available */
-@@ -340,6 +341,7 @@
+@@ -340,6 +343,7 @@
      disp_ctx->rotation.mirror_y = disp_cfg->rotation.mirror_y;
      disp_ctx->flags.swap_bytes = disp_cfg->flags.swap_bytes;
      disp_ctx->flags.sw_rotate = disp_cfg->flags.sw_rotate;
@@ -37,7 +45,7 @@
      disp_ctx->current_rotation = LV_DISPLAY_ROTATION_0;
      disp_ctx->rounder_cb = disp_cfg->rounder_cb;
  
-@@ -446,6 +448,13 @@
+@@ -446,6 +450,13 @@
      lv_display_add_event_cb(disp, lvgl_port_disp_size_update_callback, LV_EVENT_RESOLUTION_CHANGED, disp_ctx);
      lv_display_add_event_cb(disp, lvgl_port_display_invalidate_callback, LV_EVENT_INVALIDATE_AREA, disp_ctx);
      lv_display_add_event_cb(disp, lvgl_port_display_invalidate_callback, LV_EVENT_REFR_REQUEST, disp_ctx);
@@ -51,7 +59,7 @@
  
      lv_display_set_driver_data(disp, disp_ctx);
      disp_ctx->disp_drv = disp;
-@@ -671,6 +680,7 @@
+@@ -671,6 +682,7 @@
      assert(color_map != NULL);
      lvgl_port_display_ctx_t *disp_ctx = (lvgl_port_display_ctx_t *)lv_display_get_driver_data(drv);
      assert(disp_ctx != NULL);
@@ -59,7 +67,7 @@
  
      int offsetx1 = area->x1;
      int offsetx2 = area->x2;
-@@ -755,7 +765,29 @@
+@@ -755,7 +767,29 @@
              xSemaphoreTake(disp_ctx->trans_sem, portMAX_DELAY);
          }
      } else {
@@ -90,7 +98,7 @@
      }
  
      if (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_RGB || (disp_ctx->disp_type == LVGL_PORT_DISP_TYPE_DSI
-@@ -821,6 +853,11 @@
+@@ -821,6 +855,11 @@
  {
      lvgl_port_display_ctx_t *disp_ctx = (lvgl_port_display_ctx_t *)lv_event_get_user_data(e);
      lv_area_t *area = (lv_area_t *)lv_event_get_param(e);

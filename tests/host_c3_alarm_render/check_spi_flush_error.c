@@ -33,22 +33,8 @@ typedef void (*lvgl_port_rounder_cb_t)(lv_area_t *);
 typedef int lvgl_port_disp_type_t;
 typedef struct { bool swap_xy, mirror_x, mirror_y; } lvgl_port_rotation_cfg_t;
 
-typedef struct {
-    lvgl_port_disp_type_t disp_type;
-    esp_lcd_panel_io_handle_t io_handle;
-    esp_lcd_panel_handle_t panel_handle;
-    esp_lcd_panel_handle_t control_handle;
-    lvgl_port_rotation_cfg_t rotation;
-    lv_color_t *draw_buffs[3];
-    uint8_t *oled_buffer;
-    lv_display_t *disp_drv;
-    int current_rotation;
-    SemaphoreHandle_t trans_sem;
-    lvgl_port_rounder_cb_t rounder_cb;
-    lv_area_t retry_area;
-    bool retry_pending;
-    struct { unsigned monochrome:1, swap_bytes:1, spi_flush_recovery:1, full_refresh:1, direct_mode:1, sw_rotate:1; } flags;
-} lvgl_port_display_ctx_t;
+typedef int lv_display_rotation_t;
+/* INSERT PREPARED PORT CONTEXT */
 
 struct Display { lvgl_port_display_ctx_t *driver_data; int ready, flushing, width, height; bool rendering; };
 typedef struct { void *user_data; void *param; int code; } lv_event_t;

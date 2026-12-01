@@ -76,3 +76,6 @@ for stage in 3 2 1 0; do
         done
     done
 done
+
+# A retry-only refresh must not acknowledge an endpoint never selected by UI.
+"${build_dir}/check_alarm_endpoints" debt

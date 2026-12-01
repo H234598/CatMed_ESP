@@ -200,7 +200,7 @@ static BlinkMetricsState blink_metrics;
 static struct {
     uint16_t last_phase, endpoints[2];
     unsigned pending;
-    bool have_phase, selected, rendering;
+    bool have_phase, selected, rendering, debt_selected;
 } alarm_presentation;
 
 static void alarm_endpoint(uint16_t phase)
@@ -227,7 +227,7 @@ static void display_metrics_event(lv_event_t *event)
     if (lv_event_get_target(event) != blink_metrics.display) return;
     switch (lv_event_get_code(event)) {
     case LV_EVENT_RENDER_START:
-        alarm_presentation.rendering = alarm_presentation.selected;
+        alarm_presentation.rendering = alarm_presentation.debt_selected;
         if (blink_metrics.pending_changes == 0) break;
         blink_metrics.rendering = true;
         blink_metrics.render_started_us = metrics_now_us();
@@ -301,6 +301,7 @@ static void display_metrics_event(lv_event_t *event)
         if (alarm_presentation.rendering && alarm_presentation.pending) {
             --alarm_presentation.pending;
             alarm_presentation.endpoints[0] = alarm_presentation.endpoints[1];
+            alarm_presentation.debt_selected = false;
         }
         alarm_presentation.rendering = false;
         /* A visibility change on an inactive screen need not draw anything. */
@@ -2864,6 +2865,7 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
         alarm_presentation.have_phase = true;
         if (alarm_presentation.pending) animation.phase_permyriad = alarm_presentation.endpoints[0];
         alarm_presentation.selected = alarm_presentation.pending != 0;
+        alarm_presentation.debt_selected = alarm_presentation.selected;
     }
     unsigned fill = 0, erased = 0;
     if (timed) {
