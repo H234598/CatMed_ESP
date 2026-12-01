@@ -306,19 +306,28 @@ int main(int argc, char **argv)
     memcpy(baseline, host.frame, count * sizeof(*baseline));
     const int top = host.height == 240 ? 30 : host.height == 320 ? 40 : 22;
     const int end = host.height == 240 ? 210 : host.height == 320 ? 280 : 151;
-    /* Hand-selected full/partial/full/erase/full phases. Yellow's rational
-     * 1.5x clock and red's 2Hz ramp endpoint yield full pixel coverage at
-     * the stated samples (4998/5001 and4992 respectively). */
+    /* Blue/yellow coalesce an owed clear before frame 2. Red starts just
+     * below the half-cycle: its wrap owes full then clear, so frame 2 must
+     * present full and frame 4 clear. Other layouts keep direct geometry. */
     const uint64_t ages[][5] = {
         {1300,2750,3900,4450,6500},
         {1803800,1804800,1805533,1805967,1807267},
         {7200365,7200665,7200865,7200990,7201365}
     };
     const uint32_t colors[] = {0x1565c0,0xffc107,0xd50000};
+    const uint16_t phases[][5] = {
+        {5000,576,5000,7115,5000},
+        {5000,769,4998,7501,5001},
+        {4992,992,4992,7492,4992}
+    };
+    const unsigned clear_frames[] = {2,2,4};
     int result=0;
     for(unsigned stage=0;stage<3;++stage) {
         for(unsigned frame=0;frame<5;++frame) {
             clock.monotonic_ms=1000+ages[stage][frame];
+            AlarmAnimation animation;
+            assert(app_alarm_animation(&state,&clock,&animation)==APP_OK);
+            assert(animation.phase_permyriad==phases[stage][frame]);
             ui_render(&state,&local,ALARM,&clock);
             /* Native setters queue layout. Multiple legitimate model
              * updates may be coalesced before the next renderer runs. */
@@ -330,14 +339,16 @@ int main(int argc, char **argv)
             assert(pack_reads==0); /* A refresh must not reopen/redecode the JPEG per DMA slice. */
             lv_obj_t *bar=find_alarm_bar(lv_screen_active());assert(bar);
             assert(lv_color_eq(lv_obj_get_style_bg_color(bar,0),lv_color_hex(colors[stage])));
+            const bool clear_endpoint = host.width == 240 && host.height == 240 &&
+                                        frame == clear_frames[stage];
             unsigned holes=0,leaked=0;
             for(int y=0;y<host.height;++y) {
                 bool changed=host.frame[y*host.width+5]!=baseline[y*host.width+5];
-                if(y>=top && y<end && !changed) ++holes;
+                if(y>=top && y<end && changed == clear_endpoint) ++holes;
                 if((y<top || y>=end) && changed) ++leaked;
             }
-            printf("stage=%u frame=%u full_height=%d missing_rows=%u outside_rows=%u\n",
-                   stage,frame,end-top,holes,leaked);
+            printf("stage=%u frame=%u expected_height=%d mismatched_rows=%u outside_rows=%u\n",
+                   stage,frame,clear_endpoint ? 0 : end-top,holes,leaked);
             if(holes||leaked) result=1;
             /* The normal partial output must equal a fresh rasterization;
              * force-invalidation is a test oracle, never a production fix. */
