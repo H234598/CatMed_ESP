@@ -25,6 +25,21 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
+#if KATMED_VENDOR_IE_DIAG
+extern "C" esp_err_t __real_esp_wifi_set_vendor_ie(
+    bool enable, wifi_vendor_ie_type_t type, wifi_vendor_ie_id_t idx, const void *payload);
+
+extern "C" __attribute__((noinline)) esp_err_t __wrap_esp_wifi_set_vendor_ie(
+    bool enable, wifi_vendor_ie_type_t type, wifi_vendor_ie_id_t idx, const void *payload) {
+    void *caller = __builtin_extract_return_addr(__builtin_return_address(0));
+    const esp_err_t result = __real_esp_wifi_set_vendor_ie(enable, type, idx, payload);
+    /* Forward the opaque pointer unchanged; never inspect or log IE contents. */
+    ESP_LOGI("katmed_vendor_ie", "pc=%p enable=%u type=%u slot=%u rc=%d",
+             caller, unsigned(enable), unsigned(type), unsigned(idx), int(result));
+    return result;
+}
+#endif
+
 /* Mesh-Lite 1.0.2 selects ESP-NOW v2 payloads with IDF 5.5.5 on both targets.
  * Fail the target build rather than truncate an authenticated snapshot. */
 static_assert(KATMED_MESH_WIRE_MAX < ESPNOW_PAYLOAD_MAX_LEN,
@@ -1053,6 +1068,11 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
     config.vendor_id[0]=provision->group[1];config.vendor_id[1]=provision->group[2];
     config.max_node_number=8;config.join_mesh_ignore_router_status=true;
     config.join_mesh_without_configured_wifi=true;config.leaf_node=false;
+#if KATMED_VENDOR_IE_DIAG
+    ESP_LOGI("katmed_vendor_ie", "start ignore_router=%u without_wifi=%u leaf=%u max_nodes=%u",
+             unsigned(config.join_mesh_ignore_router_status), unsigned(config.join_mesh_without_configured_wifi),
+             unsigned(config.leaf_node), unsigned(config.max_node_number));
+#endif
     static constexpr char transport_ssid[]="Katmed_ESP_optout_nomap";
     static_assert(sizeof(transport_ssid)-1u==23u && sizeof(transport_ssid)<=sizeof(ctx.ap_ssid));
     std::memcpy(ctx.ap_ssid,transport_ssid,sizeof(transport_ssid));
