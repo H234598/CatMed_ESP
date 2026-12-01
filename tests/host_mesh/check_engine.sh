@@ -39,6 +39,12 @@ fi
 "$out" night_factory_reset_epoch
 "$out" night_refresh_same_epoch
 "$out" night_refresh_inflight
+"$out" rejoin_names_barrier
+"$out" rejoin_names_merge_source
+"$out" rejoin_names_merge_other
+"$out" rejoin_morse_owner_a
+"$out" rejoin_morse_owner_b
+"$out" rejoin_night_origin
 "$out" night_leaf
 "$out" night_leaf_late_unknown
 "$out" night_leaf_late_known

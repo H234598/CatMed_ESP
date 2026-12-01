@@ -295,6 +295,7 @@ int main(int argc,char **argv){
         assert(startup_samples.size()==3 && mesh_starts==1);return 0;
     }
     assert(startup_samples.empty()); /* Optional callback absent on existing paths. */
+    #include "check_rejoin_consumers.inc"
     if(network_case){
         assert(registered.size()==3);level=ROOT;network_calls.clear();network_logs.clear();
         katmed_mesh_poll(&now);assert(network_calls.empty());
