@@ -8,6 +8,12 @@ test_dir="${repo_dir}/tests/host_c3_alarm_render"
 export TMPDIR="${scratch}"
 export PYTHONDONTWRITEBYTECODE=1
 test -d "${prepared}"
+# Check every new retry API against its real public declaration before the
+# owner/transport fake. A fixture-only helper must never mask a private API.
+lvgl_source=${KATMED_HOST_LVGL_SOURCE:-$(dirname -- "$prepared")/lvgl__lvgl}
+cc -std=c11 -Wall -Wextra -Werror -fsyntax-only \
+    -DLV_CONF_INCLUDE_SIMPLE -I "${repo_dir}/firmware/components/katmed_images/host" \
+    -I "$lvgl_source" "${test_dir}/check_spi_retry_api.c"
 if [[ -e "${scratch}/normal" || -e "${scratch}/diagnostic" ]]; then
     echo "A fresh task-private host scratch is required" >&2
     exit 2

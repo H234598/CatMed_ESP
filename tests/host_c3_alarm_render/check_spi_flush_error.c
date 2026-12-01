@@ -24,6 +24,10 @@ typedef int esp_err_t;
 typedef int lv_color_format_t;
 typedef struct { int x1, y1, x2, y2; } lv_area_t;
 typedef struct Display lv_display_t;
+typedef struct Display lv_obj_t;
+typedef int lv_result_t;
+typedef int lv_event_code_t;
+#define LV_RESULT_OK 1
 typedef struct Io *esp_lcd_panel_io_handle_t;
 typedef struct Panel *esp_lcd_panel_handle_t;
 typedef struct { int unused; } esp_lcd_panel_io_event_data_t;
@@ -45,12 +49,12 @@ static unsigned retry_invalidations, retry_requests;
 static lv_area_t retry_invalidated_area;
 static void *lv_event_get_user_data(lv_event_t *event) { return event->user_data; }
 static void *lv_event_get_param(lv_event_t *event) { return event->param; }
-static int lv_event_get_code(lv_event_t *event) { return event->code; }
+static lv_event_code_t lv_event_get_code(lv_event_t *event) { return event->code; }
 static void lvgl_port_task_wake(int event, void *data) { (void)event; (void)data; }
-static void *lv_display_get_screen_active(lv_display_t *drv) { return drv; }
-static void lv_display_send_event(lv_display_t *drv, int code, void *param)
-{ (void)drv; (void)param; assert(code == LV_EVENT_REFR_REQUEST); ++retry_requests; }
-static void lv_obj_invalidate_area(void *screen, const lv_area_t *area);
+static lv_obj_t *lv_display_get_screen_active(lv_display_t *drv) { return drv; }
+static lv_result_t lv_display_send_event(lv_display_t *drv, lv_event_code_t code, void *param)
+{ (void)drv; (void)param; assert(code == LV_EVENT_REFR_REQUEST); ++retry_requests; return LV_RESULT_OK; }
+static lv_result_t lv_obj_invalidate_area(const lv_obj_t *screen, const lv_area_t *area);
 struct Io { int pending, drains, callbacks, probe_callbacks, drain_error; };
 struct Panel { struct Io *io; };
 static struct Io io;
@@ -60,11 +64,12 @@ static lvgl_port_display_ctx_t context;
 static uint8_t pixels[38400];
 static const char *TAG = "LVGL";
 static int mode, start_y, rows, draw_error_logs, drain_error_logs;
-static void lv_obj_invalidate_area(void *screen, const lv_area_t *area)
+static lv_result_t lv_obj_invalidate_area(const lv_obj_t *screen, const lv_area_t *area)
 {
     assert(screen == &display && !display.rendering && !display.flushing && io.pending == 0);
     ++retry_invalidations;
     retry_invalidated_area = *area;
+    return LV_RESULT_OK;
 }
 
 enum { DEFERRED, EARLY, REJECT, REJECT_SPLIT, DRAIN_FAIL, SPLIT_OK };
