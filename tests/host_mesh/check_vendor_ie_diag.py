@@ -1,7 +1,8 @@
 """Exercise the actual optional wrapper with concurrent calls and an opaque IE."""
 
 from pathlib import Path
-import subprocess
+import shutil
+import subprocess  # nosec B404: compile and execute the checked-in wrapper fixture without a shell.
 import tempfile
 
 
@@ -57,7 +58,12 @@ int main(){
 
 def main():
     blocks = SOURCE.read_text().split("#if KATMED_VENDOR_IE_DIAG")[1:]
-    assert len(blocks) == 2, "Expected the wrapper and start-parameter diagnostic blocks"
+    if len(blocks) != 2:
+        raise RuntimeError("Expected the wrapper and start-parameter diagnostic blocks")
+    compiler = shutil.which("c++")
+    if compiler is None:
+        raise RuntimeError("The host fixture requires an installed C++ compiler")
+    compiler = str(Path(compiler).resolve(strict=True))
     wrapper, start = (block.split("#endif", 1)[0] for block in blocks)
     start = (
         "void sample_start(){ struct {bool join_mesh_ignore_router_status;"
@@ -66,13 +72,13 @@ def main():
     )
     with tempfile.TemporaryDirectory(prefix="katmed-vendor-ie-") as temporary:
         source = Path(temporary) / "check.cpp"
-        binary = Path(temporary) / "check"
+        binary = Path(temporary).resolve() / "check"
         source.write_text(PREFIX + wrapper + start + SUFFIX)
-        subprocess.run([
-            "c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+        subprocess.run([  # nosec B603: resolved compiler, fixed flags, repository-owned fixture, no shell.
+            compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
             str(source), "-o", str(binary),
         ], check=True)
-        subprocess.run([str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)  # nosec B603: execute only the fixture just built in private scratch.
 
 
 if __name__ == "__main__":
