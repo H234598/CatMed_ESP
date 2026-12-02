@@ -45,25 +45,30 @@ def check_shared_tools_root(project: Path) -> None:
         check=True,
     )
     subprocess.run([*git, "worktree", "add", "--quiet", "--detach", checkout], check=True)
-    script = checkout / "tools/idf_env.sh"
-    script.parent.mkdir()
-    shutil.copyfile(TOOL.with_name("idf_env.sh"), script)
-    compat_script = script.with_name(TOOL.name)
-    shutil.copyfile(TOOL, compat_script)
+    snapshot = project / ".hive/tmp/exported-build/disk/source"
+    scripts = [root / "tools/idf_env.sh" for root in (checkout, snapshot)]
+    for script in scripts:
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(TOOL.with_name("idf_env.sh"), script)
+        shutil.copyfile(TOOL, script.with_name(TOOL.name))
     for tools, override in ((shared_tools, ""), (custom_tools, str(custom_tools))):
         sdk = tools / SDK_NAME
         sdk.mkdir(parents=True)
         (sdk / "export.sh").write_text("true\n", encoding="utf-8")
-        result = subprocess.check_output(
-            ["bash", "-c", 'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script],
-            env={**os.environ, "KATMED_TOOLS_DIR": override},
-            text=True,
-        )
-        assert result.splitlines() == [str(tools), str(sdk)]
-        with patch.dict(os.environ, {"KATMED_TOOLS_DIR": override}):
-            compat = load_tool(compat_script)
-            assert compat.IDF6_PATH == sdk
-            assert compat._validate_idf_scope(sdk, "false") == sdk.resolve()
+        for script in scripts:
+            result = subprocess.check_output(
+                [
+                    "bash", "-euo", "pipefail", "-c",
+                    'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script,
+                ],
+                env={**os.environ, "KATMED_TOOLS_DIR": override},
+                text=True,
+            )
+            assert result.splitlines() == [str(tools), str(sdk)]
+            with patch.dict(os.environ, {"KATMED_TOOLS_DIR": override}):
+                compat = load_tool(script.with_name(TOOL.name))
+                assert compat.IDF6_PATH == sdk
+                assert compat._validate_idf_scope(sdk, "false") == sdk.resolve()
 
 
 def main() -> None:
@@ -82,6 +87,14 @@ def main() -> None:
             rejects(default_tool, Path("/opt/esp/idf"), "false")
             assert default_tool._validate_idf_scope(Path("/opt/esp/idf"), "true") == Path("/opt/esp/idf")
             rejects(default_tool, Path("/opt/esp/other"), "true")
+
+            unregistered = Path(scratch) / "unregistered"
+            unbound_script = unregistered / ".hive/tmp/export/disk/source/tools/idf_env.sh"
+            unbound_script.parent.mkdir(parents=True)
+            (unregistered / ".hive/cache/katmed-tools").mkdir(parents=True)
+            shutil.copyfile(TOOL.with_name("idf_env.sh"), unbound_script)
+            tools_dir = subprocess.check_output(["bash", unbound_script, "--tools-dir"], text=True).strip()
+            assert tools_dir == str(default_sdk.parent)
 
         with patch.dict(os.environ, {"KATMED_TOOLS_DIR": scratch}, clear=True):
             custom_tool = load_tool()
