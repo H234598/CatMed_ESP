@@ -2,6 +2,7 @@
 import os
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,62 @@ import katmed_usb_setup
 
 
 class PrivateWifiDefaultsCheck(unittest.TestCase):
+    def test_build_uses_only_its_assigned_hive_disk(self):
+        helper = ROOT / "tools" / "build_firmware.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            project = pathlib.Path(temporary).resolve() / "Katmed with spaces"
+            checkout = project / ".hive/worktrees/checkout"
+            disk = project / ".hive/tmp/run/disk"
+            export = disk / "source"
+            ram = disk.with_name("ram")
+            foreign = project.parent / "other/.hive/tmp/run/disk"
+            for location in (disk, ram, foreign):
+                location.mkdir(parents=True)
+            for source in (checkout, export):
+                (source / "tools").mkdir(parents=True)
+                shutil.copyfile(helper, source / "tools/build_firmware.sh")
+                (source / "tools/private_wifi_defaults.py").write_text(
+                    "from pathlib import Path\n"
+                    "import sys\n"
+                    "print(Path(sys.argv[sys.argv.index('--output') + 1]).parents[1])\n"
+                    "raise SystemExit(73)\n",
+                    encoding="utf-8",
+                )
+            clean_env = os.environ.copy()
+            clean_env.pop("KATMED_BUILD_ROOT", None)
+            clean_env.pop("THE_HIVE_MCP", None)
+
+            def build_output(source, temporary_dir, **settings):
+                result = subprocess.run(
+                    ["bash", source / "tools/build_firmware.sh", "c3"],
+                    env={**clean_env, "TMPDIR": str(temporary_dir), **settings},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 73, result.stderr)
+                return pathlib.Path(result.stdout.strip())
+
+            original = checkout / "firmware/build-a61-c3"
+            managed = {"THE_HIVE_MCP": "1"}
+            native = build_output(checkout, disk, **managed)
+            self.assertTrue(native.is_relative_to(disk), native)
+            self.assertEqual(native.name, "build-a61-c3")
+            self.assertEqual(build_output(checkout, disk, **managed), native)
+            exported = build_output(export, disk, **managed)
+            self.assertTrue(exported.is_relative_to(disk), exported)
+            self.assertNotEqual(exported, native)
+            self.assertFalse(original.exists())
+            self.assertEqual(build_output(checkout, disk), original)
+            self.assertEqual(build_output(checkout, ram, **managed), original)
+            self.assertEqual(build_output(checkout, foreign, **managed), original)
+            redirected = disk.parent.with_name("redirected")
+            redirected.symlink_to(foreign.parent, target_is_directory=True)
+            self.assertEqual(build_output(checkout, redirected / "disk", **managed), original)
+            explicit = project / "explicit-output"
+            self.assertEqual(
+                build_output(checkout, disk, KATMED_BUILD_ROOT=str(explicit), **managed),
+                explicit / "build-a61-c3",
+            )
+
     def test_security_private_opt_in_rejects_implicit_or_in_repo_paths(self):
         helper = ROOT / "tools" / "build_firmware.sh"
         with tempfile.TemporaryDirectory() as temporary:

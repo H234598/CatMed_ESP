@@ -26,6 +26,23 @@ case "$board" in
     *) echo "Unsupported board: $board" >&2; exit 2 ;;
 esac
 build_root="${KATMED_BUILD_ROOT:-${repo_dir}/firmware}"
+if [[ -z "${KATMED_BUILD_ROOT:-}" && "${THE_HIVE_MCP:-}" == 1 && -n "${TMPDIR:-}" ]]; then
+    hive_disk="$(realpath -e -- "${TMPDIR}" 2>/dev/null || :)"
+    hive_run="${hive_disk%/disk}"
+    hive_tmp="${hive_run%/*}"
+    if [[ "${hive_disk}" == "${hive_run}/disk" && "${hive_tmp}" == */.hive/tmp &&
+        -d "${hive_disk}" && -O "${hive_disk}" ]]; then
+        hive_project="${hive_tmp%/.hive/tmp}"
+        source_root="$(realpath -e -- "${repo_dir}")"
+        case "${source_root}" in
+            "${hive_project}/repo" | "${hive_project}"/.hive/worktrees/* | "${hive_project}"/.hive/tmp/*)
+                # Keep retries incremental and distinguish source trees in the same run.
+                source_key="$(printf '%s' "${source_root}" | sha256sum)"
+                build_root="${hive_disk}/katmed-firmware-${source_key%% *}"
+                ;;
+        esac
+    fi
+fi
 if [[ "$security_profile" -eq 1 && -n "$private_profile" ]]; then
     if [[ -z "${KATMED_BUILD_ROOT:-}" ]]; then
         echo 'Private security build requires an explicit external KATMED_BUILD_ROOT.' >&2
