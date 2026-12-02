@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-out="$(mktemp -d -p /tmp katmed-store-counters-XXXXXX)"
-trap 'python3 - "$out" <<'"'"'PY'"'"'
+temp_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+out="$(mktemp -d "$temp_root/katmed-store-counters-XXXXXX")"
+trap 'python3 - "$out" "$temp_root" <<'"'"'PY'"'"'
 import pathlib,shutil,sys
 p=pathlib.Path(sys.argv[1])
-if p.parent != pathlib.Path("/tmp") or not p.name.startswith("katmed-store-counters-") or p.is_symlink():
+if p.parent != pathlib.Path(sys.argv[2]) or not p.name.startswith("katmed-store-counters-") or p.is_symlink():
     raise SystemExit("unsafe temporary directory")
 shutil.rmtree(p)
 PY' EXIT

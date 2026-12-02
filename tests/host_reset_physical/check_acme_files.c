@@ -39,7 +39,7 @@ static void remove_file(const char *directory, const char *name)
 
 int main(void)
 {
-    char root[] = "/tmp/katmed-reset-acme-XXXXXX";
+    char root[] = "katmed-reset-acme-XXXXXX";
     assert(mkdtemp(root));
     char acme[512], images[512], missing[512];
     assert(snprintf(acme, sizeof(acme), "%s/acme", root) > 0);
@@ -68,10 +68,9 @@ int main(void)
     assert(exists(images, "img-00000001.jpg"));
 
     /* A familiar name on a non-regular entry must never be followed. */
-    char link_path[512], image_path[512];
+    char link_path[512];
     assert(snprintf(link_path, sizeof(link_path), "%s/account.pem", acme) > 0);
-    assert(snprintf(image_path, sizeof(image_path), "%s/img-00000001.jpg", images) > 0);
-    assert(symlink(image_path, link_path) == 0);
+    assert(symlink("../user-images/img-00000001.jpg", link_path) == 0);
     assert(!katmed_reset_acme_files_at(acme));
     assert(exists(images, "img-00000001.jpg"));
     remove_file(acme, "account.pem");
@@ -83,7 +82,7 @@ int main(void)
     create_file(acme, "account.json.bak");
     assert(!katmed_reset_acme_files_at(acme));
     remove_file(acme, "account.json.bak");
-    assert(symlink(images, link_path) == 0);
+    assert(symlink("../user-images", link_path) == 0);
     assert(!katmed_reset_acme_files_at(link_path));
     remove_file(acme, "account.pem");
     assert(katmed_reset_acme_files_at(acme));

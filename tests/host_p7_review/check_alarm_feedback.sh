@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+out_dir="$(mktemp -d "${TMPDIR:-/tmp}/katmed-p7-ui-review-XXXXXX")"
+trap 'rm -rf -- "$out_dir"' EXIT
+export TMPDIR="$out_dir" TMP="$out_dir" TEMP="$out_dir"
 source "$repo_root/tools/idf_env.sh"
 tool_dir="$(bash "$repo_root/tools/idf_env.sh" --tools-dir)"
-build_dir="$repo_root/build-ui-host-32"
-out_dir="$(mktemp -d -p /tmp katmed-p7-ui-review-XXXXXX)"
-trap 'rm -rf "$out_dir"' EXIT
+build_dir="$out_dir/build"
 "$tool_dir/bootstrap/bin/cmake" -S "$repo_root/firmware/components/katmed_ui/host" \
   -B "$build_dir" -G Ninja -DCMAKE_MAKE_PROGRAM="$tool_dir/bootstrap/bin/ninja" \
   -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \

@@ -117,7 +117,7 @@ static void assert_same_file(const char *path, const unsigned char *expected, si
 
 static unsigned count_managed(void)
 {
-    DIR *dir = opendir("/tmp/ke/user-images"); assert(dir);
+    DIR *dir = opendir("ke/user-images"); assert(dir);
     unsigned count = 0;
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL)
@@ -140,10 +140,10 @@ static void seed_file(const char *path, unsigned slot)
 int main(int argc, char **argv)
 {
     assert(argc==3); load_jpeg(argv[1],0); load_jpeg(argv[2],1);
-    assert(mkdir("/tmp/ke",0700)==0);
-    assert(mkdir("/tmp/ke/factory-images",0700)==0);
-    seed_file("/tmp/ke/factory-images/cat-00-0.jpg",0);
-    seed_file("/tmp/ke/factory-images/cat-01-0.jpg",1);
+    assert(mkdir("ke",0700)==0);
+    assert(mkdir("ke/factory-images",0700)==0);
+    seed_file("ke/factory-images/cat-00-0.jpg",0);
+    seed_file("ke/factory-images/cat-01-0.jpg",1);
     assert(katmed_image_store_mount()==KATMED_IMAGE_OK);
     assert(katmed_images_mount_partition()==KATMED_IMAGE_OK);
     unsigned char crossing[16];size_t actual=0;
@@ -165,10 +165,10 @@ int main(int argc, char **argv)
     fail_mutex=false;
     /* Close the cached first file, then inject a missing standard file in this test-only mount. */
     assert(captured_storage.read(NULL,padded,crossing,sizeof(crossing),&actual));
-    assert(rename("/tmp/ke/factory-images/cat-00-0.jpg","/tmp/ke/factory-images/held.jpg")==0);
+    assert(rename("ke/factory-images/cat-00-0.jpg","ke/factory-images/held.jpg")==0);
     assert(!captured_storage.read_detailed(NULL,0,crossing,sizeof(crossing),&actual,&detail));
     assert(detail.stage==KATMED_IMAGE_IO_FILE_OPEN && detail.status==KATMED_IMAGE_NOT_FOUND);
-    assert(rename("/tmp/ke/factory-images/held.jpg","/tmp/ke/factory-images/cat-00-0.jpg")==0);
+    assert(rename("ke/factory-images/held.jpg","ke/factory-images/cat-00-0.jpg")==0);
     assert(captured_storage.read_detailed(NULL,0,crossing,sizeof(crossing),&actual,&detail));
     assert(actual==sizeof(crossing) && detail.stage==KATMED_IMAGE_IO_NONE && detail.status==KATMED_IMAGE_OK);
 
@@ -205,25 +205,25 @@ int main(int argc, char **argv)
     fail_validation=1;
     assert(katmed_image_store_import_catalog(1,0,&again)==KATMED_IMAGE_BAD_CATALOG);
     fail_validation=0;
-    FILE *f=fopen("/tmp/ke/user-images/keep.txt","wb");assert(f);fclose(f);
-    f=fopen("/tmp/ke/.render-cache.bin","wb");assert(f);fclose(f);
+    FILE *f=fopen("ke/user-images/keep.txt","wb");assert(f);fclose(f);
+    f=fopen("ke/.render-cache.bin","wb");assert(f);fclose(f);
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_IO_ERROR);
-    assert(asset_changes==1 && !exists("/tmp/ke/.render-cache.bin"));
-    assert(exists("/tmp/ke/user-images/keep.txt"));
-    assert(unlink("/tmp/ke/user-images/keep.txt")==0);
-    f=fopen("/tmp/ke/user-images/.upload-87654321.tmp","wb");assert(f);fclose(f);
+    assert(asset_changes==1 && !exists("ke/.render-cache.bin"));
+    assert(exists("ke/user-images/keep.txt"));
+    assert(unlink("ke/user-images/keep.txt")==0);
+    f=fopen("ke/user-images/.upload-87654321.tmp","wb");assert(f);fclose(f);
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
-    assert(count_managed()==0 && !exists("/tmp/ke/user-images/.upload-87654321.tmp"));
-    assert_same_file("/tmp/ke/factory-images/cat-00-0.jpg",jpeg[0],jpeg_size[0]);
-    assert_same_file("/tmp/ke/factory-images/cat-01-0.jpg",jpeg[1],jpeg_size[1]);
+    assert(count_managed()==0 && !exists("ke/user-images/.upload-87654321.tmp"));
+    assert_same_file("ke/factory-images/cat-00-0.jpg",jpeg[0],jpeg_size[0]);
+    assert_same_file("ke/factory-images/cat-01-0.jpg",jpeg[1],jpeg_size[1]);
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
     assert(asset_changes==3);
     assert(katmed_image_store_get(standard.id,&again)==KATMED_IMAGE_OK);
     katmed_image_store_unmount();
-    assert(unlink("/tmp/ke/factory-images/cat-00-0.jpg")==0);
-    assert(unlink("/tmp/ke/factory-images/cat-01-0.jpg")==0);
-    assert(rmdir("/tmp/ke/factory-images")==0);
-    assert(rmdir("/tmp/ke/user-images")==0);assert(rmdir("/tmp/ke")==0);
+    assert(unlink("ke/factory-images/cat-00-0.jpg")==0);
+    assert(unlink("ke/factory-images/cat-01-0.jpg")==0);
+    assert(rmdir("ke/factory-images")==0);
+    assert(rmdir("ke/user-images")==0);assert(rmdir("ke")==0);
     free(jpeg[0]);free(jpeg[1]);
     puts("shared standard/upload reads, protected IDs, no-copy references and reset retention passed");
     return 0;

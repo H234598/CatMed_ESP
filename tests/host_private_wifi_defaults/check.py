@@ -81,6 +81,8 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
 
                 environment = os.environ.copy()
                 environment["KATMED_BUILD_ROOT"] = str(outside)
+                # The synthetic root must not inherit an unrelated parent worktree.
+                environment["GIT_CEILING_DIRECTORIES"] = str(outside.parent.resolve())
                 result = subprocess.run(
                     ["bash", str(helper), "c6", "--security-profile",
                      "--private-profile", str(profile)],

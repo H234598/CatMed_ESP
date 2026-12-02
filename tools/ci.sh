@@ -85,29 +85,38 @@ elif [[ "$mode" == host ]]; then
         echo 'Pinned ESP-IDF mbedTLS 4.1.0 public headers are missing from IDF_PATH.' >&2
         exit 1
     fi
+    host_root="$repo"
+    if [[ -n "${TMPDIR:-}" ]]; then
+        host_tmp="$(cd -- "$TMPDIR" && pwd -P)"
+        host_root="$(mktemp -d "$host_tmp/katmed-host-ci.XXXXXXXX")"
+        trap 'rm -rf -- "$host_root"' EXIT
+        export TMPDIR="$host_root" TMP="$host_root" TEMP="$host_root"
+    fi
+    host_build="$host_root/build-ci-host"
+    ui_build="$host_root/build-ci-ui"
     python3 tests/check_crop_geometry.py
     python3 tests/host_private_wifi_defaults/check.py
     python3 tests/host_tooling_qlty58/test_tooling_contracts.py
-    cmake -S . -B build-ci-host -G Ninja \
+    cmake -S . -B "$host_build" -G Ninja \
         -DKATMED_MBEDTLS_SOURCE="${mbedtls_source}"
-    cmake --build build-ci-host -j 4
-    ctest --test-dir build-ci-host --output-on-failure
-    cmake -S firmware/components/katmed_ui/host -B build-ci-ui -G Ninja \
+    cmake --build "$host_build" -j 4
+    ctest --test-dir "$host_build" --output-on-failure
+    cmake -S firmware/components/katmed_ui/host -B "$ui_build" -G Ninja \
         -DKATMED_UI_HOST_MEM34=ON \
         -DKATMED_MBEDTLS_SOURCE="${mbedtls_source}"
-    cmake --build build-ci-ui -j 4
-    ctest --test-dir build-ci-ui --output-on-failure
-    mkdir -p build-ci-ui/surface
-    build-ci-ui/check_ui_surface 240 240 0 build-ci-ui/surface c3
-    build-ci-ui/check_ui_surface 172 320 0 build-ci-ui/surface c6
-    build-ci-ui/check_ui_surface 320 172 1 build-ci-ui/surface c6-landscape
+    cmake --build "$ui_build" -j 4
+    ctest --test-dir "$ui_build" --output-on-failure
+    mkdir -p "$ui_build/surface"
+    "$ui_build/check_ui_surface" 240 240 0 "$ui_build/surface" c3
+    "$ui_build/check_ui_surface" 172 320 0 "$ui_build/surface" c6
+    "$ui_build/check_ui_surface" 320 172 1 "$ui_build/surface" c6-landscape
     # Existing narrow main-contact check expects bootstrap tools at this path.
-    host_bootstrap="$repo/build-ci-tools"
+    host_bootstrap="$host_root/build-ci-tools"
     mkdir -p "$host_bootstrap/bootstrap/bin"
     ln -sf "$(command -v cmake)" "$host_bootstrap/bootstrap/bin/cmake"
     ln -sf "$(command -v ninja)" "$host_bootstrap/bootstrap/bin/ninja"
-    KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_c3_alarm_render/check_alarm_panel_transfer.sh "$repo/build-ci-c3-alarm-panel-transfer"
-    KATMED_TOOLS_DIR="$host_bootstrap" KATMED_BOARD_CACHE_BUILD_DIR="$repo/build-ci-board-cache" KATMED_BOARD_CACHE_ONLY_BRIGHTNESS=1 bash tests/host_board_cache_review/check_board_main_ui.sh
+    KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_c3_alarm_render/check_alarm_panel_transfer.sh "$host_root/build-ci-c3-alarm-panel-transfer"
+    KATMED_TOOLS_DIR="$host_bootstrap" KATMED_BOARD_CACHE_BUILD_DIR="$host_root/build-ci-board-cache" KATMED_BOARD_CACHE_ONLY_BRIGHTNESS=1 bash tests/host_board_cache_review/check_board_main_ui.sh
     bash tests/host_reset_physical/check.sh
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_reset_physical/check_ui.sh
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_main/check_main_contact.sh
@@ -130,7 +139,7 @@ elif [[ "$mode" == host ]]; then
     python3 tests/host_runtime_metrics/test_c3_resource_policy.py
     # This standalone main performs a real synthetic TLS handshake; discovery
     # only imports it. Build the pinned public SDK library and run it explicitly.
-    native_tls_build="$repo/build-ci-native-tls"
+    native_tls_build="$host_root/build-ci-native-tls"
     native_tls_config="$repo/tests/host_web_ui/native_config"
     cmake -S "$mbedtls_source" -B "$native_tls_build" -G Ninja \
         -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DMBEDTLS_FATAL_WARNINGS=OFF \

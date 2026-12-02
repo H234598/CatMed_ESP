@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
-out="$(mktemp -p /tmp katmed-mesh-count-XXXXXX)"
-trap 'python3 - "$out" <<'"'"'PY'"'"'
+temp_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+out="$(mktemp "$temp_root/katmed-mesh-count-XXXXXX")"
+trap 'python3 - "$out" "$temp_root" <<'"'"'PY'"'"'
 import pathlib,sys
 p=pathlib.Path(sys.argv[1])
-if p.parent != pathlib.Path("/tmp") or not p.name.startswith("katmed-mesh-count-") or p.is_symlink():
+if p.parent != pathlib.Path(sys.argv[2]) or not p.name.startswith("katmed-mesh-count-") or p.is_symlink():
     raise SystemExit("unsafe temporary test binary")
 p.unlink(missing_ok=True)
 PY' EXIT
