@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -37,9 +38,11 @@ const esp_partition_t *esp_partition_find_first(int,int,const char *);
     (STUBS / "freertos/FreeRTOS.h").write_text("#define pdTRUE 1\n#define portMAX_DELAY 0x7fffffff\n")
     (STUBS / "freertos/semphr.h").write_text("typedef void *SemaphoreHandle_t;\nSemaphoreHandle_t xSemaphoreCreateMutex(void);\nint xSemaphoreTake(SemaphoreHandle_t, int);\nint xSemaphoreGive(SemaphoreHandle_t);\n")
 
-    source = "#define _POSIX_C_SOURCE 200809L\n" + (ROOT / "firmware/components/katmed_images/katmed_image_store_idf.c").read_text()
-    source = source.replace('#define STORE_MOUNT_POINT "/katmed"', '#define STORE_MOUNT_POINT "ke"')
-    assert source != (ROOT / "firmware/components/katmed_images/katmed_image_store_idf.c").read_text()
+    store = (ROOT / "firmware/components/katmed_images/katmed_image_store_idf.c").read_text()
+    mount_definition = '#define STORE_MOUNT_POINT "/katmed"'
+    if store.count(mount_definition) != 1:
+        raise SystemExit("test needs the single production image mount definition")
+    source = "#define _POSIX_C_SOURCE 200809L\n" + store.replace(mount_definition, '#define STORE_MOUNT_POINT "ke"')
     (TMP / "store.c").write_text(source)
 
     image_dir = ROOT / "assets/generated/c3_240x240"
@@ -47,9 +50,13 @@ const esp_partition_t *esp_partition_find_first(int,int,const char *);
     if len(images) != 2:
         raise SystemExit("need two checked-in generated C3 JPEG fixtures")
 
+    compiler = shutil.which("cc")
+    if compiler is None:
+        raise SystemExit("need a C compiler called cc in PATH")
     binary = TMP / "check"
-    subprocess.run([
-        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+    # The resolved compiler receives fixed flags and checked-in sources without a shell.
+    subprocess.run([  # nosec B603
+        str(Path(compiler).resolve(strict=True)), "-std=c11", "-Wall", "-Wextra", "-Werror",
         f"-I{STUBS}",
         f"-I{ROOT / 'firmware/components/katmed_security/include'}",
         f"-I{ROOT / 'firmware/components/katmed_images'}",
@@ -61,4 +68,7 @@ const esp_partition_t *esp_partition_find_first(int,int,const char *);
         str(ROOT / "tests/host_image_store/test_real_catalog_import.c"),
         "-o", str(binary),
     ], check=True)
-    subprocess.run([str(binary), str(images[0]), str(images[1])], cwd=TMP, check=True)
+    # The test runs its own newly compiled fixture against checked-in images.
+    subprocess.run(  # nosec B603
+        [str(binary), str(images[0]), str(images[1])], cwd=TMP, check=True,
+    )
