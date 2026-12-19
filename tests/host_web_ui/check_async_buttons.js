@@ -971,9 +971,28 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(element("clock-style").value,config.clock_style);
   assert.equal(element("brightness").value,config.brightness);
   assert.equal(element("network-mode").value,"0");
+  scenario = {bodies,active:0,peak:0,completed:[],statuses:{"/api/images?offset=0":503}};
+  await window.__testApplyBootstrap({setup_required:false,authenticated:true});
+  assert.equal(element("private-view").hidden,false);
+  assert.equal(element("save-status").textContent,"Aktuelle Werte geladen.");
+  assert.equal(element("media-usage").textContent,"Status unbekannt.");
+  assert.equal(window.__testState.config,config);
+  assert.equal(scenario.peak,1);
+  assert.deepEqual([...scenario.completed].sort(),initialPaths);
+
+  scenario = {bodies,active:0,peak:0,completed:[],statuses:{
+    "/api/images?offset=0":503, "/api/catalog/images?offset=0":401}};
+  await window.__testApplyBootstrap({setup_required:false,authenticated:true});
+  assert.equal(element("private-view").hidden,true);
+  assert.equal(element("login-view").hidden,false);
+  assert.equal(window.__testState.bootstrap,null);
+  assert.equal(window.__testState.config,null);
+  assert.deepEqual([...scenario.completed].sort(),initialPaths);
+
   scenario = {bodies,active:0,peak:0,completed:[],reject:"/api/config"};
   await assert.rejects(window.__testApplyBootstrap({setup_required:false,authenticated:true}),
     error=>error.name==="TypeError");
+  assert.equal(element("save-status").textContent,"Status unbekannt.");
   await window.__testApi("/api/probe-after-failure");
   assert.equal(scenario.peak,1);
   assert.deepEqual(scenario.completed.filter(url=>url!=="/api/probe-after-failure").sort(),initialPaths,

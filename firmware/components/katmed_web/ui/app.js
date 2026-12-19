@@ -585,8 +585,26 @@
     }
     show("private-view");
     $("save-status").textContent = tr("Aktuelle Werte werden geladen.");
-    await Promise.all([loadConfig(), loadAcmeIdentifier(), loadRuntimeEinrichtung(), loadCertificate(), loadServerIdentity(), loadWifi(), loadImages(), loadCatalog()]);
+    const [config, ...details] = await Promise.allSettled([
+      loadConfig(), loadAcmeIdentifier(), loadRuntimeEinrichtung(), loadCertificate(),
+      loadServerIdentity(), loadWifi(), loadImages().catch(error => {
+        $("media-usage").textContent = tr("Status unbekannt.");
+        throw error;
+      }), loadCatalog()
+    ]);
+    if ([config, ...details].some(result => result.status === "rejected" && result.reason.status === 401)) {
+      state.bootstrap = null;
+      state.config = null;
+      show("login-view");
+      notice(tr("Die Anmeldung ist abgelaufen. Bitte erneut anmelden."), true);
+      return;
+    }
+    if (config.status === "rejected") {
+      $("save-status").textContent = tr("Status unbekannt.");
+      throw config.reason;
+    }
     $("save-status").textContent = tr("Aktuelle Werte geladen.");
+    if (details.some(result => result.status === "rejected")) notice(tr("Status unbekannt."), true);
   }
 
   async function refreshBootstrap() {
