@@ -366,18 +366,19 @@ int main(void)
     assert(store.begin_count == 0);
 
     req = request(HTTP_POST, "application/octet-stream", NULL, "OK-new", SIZE_MAX);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "415 Unsupported Media Type") == 0);
     assert(req.connection_close && store.begin_count == 0);
     req = request(HTTP_POST, "image/jpeg", NULL, "x", SIZE_MAX);
     req.content_len = 131073;
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "413 Content Too Large") == 0);
     assert(req.connection_close && store.begin_count == 0);
 
     req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", 2);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "400 Bad Request") == 0);
+    assert(req.connection_close && req.body_offset == 2);
     assert(store.abort_count == 1);
     assert_old_image_preserved(&server);
 
@@ -390,7 +391,7 @@ int main(void)
     req.body_size = sizeof(large_body) - 1u;
     req.content_len = (int)(sizeof(large_body) - 1u);
     store.write_fail = true;
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
     assert(req.connection_close && req.body_offset < req.body_size);
     assert(store.abort_count == 2);
@@ -406,7 +407,7 @@ int main(void)
 
     store.full = true;
     req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
     assert(req.connection_close);
     assert_old_image_preserved(&server);
@@ -524,5 +525,6 @@ int main(void)
     FakeServer after_restart = {0};
     assert(katmed_web_media_register(&after_restart, &services));
     assert_old_image_preserved(&after_restart);
+    puts("Upload closes incomplete sessions, preserves prior images and accepts the next valid upload");
     return 0;
 }

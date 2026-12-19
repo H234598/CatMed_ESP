@@ -274,24 +274,29 @@ static esp_err_t image_upload(httpd_req_t *req)
     size_t remaining;
 
     if (!authorize(req, true)) return ESP_OK;
+    /* Return an error after responding to an aborted upload so ESP-IDF closes
+     * the session instead of draining the unfinished request body. */
     if (req->content_len <= 0 ||
         (size_t)req->content_len > KATMED_IMAGE_UPLOAD_MAX_BYTES) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
-        return media_error(req, "413 Content Too Large", "upload_size",
-                           "JPEG-Datei muss zwischen 1 Byte und 128 KiB groß sein.");
+        (void)media_error(req, "413 Content Too Large", "upload_size",
+                          "JPEG-Datei muss zwischen 1 Byte und 128 KiB groß sein.");
+        return ESP_FAIL;
     }
     if (httpd_req_get_hdr_value_str(req, "Content-Type", content_type,
                                     sizeof(content_type)) != ESP_OK ||
         strcmp(content_type, "image/jpeg") != 0) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
-        return media_error(req, "415 Unsupported Media Type", "image_type",
-                           "Bitte eine JPEG-Datei hochladen.");
+        (void)media_error(req, "415 Unsupported Media Type", "image_type",
+                          "Bitte eine JPEG-Datei hochladen.");
+        return ESP_FAIL;
     }
 
     status = katmed_image_store_upload_begin((uint32_t)req->content_len, &upload);
     if (status != KATMED_IMAGE_OK) {
         (void)httpd_resp_set_hdr(req, "Connection", "close");
-        return store_error(req, status);
+        (void)store_error(req, status);
+        return ESP_FAIL;
     }
     remaining = (size_t)req->content_len;
     while (remaining > 0) {
@@ -299,14 +304,17 @@ static esp_err_t image_upload(httpd_req_t *req)
         const int received = httpd_req_recv(req, (char *)buffer, wanted);
         if (received <= 0) {
             (void)katmed_image_store_upload_abort(upload);
-            return media_error(req, "400 Bad Request", "upload_interrupted",
-                               "Der Upload wurde unterbrochen; vorhandene Bilder bleiben erhalten.");
+            (void)httpd_resp_set_hdr(req, "Connection", "close");
+            (void)media_error(req, "400 Bad Request", "upload_interrupted",
+                              "Der Upload wurde unterbrochen; vorhandene Bilder bleiben erhalten.");
+            return ESP_FAIL;
         }
         status = katmed_image_store_upload_write(upload, buffer, (size_t)received);
         if (status != KATMED_IMAGE_OK) {
             (void)httpd_resp_set_hdr(req, "Connection", "close");
             (void)katmed_image_store_upload_abort(upload);
-            return store_error(req, status);
+            (void)store_error(req, status);
+            return ESP_FAIL;
         }
         remaining -= (size_t)received;
     }
