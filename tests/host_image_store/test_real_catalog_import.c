@@ -159,34 +159,29 @@ static void seed_file(const char *path, unsigned slot)
 
 static void check_paged_inventory(void)
 {
-    for (unsigned id = 18; id > 0; --id) {
+    for (unsigned id = 34; id > 0; --id) {
         char path[48];
         (void)snprintf(path, sizeof(path), "ke/user-images/img-%08x.jpg", id);
         seed_file(path, 0);
     }
     KatmedUserImageInfo items[KATMED_IMAGE_STORE_PAGE_MAX];
     KatmedImageStoreStats stats;
-    size_t count = 0;
-    directory_reads = 0;
-    assert(katmed_image_store_stats(&stats)==KATMED_IMAGE_OK);
-    for (uint32_t i = 0; i < KATMED_IMAGE_STORE_PAGE_MAX; ++i)
-        assert(katmed_image_store_list(i, &items[i])==KATMED_IMAGE_OK);
-    const unsigned single_item_reads = directory_reads;
-    directory_reads = 0;
-    assert(katmed_image_store_page(0, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
-    assert(directory_reads==1 && count==16 && stats.image_count==18);
-    printf("First page directory opens: single-item reads %u, paged read %u\n",
-           single_item_reads, directory_reads);
-    for (size_t i = 0; i < count; ++i) assert(items[i].id==i+1);
-    directory_reads = 0;
-    assert(katmed_image_store_page(16, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
-    assert(directory_reads<=18 && count==2 && items[0].id==17 && items[1].id==18);
-    directory_reads = 0;
-    assert(katmed_image_store_page(UINT32_MAX, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
-    assert(directory_reads==1 && count==0 && stats.image_count==18);
-    for (uint32_t id = 1; id <= 18; ++id)
+    const struct { uint32_t offset; size_t length; unsigned scans; } pages[] = {
+        {0, 16, 1}, {16, 16, 3}, {17, 16, 4}, {32, 2, 4}, {UINT32_MAX, 0, 1},
+    };
+    for (size_t i = 0; i < sizeof(pages)/sizeof(pages[0]); ++i) {
+        size_t count = 0;
+        directory_reads = 0;
+        assert(katmed_image_store_page(pages[i].offset, items, KATMED_IMAGE_STORE_PAGE_MAX,
+                                       &count, &stats)==KATMED_IMAGE_OK);
+        printf("Image page offset %u: directory opens %u, rows %zu\n",
+               pages[i].offset, directory_reads, count);
+        assert(directory_reads<=pages[i].scans && count==pages[i].length && stats.image_count==34);
+        for (size_t j = 0; j < count; ++j) assert(items[j].id==pages[i].offset+j+1);
+    }
+    for (uint32_t id = 1; id <= 34; ++id)
         assert(katmed_image_store_remove(id)==KATMED_IMAGE_OK);
-    puts("16 ordered image rows and totals from one directory scan; next page and out-of-range offset PASS");
+    puts("Ordered image pages, partial final page and out-of-range offset PASS");
 }
 
 int main(int argc, char **argv)

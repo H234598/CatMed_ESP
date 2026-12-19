@@ -539,14 +539,21 @@ static KatmedImageStatus collect_local_ids_locked(uint32_t after, uint32_t *ids,
 
 static KatmedImageStatus local_id_at_locked(uint32_t index, uint32_t *id)
 {
-    uint32_t previous = 0;
-    for (uint32_t position = 0; ; ++position) {
+    uint32_t ids[KATMED_IMAGE_STORE_PAGE_MAX];
+    uint32_t after = 0;
+    for (;;) {
+        const size_t wanted = index < KATMED_IMAGE_STORE_PAGE_MAX
+            ? (size_t)index + 1 : KATMED_IMAGE_STORE_PAGE_MAX;
         size_t found = 0;
-        KatmedImageStatus status = collect_local_ids_locked(previous, id, 1, &found, NULL);
+        KatmedImageStatus status = collect_local_ids_locked(after, ids, wanted, &found, NULL);
         if (status != KATMED_IMAGE_OK) return status;
-        if (!found) return KATMED_IMAGE_NOT_FOUND;
-        if (position == index) return KATMED_IMAGE_OK;
-        previous = *id;
+        if (found < wanted) return KATMED_IMAGE_NOT_FOUND;
+        if (index < found) {
+            *id = ids[index];
+            return KATMED_IMAGE_OK;
+        }
+        index -= (uint32_t)found;
+        after = ids[found - 1];
     }
 }
 
