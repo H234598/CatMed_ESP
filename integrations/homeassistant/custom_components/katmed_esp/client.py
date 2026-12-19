@@ -6,6 +6,8 @@ import aiohttp
 from .protocol import Snapshot, InvalidSnapshot, endpoint
 
 _LOGIN_PATH = "/api/login"
+_LOGOUT_PATH = "/api/logout"
+_TOKEN = re.compile(r"[0-9a-fA-F]{64}")
 
 class CannotConnect(Exception):
     """Transport or unsupported peer."""
@@ -51,20 +53,25 @@ class KatmedClient:
             raise ValueError("Invalid TLS server name")
         self._tls_server_name = tls_server_name or host
         self._token = None
+        self._csrf = None
 
     def _accept_login(self, response, value):
         cookie = response.cookies.get("katmed_session")
         token = cookie.value if cookie else ""
         if not isinstance(value, dict) or value.get("authenticated") is not True or value.get("setup_required") is not False:
             raise InvalidAuth
-        if len(token) != 64 or any(c not in "0123456789abcdefABCDEF" for c in token):
+        if not _TOKEN.fullmatch(token):
             raise InvalidAuth
         self._token = token
+        csrf = value.get("csrf_token")
+        self._csrf = csrf if isinstance(csrf, str) and _TOKEN.fullmatch(csrf) else None
 
     async def _request(self, method, path, body=None):
         headers = {"Origin": self.base}
         if self._token:
             headers["Cookie"] = f"katmed_session={self._token}"
+        if path == _LOGOUT_PATH:
+            headers["X-Katmed-CSRF"] = self._csrf
         try:
             async with self.session.request(
                 method, self.base + path, json=body, headers=headers,
@@ -89,10 +96,20 @@ class KatmedClient:
             value = await self._request("GET", "/api/ha/status")
         except InvalidAuth:
             # A single session renewal; never retry a medical operation.
-            self._token = None
+            self._token = self._csrf = None
             await self._request("POST", _LOGIN_PATH, {"method": "password", "password": self._password})
             value = await self._request("GET", "/api/ha/status")
         try:
             return Snapshot.parse(value)
         except InvalidSnapshot:
             raise CannotConnect from None
+
+    async def logout(self):
+        try:
+            if self._token and self._csrf:
+                await self._request("POST", _LOGOUT_PATH, {})
+        except (CannotConnect, InvalidAuth):
+            # The device may already have expired this session.
+            pass
+        finally:
+            self._token = self._csrf = None

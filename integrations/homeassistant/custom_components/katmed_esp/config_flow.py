@@ -36,8 +36,12 @@ class KatmedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         context = await self.hass.async_add_executor_job(partial(
             ssl.create_default_context, cafile=data.get(CONF_CA_FILE) or None))
         async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False) as session:
-            return await KatmedClient(session, data["host"], data["password"], context,
-                                      data.get(CONF_TLS_NAME)).read()
+            client = KatmedClient(session, data["host"], data["password"], context,
+                                  data.get(CONF_TLS_NAME))
+            try:
+                return await client.read()
+            finally:
+                await client.logout()
 
     async def async_step_reauth(self, entry_data):
         return await self.async_step_reauth_confirm()

@@ -160,8 +160,30 @@ class Session:
         return next(self.responses)
 
 LOGIN = {'authenticated': True, 'setup_required': False}
+LOGIN_WITH_CSRF = {**LOGIN, 'csrf_token': 'b'*64}
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_logout_releases_only_this_session_and_does_not_retry(self):
+        for logout_status in (200, 401, 503):
+            with self.subTest(status=logout_status):
+                session = Session([Response(LOGIN_WITH_CSRF, cookie='a'*64),
+                                   Response(sample()),
+                                   Response({'authenticated': False}, status=logout_status)])
+                context = object()
+                device = client.KatmedClient(session, '192.0.2.1', 'synthetic', context)
+                await device.read()
+                await device.logout()
+                await device.logout()
+                self.assertEqual(len(session.calls), 3)
+                method, url, kwargs = session.calls[-1]
+                self.assertEqual((method, url), ('POST', 'https://192.0.2.1/api/logout'))
+                self.assertEqual(kwargs['json'], {})
+                self.assertEqual(kwargs['headers']['Origin'], 'https://192.0.2.1')
+                self.assertEqual(kwargs['headers']['Cookie'], 'katmed_session='+'a'*64)
+                self.assertEqual(kwargs['headers']['X-Katmed-CSRF'], 'b'*64)
+                self.assertIs(kwargs['ssl'], context)
+                self.assertFalse(kwargs['allow_redirects'])
+
     async def test_status_exact_read_limit_is_accepted_and_closed(self):
         body = json.dumps(sample()).encode().ljust(4096)
         response = Response(raw=body)
@@ -324,12 +346,15 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.hass.data, {})
 
     async def test_successful_setup_transfers_open_session_until_unload(self):
+        self.session.responses = iter([Response(LOGIN_WITH_CSRF, cookie='a'*64),
+                                       Response(sample()), Response({'authenticated':False})])
         self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
         entries = self.hass.data[self.integration.DOMAIN]
         self.assertIs(entries[self.entry.entry_id][1], self.session)
         self.session.close.assert_not_awaited()
         self.entry.async_on_unload.assert_called_once()
         self.assertTrue(await self.integration.async_unload_entry(self.hass, self.entry))
+        self.assertEqual(self.session.calls[-1][:2], ('POST', 'https://192.0.2.1/api/logout'))
         self.session.close.assert_awaited_once()
         self.assertNotIn(self.entry.entry_id, entries)
 

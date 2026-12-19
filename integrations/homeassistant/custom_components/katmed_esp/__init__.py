@@ -9,12 +9,20 @@ from .client import KatmedClient
 from .const import DOMAIN, PLATFORMS, CONF_CA_FILE, CONF_TLS_NAME
 from .coordinator import KatmedCoordinator
 
+async def _close_session(client, session):
+    try:
+        if client is not None:
+            await client.logout()
+    finally:
+        await session.close()
+
 async def async_setup_entry(hass, entry):
     try:
         context = await hass.async_add_executor_job(partial(ssl.create_default_context, cafile=entry.data.get(CONF_CA_FILE) or None))
     except OSError:
         raise ConfigEntryNotReady("TLS trust configuration unavailable") from None
     session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False)
+    client = None
     try:
         client = KatmedClient(session, entry.data["host"], entry.data["password"], context, entry.data.get(CONF_TLS_NAME))
         coordinator = KatmedCoordinator(hass, entry, client)
@@ -22,12 +30,12 @@ async def async_setup_entry(hass, entry):
         hass.data.setdefault(DOMAIN, {})[entry.entry_id] = (coordinator, session)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         async def close_on_stop(_event):
-            await session.close()
+            await _close_session(client, session)
         entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, close_on_stop))
     except BaseException as setup_error:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         try:
-            await session.close()
+            await _close_session(None if isinstance(setup_error, CancelledError) else client, session)
         except (Exception, CancelledError) as close_error:
             setup_error.add_note(f"Session close failed during setup ({type(close_error).__name__})")
         raise
@@ -36,6 +44,6 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    _, session = hass.data[DOMAIN].pop(entry.entry_id)
-    await session.close()
+    coordinator, session = hass.data[DOMAIN].pop(entry.entry_id)
+    await _close_session(coordinator.client, session)
     return True

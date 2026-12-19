@@ -71,6 +71,9 @@ existing `POST /api/login` password session is reused with its correct Origin,
 secure cookie, no redirects, strict bounded body and verified TLS. No new
 firmware auth mechanism or MQTT library is proposed. HA performs one renewal
 when the status session expires; this never retries a medical write.
+HA releases its web session after checking the connection in the setup flow,
+and again when unloading a running integration. It uses the login response's
+CSRF token with the existing logout endpoint, leaving other sessions available.
 
 ## Verification and remaining work
 
