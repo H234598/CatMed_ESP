@@ -160,6 +160,19 @@ async function checkImageUpload() {
 }
 
 async function checkImageWriteRefresh() {
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const handleDelete = element("image-list").listeners.click;
+  const before = calls.length;
+  const row = {remove() { assert.fail("unsuccessful delete must keep the list entry"); }};
+  const button = {dataset: {imageId: "2"}, disabled: false, closest: () => row};
+  replies.push({status: 507, body: {error: "storage_unavailable"}});
+  await handleDelete({target: {closest: () => button}});
+  assert.deepEqual(calls.slice(before).map(({options, url}) => [options.method, url]),
+    [["DELETE", "/api/images?id=2"]]);
+  assert.equal(element("notice").textContent, "Der Bildspeicher ist voll oder derzeit nicht verfügbar.");
+  assert.equal(element("notice").classList.error, true);
+  assert.equal(button.disabled, false);
+
   const cases = [
     {list: "image-list", selector: "button[data-image-id]", dataset: {imageId: "2"},
       request: ["DELETE", "/api/images?id=2"], result: {status: 200, body: {removed: true}},

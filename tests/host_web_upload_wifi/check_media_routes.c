@@ -38,6 +38,7 @@ static struct {
     bool import_fail;
     bool read_fail;
     bool list_fail;
+    bool remove_unavailable;
 } store;
 
 static void response_append(httpd_req_t *req, const char *data, ssize_t length)
@@ -216,6 +217,7 @@ KatmedImageStatus katmed_image_store_upload_abort(KatmedImageUpload upload)
 }
 KatmedImageStatus katmed_image_store_remove(uint32_t id)
 {
+    if (store.remove_unavailable) return KATMED_IMAGE_UNAVAILABLE;
     for (uint32_t i = 0; i < store.image_count; ++i) {
         if (store.images[i].info.id == id) {
             memmove(&store.images[i], &store.images[i + 1],
@@ -463,6 +465,14 @@ int main(void)
     req = request(HTTP_DELETE, NULL, "id=../secret", NULL, SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "400 Bad Request") == 0);
+    store.remove_unavailable = true;
+    req = request(HTTP_DELETE, NULL, "id=2", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_unavailable") != NULL);
+    assert(store.image_count == 2 && strcmp(store.images[1].bytes, "OK-new") == 0);
+    store.remove_unavailable = false;
+
     req = request(HTTP_DELETE, NULL, "id=2", NULL, SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "200 OK") == 0);

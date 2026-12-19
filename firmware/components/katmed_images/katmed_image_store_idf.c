@@ -569,8 +569,8 @@ KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *o
 
 KatmedImageStatus katmed_image_store_remove(uint32_t id)
 {
-    if (id == 0u || (id & CATALOG_CACHE_ID_FLAG) != 0u || !enter_store())
-        return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || (id & CATALOG_CACHE_ID_FLAG) != 0u) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     for (size_t i = 0; i < STORE_MAX_READERS; ++i) {
         if (readers[i].stream != NULL && readers[i].id == id) {
             leave_store();

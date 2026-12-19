@@ -260,6 +260,13 @@ int main(int argc, char **argv)
     assert(!(uploaded.id&UINT32_C(0x80000000)) && count_managed()==1);
     assert(katmed_image_store_list(0,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);
     assert(katmed_image_store_list(1,&again)==KATMED_IMAGE_NOT_FOUND);
+    const uint32_t before_lock_failure=katmed_image_store_local_generation();
+    fail_mutex=true;
+    assert(katmed_image_store_remove(0)==KATMED_IMAGE_BAD_ID);
+    assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_UNAVAILABLE);
+    fail_mutex=false;
+    assert(katmed_image_store_local_generation()==before_lock_failure);
+    assert(katmed_image_store_get(uploaded.id,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);
     assert(katmed_image_store_open_read(uploaded.id,&reader,&again)==KATMED_IMAGE_OK);
     const uint32_t reading_generation=katmed_image_store_local_generation();
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_BUSY);
