@@ -141,8 +141,9 @@
 <input id="wifi-priority" name="priority" type="number" min="1" step="1" value="1" required>
 <label class="check-row"><input id="wifi-open" type="checkbox"> Dieses WLAN benötigt keinen Schlüssel</label>
 <p class="help">Bei gleicher Priorität zählt die gespeicherte Reihenfolge. Vorhandene Schlüssel werden nie erneut angezeigt; ein leeres Schlüsselfeld behält den gespeicherten Schlüssel.</p>
-<button id="wifi-profile-save">Profil zur Liste hinzufügen</button>
+<button id="wifi-profile-save" disabled>Profil zur Liste hinzufügen</button>
 </form>
+<button id="wifi-reload" class="secondary" type="button" hidden>Status aktualisieren</button>
 <button id="wifi-reconnect" class="secondary" type="button" disabled>Prioritäten jetzt neu bewerten und verbinden</button>
 <p class="help">Gespeichert wird vor einer Neuverbindung. Die Verbindung wechselt nicht automatisch, solange sie stabil ist. Nach dem Wechsel kann sich die Geräteadresse ändern. Bei einem Tippfehler nutze den lokalen Wiederherstellungsweg des Geräts.</p>
 </section>

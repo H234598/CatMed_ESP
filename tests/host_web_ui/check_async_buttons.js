@@ -251,7 +251,15 @@ async function loadWifiEdit() {
 }
 
 async function checkWifiValidEdit() {
-  await loadWifiEdit();
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const atCapacity = wifiReply([keptWifi, editedWifi]);
+  atCapacity.body.profile_limit = 2;
+  replies.push(atCapacity);
+  await window.__loadWifi();
+  assert.equal(element("wifi-profile-save").disabled, true);
+  await wifiListAction("edit", {profileEdit: "1"});
+  assert.equal(element("wifi-profile-save").disabled, false, "existing profile remains editable at capacity");
+  element("wifi-ssid").value = "fixture-user-edit";
   const before = calls.length;
   replies.push({status: 200, body: {saved: true}}, wifiReply([keptWifi, editedWifi]));
   await submit("wifi-profile-form");
@@ -264,6 +272,43 @@ async function checkWifiValidEdit() {
   assert.equal(calls[before].options.headers["X-Katmed-CSRF"], "synthetic-csrf");
   assert.equal(element("notice").classList.error, false);
   console.log("Wi-Fi valid edit preserves target ID, other profile and CSRF: OK");
+}
+
+async function checkWifiWriteRefresh() {
+  const request = (call) => [call.options.method, call.url];
+  for (const action of ["save", "delete"]) {
+    await loadWifiEdit();
+    window.__testShow("private-view");
+    const before = calls.length;
+    const deleting = action === "delete";
+    replies.push({status: 200, body: deleting ? {removed: true} : {saved: true}},
+      {status: 503, body: {error: "wifi_unavailable"}});
+    if (deleting) await wifiListAction("delete", {profileDelete: "2"});
+    else await submit("wifi-profile-form");
+    assert.deepEqual(calls.slice(before).map(request), [
+      deleting ? ["DELETE", "/api/wifi/profiles?id=2"] : ["PUT", "/api/wifi/profiles"],
+      ["GET", "/api/wifi"]
+    ]);
+    assert.equal(element("notice").classList.error, false, "confirmed Wi-Fi mutation stays successful");
+    assert.equal(element("wifi-state").textContent, "Status unbekannt.");
+    assert.equal(element("wifi-profile-save").disabled, true);
+    assert.equal(element("wifi-reconnect").disabled, true);
+    assert.equal(element("wifi-reload").hidden, false);
+    await submit("wifi-profile-form");
+    await wifiListAction("delete", {profileDelete: "1"});
+    await invoke("wifi-reconnect");
+    assert.equal(calls.length, before + 2, "stale list cannot trigger a write or reconnect");
+    const updated = deleting ? [keptWifi] : [keptWifi, {...editedWifi, ssid: "fixture-user-edit"}];
+    replies.push(wifiReply(updated));
+    await invoke("wifi-reload");
+    assert.deepEqual(calls.slice(before + 2).map(request), [["GET", "/api/wifi"]]);
+    assert.equal(element("wifi-profile-form").dataset.editId, undefined);
+    assert.equal(element("wifi-profile-save").disabled, false);
+    assert.equal(element("wifi-reconnect").disabled, false);
+    assert.equal(element("wifi-reload").hidden, true);
+    assert.equal(replies.length, 0);
+  }
+  console.log("Wi-Fi save and delete retain success; reload restores editing without a second write: OK");
 }
 
 async function checkWifiStaleEdit() {
@@ -880,6 +925,7 @@ async function checkRuntimeSetupActions(first) {
   console.log("confirmed logout hides private view despite follow-up bootstrap failure: OK");
   await checkWifiValidEdit();
   await checkWifiStaleEdit();
+  await checkWifiWriteRefresh();
   await checkRuntimeSetupActions("save");
   await checkRuntimeSetupActions("exit");
   await checkImageUpload();
