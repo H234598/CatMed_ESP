@@ -44,6 +44,7 @@ vm.runInNewContext(script.replace("const state = {", "const state = window.__tes
   .replace("async function loadRuntimeEinrichtung() {", "window.__loadRuntimeSetup=loadRuntimeEinrichtung; async function loadRuntimeEinrichtung() {")
   .replace("async function loadAcmeIdentifier() {", "window.__loadAcmeIdentifier=loadAcmeIdentifier; async function loadAcmeIdentifier() {")
   .replace("async function loadWifi() {", "window.__loadWifi=loadWifi; async function loadWifi() {")
+  .replace("async function loadCatalog(append = false) {", "window.__loadCatalog=loadCatalog; async function loadCatalog(append = false) {")
   .replace("function renderConfig(config) {", "window.__renderConfig=renderConfig; window.__validConfig=validConfig; window.__saveField=saveField; function renderConfig(config) {")
   .replace("async function applyBootstrap(bootstrap) {", "window.__testApplyBootstrap=applyBootstrap; window.__testApi=api; async function applyBootstrap(bootstrap) {")
   .replace("function cancelResetOnLeave() {", "window.__testShow = show; function cancelResetOnLeave() {"), {
@@ -246,6 +247,56 @@ async function checkInterruptedImagePagination() {
   assert.ok(list.children.every(row => !original.includes(row)));
   assert.equal(replies.length, 0);
   console.log("Interrupted image pagination preserves the previous list and confirmed deletion: OK");
+}
+
+async function checkCatalogRefreshDuringPagination() {
+  const page = (offset, ids) => ({
+    offset, catalog_count: 4, images: ids.map(id => ({
+      id, variants: [{profile: 0, bytes: 42, width: 3, height: 4}]
+    }))
+  });
+  const button = element("catalog-more");
+  replies.push({status: 200, body: page(0, [0])});
+  await window.__loadCatalog();
+  assert.equal(window.__testState.catalogOffset, 1);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const before = calls.length;
+  replies.push({status: 200, body: page(0, [0, 1]), hold},
+    {status: 200, body: page(1, [1])});
+  const refresh = window.__loadCatalog();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(button.disabled, true);
+  const pagination = invoke(button.id);
+  release();
+  await Promise.all([refresh, pagination]);
+  assert.deepEqual(calls.slice(before).map(({url}) => url), ["/api/catalog/images?offset=0"]);
+  assert.equal(window.__testState.catalogOffset, 2);
+  assert.equal(button.disabled, false);
+  assert.equal(replies.length, 1);
+  replies.pop();
+  replies.push({status: 200, body: page(2, [2, 3])});
+  await invoke(button.id);
+  assert.equal(window.__testState.catalogOffset, 4);
+  assert.equal(button.hidden, true);
+  assert.equal(replies.length, 0);
+
+  const firstHold = new Promise(resolve => { release = resolve; });
+  let releaseSecond;
+  const secondHold = new Promise(resolve => { releaseSecond = resolve; });
+  replies.push({status: 200, body: page(0, [0]), hold: firstHold},
+    {status: 200, body: page(0, [0, 1]), hold: secondHold});
+  const first = window.__loadCatalog();
+  const second = window.__loadCatalog();
+  release();
+  await first;
+  assert.equal(button.disabled, true);
+  releaseSecond();
+  await second;
+  assert.equal(button.disabled, false);
+  assert.equal(window.__testState.catalogOffset, 2);
+  assert.equal(replies.length, 0);
+  console.log("Catalog refresh invalidates the old pagination offset: OK");
 }
 
 async function checkConcurrentImageRefresh() {
@@ -507,6 +558,7 @@ async function checkRuntimeSetupActions(first) {
     await checkImageWriteRefresh();
     await checkConcurrentImageRefresh();
     await checkInterruptedImagePagination();
+    await checkCatalogRefreshDuringPagination();
     console.log("image upload errors, request body and successful retry PASS");
     return;
   }

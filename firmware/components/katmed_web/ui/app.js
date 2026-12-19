@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const state = { bootstrap: null, config: null, preview: null, wifiProfiles: [],
     wifiLimit: null, advancedScrollY: 0,
-    catalogOffset: 0, catalogCount: 0, language: "en" };
+    catalogOffset: 0, language: "en" };
   let serverIdentityKey = null;
   const catalog = window.KATMED_I18N || { keys: [], values: {} };
   const translations = Object.fromEntries(Object.entries(catalog.values).map(([code, values]) =>
@@ -496,12 +496,11 @@
         validateImagePage(page);
         count ??= page.image_count;
         const next = images.size + page.images.length;
-        if (page.image_count !== count || next > count ||
+        for (const image of page.images) images.set(image.id, image);
+        if (images.size !== next || page.image_count !== count || next > count ||
             page.next_offset !== (next < count) ||
             (page.next_offset && !page.images.length))
           throw new Error("Image list changed during loading");
-        for (const image of page.images) images.set(image.id, image);
-        if (images.size !== next) throw new Error("Image list changed during loading");
       } while (page.next_offset);
       renderImages(page, images.values());
     } catch (error) {
@@ -529,7 +528,6 @@
       throw new Error("Invalid catalog response");
     const list = $("catalog-image-list");
     if (!append) list.replaceChildren();
-    state.catalogCount = page.catalog_count;
     for (const image of page.images) {
       const item = document.createElement("li");
       const details = document.createElement("span");
@@ -551,13 +549,19 @@
       list.append(item);
     }
     state.catalogOffset = page.offset + page.images.length;
-    $("catalog-more").hidden = state.catalogOffset >= state.catalogCount;
+    $("catalog-more").hidden = state.catalogOffset >= page.catalog_count;
   }
 
+  let catalogLoads = 0;
   async function loadCatalog(append = false) {
-    const offset = append ? state.catalogOffset : 0;
-    const page = await api("/api/catalog/images?offset=" + offset);
-    renderCatalog(page, append);
+    if (append && catalogLoads) return;
+    const button = $("catalog-more");
+    button.disabled = true;
+    ++catalogLoads;
+    try {
+      const offset = append ? state.catalogOffset : 0;
+      renderCatalog(await api("/api/catalog/images?offset=" + offset), append);
+    } finally { button.disabled = --catalogLoads > 0; }
   }
 
   async function applyBootstrap(bootstrap) {
@@ -1180,11 +1184,8 @@
   });
 
   $("catalog-more").addEventListener("click", async () => {
-    const button = $("catalog-more");
-    button.disabled = true;
     try { await loadCatalog(true); }
     catch (error) { await handleFailure(error); }
-    finally { button.disabled = false; }
   });
 
   captureStaticCopy();
