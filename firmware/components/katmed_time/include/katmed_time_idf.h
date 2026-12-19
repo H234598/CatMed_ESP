@@ -11,7 +11,8 @@ extern "C" {
 
 /* Call on root/IP role changes. Only the root with a configured server and
  * a real IP connection may start SNTP. A zero generation stops it; a new
- * generation restarts the client even when the server name is unchanged. */
+ * generation restarts the client even when the server name is unchanged.
+ * Failed starts for the same configuration are retried at most once per second. */
 esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_generation,
                                    const uint8_t *ntp_server, size_t length);
 

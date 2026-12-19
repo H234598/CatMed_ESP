@@ -16,7 +16,7 @@ const ip_addr_t *esp_sntp_getserver(unsigned char idx) {assert(idx == 0); return
 static int64_t fake_us;
 static esp_sntp_time_cb_t fake_callback;
 static int init_count, start_count, stop_count;
-static int fail_start;
+static bool fail_init, fail_start;
 static char server_seen[64];
 static struct { unsigned item_size; int occupied; unsigned char item[32]; } fake_queue;
 
@@ -53,6 +53,7 @@ esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *config)
     assert(!config->start && !config->wait_for_sync);
     assert(config->server && config->sync_cb);
     ++init_count;
+    if (fail_init) return ESP_ERR_INVALID_STATE;
     strncpy(server_seen, config->server, sizeof(server_seen) - 1);
     fake_callback = config->sync_cb;
     return ESP_OK;
@@ -186,12 +187,41 @@ static void test_sntp_gate(void)
     assert(start_count == starts_before_link_change + 1);
     assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
     fail_start = 1;
+    const int starts_before_failure = start_count;
     assert(katmed_time_idf_set_root(&time, true, 1, source,
                                    sizeof(source)-1) == ESP_ERR_INVALID_STATE);
+    assert(start_count == starts_before_failure + 1);
     assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
-    fail_start = 0;
+    const int64_t failure_us = fake_us;
+    fake_us += 25000; /* Normal application period. */
     assert(katmed_time_idf_set_root(&time, true, 1, source,
+                                   sizeof(source)-1) == ESP_ERR_INVALID_STATE);
+    assert(start_count == starts_before_failure + 1);
+    fake_us = failure_us + 999999;
+    assert(katmed_time_idf_set_root(&time, true, 1, source,
+                                   sizeof(source)-1) == ESP_ERR_INVALID_STATE);
+    assert(start_count == starts_before_failure + 1);
+    fake_us++;
+    assert(katmed_time_idf_set_root(&time, true, 1, source,
+                                   sizeof(source)-1) == ESP_ERR_INVALID_STATE);
+    assert(start_count == starts_before_failure + 2);
+    fail_start = 0;
+    assert(katmed_time_idf_set_root(&time, true, 3, source,
                                    sizeof(source)-1) == ESP_OK);
+    assert(start_count == starts_before_failure + 3);
+    assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
+
+    fail_init = true;
+    const int stops_before_init_failure = stop_count;
+    assert(katmed_time_idf_set_root(&time, true, 3, source,
+                                   sizeof(source)-1) == ESP_ERR_INVALID_STATE);
+    assert(stop_count == stops_before_init_failure && start_count == starts_before_failure + 3);
+    fail_init = false;
+    const uint8_t replacement[] = "other.example.org";
+    assert(katmed_time_idf_set_root(&time, true, 3, replacement,
+                                   sizeof(replacement)-1) == ESP_OK);
+    assert(strcmp(server_seen, (const char *)replacement) == 0);
+    assert(start_count == starts_before_failure + 4);
     assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
 }
 
