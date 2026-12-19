@@ -106,7 +106,7 @@ struct Context {
     std::atomic<bool> wifi_retry_pending{false};
     std::atomic<bool> wifi_reconnect_requested{false};
     std::atomic<bool> wifi_switch_disconnect{false};
-    uint8_t wifi_profile_index=0;
+    uint32_t wifi_profile_id=0;
     bool shared_waiting=false, shared_acked=false;
     uint64_t coordinator_device=0;
     uint64_t tx_counter=0;
@@ -176,7 +176,7 @@ bool set_router_profile(uint32_t priority) {
     if (profile->secured)
         std::memcpy(router.password,profile->password,profile->password_length);
     if (esp_mesh_lite_set_router_config(&router)!=ESP_OK) return false;
-    ctx.wifi_profile_index=static_cast<uint8_t>(priority-1);
+    ctx.wifi_profile_id=profile->id;
     return true;
 }
 bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
@@ -1245,9 +1245,19 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
     const bool explicit_reconnect=
         ctx.wifi_reconnect_requested.exchange(false,std::memory_order_acq_rel);
     const bool disconnected=ctx.wifi_retry_pending.exchange(false,std::memory_order_acq_rel);
+    uint8_t current_priority=0;
+    if (disconnected && !explicit_reconnect) {
+        const StoreRecord &record=ctx.services.store->record;
+        for (unsigned i=0;i<profile_count;++i) {
+            const StoreWifiProfile &profile=record.wifi_profiles[i];
+            if (profile.id==ctx.wifi_profile_id) {
+                current_priority=static_cast<uint8_t>(profile.priority);
+                break;
+            }
+        }
+    }
     const uint8_t next_priority=katmed_wifi_profile_reselect(
-        disconnected,explicit_reconnect,static_cast<uint8_t>(ctx.wifi_profile_index+1u),
-        profile_count);
+        disconnected,explicit_reconnect,current_priority,profile_count);
     if (disconnected || explicit_reconnect)
         ESP_LOGI("katmed_net_event","schema=1 event=RECONNECT_SELECT uptime_ms=%llu "
                  "explicit_reconnect=%d disconnect_trigger=%d selected=%d",

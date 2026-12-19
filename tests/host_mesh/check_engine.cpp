@@ -433,7 +433,22 @@ int test_network_events(char **argv){
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
     katmed_mesh_poll(&now);
     assert(network_calls.empty()&&last_router_ssid_first=='B');
-    std::puts("Real WLAN callback/poll: IP recovery cancels old disconnect state; new loss advances priority");
+    StoreWifiProfile saved[2]{};
+    size_t saved_count=0;
+    assert(store_wifi_profiles_load(&store,saved,2,&saved_count)==STORE_OK);
+    assert(saved_count==2);
+    for(unsigned i=0;i<2;++i){
+        profiles[i].id=saved[i].id;
+        profiles[i].priority=saved[i].priority==1?2:1;
+        profiles[i].ssid[0]=saved[i].ssid[0];
+    }
+    assert(store_wifi_profiles_save_atomic(&store,profiles,2)==STORE_OK);
+    katmed_mesh_poll(&now);
+    assert(network_calls.empty()&&last_router_ssid_first=='B');
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='A');
+    std::puts("Real WLAN callback/poll: IP recovery clears stale retries; new loss follows the current profile order");
     return 0;
 }
 
