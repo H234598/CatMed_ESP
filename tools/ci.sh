@@ -166,6 +166,7 @@ elif [[ "$mode" == host ]]; then
     KATMED_TOOLS_DIR="$host_bootstrap" KATMED_BOARD_CACHE_BUILD_DIR="$board_cache_build" KATMED_BOARD_CACHE_ONLY_BRIGHTNESS=1 bash tests/host_board_cache_review/check_board_main_ui.sh
     KATMED_BOARD_CACHE_BUILD_DIR="$board_cache_build" KATMED_TEST_BUILD_DIR="$board_cache_build/c3-health" bash tests/host_board_cache_review/check_c3_touch_health.sh
     bash tests/host_reset_physical/check.sh
+    bash tests/host_image_store/check_orphan_cleanup.sh
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_reset_physical/check_ui.sh
     KATMED_TOOLS_DIR="$host_bootstrap" bash tests/host_main/check_main_contact.sh
     bash tests/host_mesh/check_interaction.sh
