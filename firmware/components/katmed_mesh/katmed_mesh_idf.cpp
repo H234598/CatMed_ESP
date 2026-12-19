@@ -147,6 +147,7 @@ void night_cancel();
 void night_forget_peer(unsigned,uint64_t);
 bool root();
 bool linked();
+bool fresh_hello(unsigned index);
 void apply_hostname();
 bool send_name_map(uint64_t destination);
 void ensure_root_name();
@@ -238,7 +239,16 @@ bool session_live(){
     return false;
 }
 void note_session_transition(){
-    const bool live=linked()&&session_live();
+    bool live=false;
+    if(linked()){
+        const bool coordinator=root();
+        for(unsigned i=0;i<KATMED_MESH_PEERS;++i){
+            if(fresh_hello(i)&&(coordinator||ctx.sessions.peers[i].device==ctx.coordinator_device)){
+                live=true;
+                break;
+            }
+        }
+    }
     if(live==ctx.diagnostic_session_live)return;
     ctx.diagnostic_session_live=live;
     if(live)saturating_increment(ctx.diagnostics.authenticated_session_up);
@@ -846,7 +856,6 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
         }else if(ctx.coordinator_device){
             (void)send_name_map(ctx.coordinator_device);
         }
-        note_session_transition();
         return;
     }
     /* A recorded frame from an earlier boot lacks the fresh challenge nonce.
@@ -1315,6 +1324,9 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
                                    ctx.provision.group,ctx.provision.secret,&frame))
             receive(frame,now);
     }
+    /* A peer can go silent without an SDK level change. Reuse the status
+     * HELLO window when measuring authenticated-session availability. */
+    note_session_transition();
     /* The serial main loop owns both stores; never write from raw_receive. */
     mesh_history_commit(&history,ctx.services.store->scratch);
     if(root()&&ctx.status.clock_valid&&now->monotonic_ms-ctx.status.started_ms>=MESH_STATUS_FRESH_MS&&!history.error&&
