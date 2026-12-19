@@ -65,12 +65,19 @@ static void local_playback_test()
     advance_now(now.monotonic_ms + 500);
     refinement_actual_tick(&store, &state, &now);
     assert(refinement_display_selection() == displayed && inventory_reads == blocked);
+
+    uploads = {id == 22 ? 32u : 22u};
+    ++upload_generation;
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == shared && state.image_id == shared);
+    assert(inventory_reads == blocked + 1);
+
     uploads.clear();
     ++upload_generation;
     refinement_actual_tick(&store, &state, &now);
     assert(refinement_display_selection() == shared && state.image_id == shared);
     assert(!state.alarm_active && !state.has_last_confirmation);
-    std::puts("Local playback: follower cadence, stable selection, transient inventory and removal fallback PASS");
+    std::puts("Local playback: active upload removal falls back while other uploads remain; shared image and alarm state unchanged");
 }
 
 static bool due_pick_retry_test()

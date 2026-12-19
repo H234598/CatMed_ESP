@@ -227,8 +227,27 @@ int main(int argc, char **argv)
     assert(katmed_image_store_list(0,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);
     assert(katmed_image_store_list(1,&again)==KATMED_IMAGE_NOT_FOUND);
     assert(katmed_image_store_open_read(uploaded.id,&reader,&again)==KATMED_IMAGE_OK);
+    const uint32_t reading_generation=katmed_image_store_local_generation();
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_BUSY);
+    assert(katmed_image_store_local_generation()==reading_generation);
     assert(katmed_image_store_close_read(reader)==KATMED_IMAGE_OK);
+
+    KatmedUserImageInfo retained;
+    assert(katmed_image_store_upload_begin(jpeg_size[0],&upload)==KATMED_IMAGE_OK);
+    assert(katmed_image_store_upload_write(upload,jpeg[0],jpeg_size[0])==KATMED_IMAGE_OK);
+    assert(katmed_image_store_upload_commit(upload,&retained)==KATMED_IMAGE_OK);
+    const uint32_t before_remove=katmed_image_store_local_generation();
+    assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_OK);
+    assert(katmed_image_store_local_generation()==before_remove+1);
+    KatmedLocalImageInventory inventory;
+    assert(katmed_image_store_local_pick(uploaded.id,false,0,&inventory)==KATMED_IMAGE_OK);
+    assert(!inventory.contains_current && inventory.count==1 && inventory.selected==retained.id);
+    katmed_image_store_unmount();
+    assert(katmed_image_store_mount()==KATMED_IMAGE_OK);
+    assert(katmed_image_store_list(0,&again)==KATMED_IMAGE_OK && again.id==retained.id);
+    assert(katmed_image_store_list(1,&again)==KATMED_IMAGE_NOT_FOUND);
+    assert(katmed_image_store_get(uploaded.id,&again)==KATMED_IMAGE_NOT_FOUND);
+    puts("Deleted current upload invalidates slideshow inventory and stays absent after remount");
     fail_validation=1;
     assert(katmed_image_store_import_catalog(1,0,&again)==KATMED_IMAGE_BAD_CATALOG);
     fail_validation=0;
