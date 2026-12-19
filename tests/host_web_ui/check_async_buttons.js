@@ -208,6 +208,46 @@ async function checkImageWriteRefresh() {
   console.log("Confirmed image delete and import survive list refresh failure without repeating the write: OK");
 }
 
+async function checkInterruptedImagePagination() {
+  const list = element("image-list");
+  list.replaceChildren = () => { list.children = []; };
+  list.append = (row) => list.appendChild(row);
+  const items = (ids, count, next_offset) => ({
+    images: ids.map(id => ({id, bytes: 42, width: 3, height: 4})),
+    used_bytes: count * 42, free_bytes: 420 - count * 42, image_count: count, next_offset
+  });
+  element("image-upload").files = [new Blob(["fixture"], {type: "image/jpeg"})];
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  replies.push({status: 201, body: {id: 3}}, {status: 200, body: items([1, 2, 3], 3, false)});
+  await submit("image-upload-form");
+  assert.equal(list.children.length, 3);
+  const original = [...list.children];
+  const before = calls.length;
+  replies.push({status: 200, body: {removed: true}},
+    {status: 200, body: items([2], 2, true)}, {status: 503, body: {error: "storage_busy"}});
+  const remove = {dataset: {imageId: "1"}, closest: () => original[0]};
+  await list.listeners.click({target: {closest: () => remove}});
+  assert.deepEqual(calls.slice(before).map(({options, url}) => [options.method, url]), [
+    ["DELETE", "/api/images?id=1"], ["GET", "/api/images?offset=0"], ["GET", "/api/images?offset=1"]
+  ]);
+  assert.deepEqual(list.children, original.slice(1));
+  assert.equal(element("media-usage").textContent, "Status unbekannt.");
+  assert.equal(element("notice").textContent, "Bild entfernt.");
+  replies.push({status: 201, body: {id: 4}},
+    {status: 200, body: items([2], 3, true)}, {status: 200, body: items([2, 4], 3, false)});
+  await submit("image-upload-form");
+  assert.deepEqual(list.children, original.slice(1));
+  assert.equal(element("media-usage").textContent, "Status unbekannt.");
+
+  replies.push({status: 201, body: {id: 5}},
+    {status: 200, body: items([2], 3, true)}, {status: 200, body: items([3, 5], 3, false)});
+  await submit("image-upload-form");
+  assert.equal(list.children.length, 3);
+  assert.ok(list.children.every(row => !original.includes(row)));
+  assert.equal(replies.length, 0);
+  console.log("Interrupted image pagination preserves the previous list and confirmed deletion: OK");
+}
+
 async function checkConcurrentImageRefresh() {
   const remove = (imageId) => element("image-list").listeners.click({
     target: {closest: () => ({dataset: {imageId}, closest: () => null})}
@@ -226,7 +266,7 @@ async function checkConcurrentImageRefresh() {
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls.slice(before).map(({url}) => url), ["/api/images?id=1", "/api/images?offset=0"]);
   replies.push({status: 200, body: {removed: true}}, {status: 200, body: page(4, 3, true)},
-    {status: 200, body: page(3, 3, false)}, {status: 200, body: page(5, 3, false)});
+    {status: 200, body: page(3, 1, false)}, {status: 200, body: page(5, 3, false)});
   const current = remove("2");
   release();
   await Promise.all([old, current]);
@@ -234,7 +274,7 @@ async function checkConcurrentImageRefresh() {
     "/api/images?id=1", "/api/images?offset=0", "/api/images?id=2",
     "/api/images?offset=1", "/api/images?offset=0"
   ], "obsolete image list must not request another page once a new list starts");
-  assert.equal(element("media-usage").textContent, "3 Bilder · 126 von 420 Byte belegt");
+  assert.equal(element("media-usage").textContent, "1 Bilder · 42 von 420 Byte belegt");
   assert.equal(replies.length, 1);
   replies.pop();
   console.log("New image list stops pagination from an older refresh: OK");
@@ -466,6 +506,7 @@ async function checkRuntimeSetupActions(first) {
     await checkImageUpload();
     await checkImageWriteRefresh();
     await checkConcurrentImageRefresh();
+    await checkInterruptedImagePagination();
     console.log("image upload errors, request body and successful retry PASS");
     return;
   }

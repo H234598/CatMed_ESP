@@ -441,7 +441,7 @@
     if (restore) window.scrollTo(0, state.advancedScrollY);
   }
 
-  function renderImages(page, append = false) {
+  function validateImagePage(page) {
     if (!page || !Array.isArray(page.images) ||
         !Number.isSafeInteger(page.used_bytes) || !Number.isSafeInteger(page.free_bytes) ||
         !Number.isSafeInteger(page.image_count) || typeof page.next_offset !== "boolean" ||
@@ -449,12 +449,15 @@
           !Number.isSafeInteger(image.bytes) || !Number.isSafeInteger(image.width) ||
           !Number.isSafeInteger(image.height)))
       throw new Error("Invalid image list response");
+  }
+
+  function renderImages(page, images) {
     const list = $("image-list");
-    if (!append) list.replaceChildren();
+    list.replaceChildren();
     $("media-usage").textContent =
       page.image_count + tr(" Bilder · ") + page.used_bytes + tr(" von ") +
       (page.used_bytes + page.free_bytes) + tr(" Byte belegt");
-    for (const image of page.images) {
+    for (const image of images) {
       const item = document.createElement("li");
       const details = document.createElement("div");
       const preview = document.createElement("img");
@@ -483,15 +486,24 @@
   let imageListLoad = 0;
   async function loadImages() {
     const load = ++imageListLoad;
-    let offset = 0;
+    const images = new Map();
+    let count;
     let page;
     try {
       do {
-        page = await api("/api/images?offset=" + offset);
+        page = await api("/api/images?offset=" + images.size);
         if (load !== imageListLoad) return;
-        renderImages(page, offset > 0);
-        offset += page.images.length;
-      } while (page.next_offset && page.images.length);
+        validateImagePage(page);
+        count ??= page.image_count;
+        const next = images.size + page.images.length;
+        if (page.image_count !== count || next > count ||
+            page.next_offset !== (next < count) ||
+            (page.next_offset && !page.images.length))
+          throw new Error("Image list changed during loading");
+        for (const image of page.images) images.set(image.id, image);
+        if (images.size !== next) throw new Error("Image list changed during loading");
+      } while (page.next_offset);
+      renderImages(page, images.values());
     } catch (error) {
       if (load === imageListLoad) throw error;
     }
