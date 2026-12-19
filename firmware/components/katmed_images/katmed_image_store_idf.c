@@ -695,8 +695,13 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
     DIR *directory=opendir(STORE_DIRECTORY);
     if (!directory) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
     KatmedImageStatus result=KATMED_IMAGE_OK;
-    struct dirent *entry;
-    while ((entry=readdir(directory))!=NULL) {
+    for (;;) {
+        errno=0;
+        struct dirent *entry=readdir(directory);
+        if (!entry) {
+            if (errno!=0) result=KATMED_IMAGE_IO_ERROR;
+            break;
+        }
         if (strcmp(entry->d_name,".")==0 || strcmp(entry->d_name,"..")==0) continue;
         uint32_t id=0;
         if (!parse_image_name(entry->d_name,&id) &&
@@ -709,7 +714,7 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
             result=KATMED_IMAGE_IO_ERROR; break;
         }
     }
-    closedir(directory);
+    if (closedir(directory)!=0) result=KATMED_IMAGE_IO_ERROR;
     leave_store();
     return result;
 }

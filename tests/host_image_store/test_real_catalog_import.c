@@ -20,11 +20,38 @@ static unsigned char *jpeg[2];
 static KatmedStorage captured_storage;
 static unsigned asset_changes;
 static unsigned directory_reads;
+static bool fail_directory_read_after_entry, fail_directory_read_next, fail_directory_close;
 DIR *__real_opendir(const char *name);
 DIR *__wrap_opendir(const char *name)
 {
     if (!strcmp(name, "ke/user-images")) ++directory_reads;
     return __real_opendir(name);
+}
+struct dirent *__real_readdir(DIR *dir);
+struct dirent *__wrap_readdir(DIR *dir)
+{
+    if (fail_directory_read_next) {
+        fail_directory_read_next=false;
+        errno=EIO;
+        return NULL;
+    }
+    struct dirent *entry=__real_readdir(dir);
+    if (fail_directory_read_after_entry && entry && entry->d_name[0]!='.') {
+        fail_directory_read_after_entry=false;
+        fail_directory_read_next=true;
+    }
+    return entry;
+}
+int __real_closedir(DIR *dir);
+int __wrap_closedir(DIR *dir)
+{
+    int result=__real_closedir(dir);
+    if (fail_directory_close) {
+        fail_directory_close=false;
+        errno=EIO;
+        return -1;
+    }
+    return result;
 }
 static unsigned store_wait_begin, store_wait_end, validation_wait_begin,
                 validation_wait_end;
@@ -320,6 +347,19 @@ int main(int argc, char **argv)
     assert_same_file("ke/factory-images/cat-01-0.jpg",jpeg[1],jpeg_size[1]);
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
     assert(asset_changes==3);
+    const char *reset_a="ke/user-images/img-12345678.jpg";
+    const char *reset_b="ke/user-images/img-23456789.jpg";
+    f=fopen(reset_a,"wb");assert(f);assert(fclose(f)==0);
+    f=fopen(reset_b,"wb");assert(f);assert(fclose(f)==0);
+    fail_directory_read_after_entry=true;
+    assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_directory_read_after_entry && !fail_directory_read_next);
+    assert(exists(reset_a)!=exists(reset_b));
+    fail_directory_close=true;
+    assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_directory_close && !exists(reset_a) && !exists(reset_b));
+    assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
+    puts("Reset reports directory read and close failures and completes on retry");
     assert(katmed_image_store_get(standard.id,&again)==KATMED_IMAGE_OK);
     check_paged_inventory();
     katmed_image_store_unmount();
