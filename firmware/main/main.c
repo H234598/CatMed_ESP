@@ -2351,7 +2351,7 @@ static void stop_group_for_reboot(Runtime *rt, const ClockSample *now,
 {
     katmed_mesh_stop();
     rt->mesh_started = false;
-    (void)katmed_time_idf_set_root(&rt->time, false, false, NULL, 0);
+    (void)katmed_time_idf_set_root(&rt->time, false, 0, NULL, 0);
     katmed_time_set_link(&rt->time, false);
     rt->utc_source = 0;
     rt->shared_pending = false;
@@ -3187,7 +3187,9 @@ void app_main(void)
         if (runtime.mesh_started && !runtime.reboot_required)
             katmed_mesh_poll(&now);
         display_ui_poll(&runtime);
-        const bool root_ip = runtime.mesh_started && katmed_mesh_root_has_ip();
+        const uint32_t root_ip_generation = runtime.mesh_started ?
+            katmed_mesh_root_ip_generation() : 0;
+        const bool root_ip = root_ip_generation != 0;
 #if KATMED_ACME_RESOURCE_PROBE
         if (root_ip && !acme_probe_launched)
             acme_probe_launched = katmed_acme_resource_probe_launch();
@@ -3200,7 +3202,7 @@ void app_main(void)
             !runtime.reboot_required) {
             const StoreProvision *provision = &runtime.store.record.provision;
             const esp_err_t time_result = katmed_time_idf_set_root(&runtime.time,
-                runtime.mesh_started && katmed_mesh_is_coordinator(), root_ip,
+                runtime.mesh_started && katmed_mesh_is_coordinator(), root_ip_generation,
                 provision->time_source, provision->time_source_length);
             if (time_result == ESP_OK) {
                 const KatmedTime previous = runtime.time;

@@ -59,7 +59,9 @@ bool katmed_mesh_connected(void);
  * Reads the current shared Wi-Fi/ESP-NOW radio channel, never configuration. */
 bool katmed_mesh_radio_channel(uint8_t *channel);
 bool katmed_mesh_is_coordinator(void);
-/* Root role AND a current IP_EVENT_STA_GOT_IP without a later LOST_IP. */
+/* Zero without a usable root STA address. A new IPv4 link after disconnect
+ * has a different generation even if DHCP assigns the same address. */
+uint32_t katmed_mesh_root_ip_generation(void);
 bool katmed_mesh_root_has_ip(void);
 typedef struct {
     uint32_t sdk_send_failures;

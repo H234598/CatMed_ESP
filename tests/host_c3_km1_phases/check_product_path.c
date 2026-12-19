@@ -186,10 +186,10 @@ const uint8_t *katmed_images_catalog_sha256(void)
     return catalog;
 }
 void katmed_mesh_stop(void) {}
-esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool root, bool ip,
+esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool root, uint32_t ip_generation,
                                    const uint8_t *server, size_t length)
 {
-    (void)time; (void)root; (void)ip; (void)server; (void)length;
+    (void)time; (void)root; (void)ip_generation; (void)server; (void)length;
     return ESP_OK;
 }
 

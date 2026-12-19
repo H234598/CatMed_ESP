@@ -10,8 +10,9 @@ extern "C" {
 #endif
 
 /* Call on root/IP role changes. Only the root with a configured server and
- * a real IP connection may start SNTP. Demotion or IP loss stops it. */
-esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
+ * a real IP connection may start SNTP. A zero generation stops it; a new
+ * generation restarts the client even when the server name is unchanged. */
+esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_generation,
                                    const uint8_t *ntp_server, size_t length);
 
 /* IPv4 (network byte order) of the last accepted local SNTP observation.

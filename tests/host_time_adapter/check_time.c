@@ -102,16 +102,16 @@ static void test_sntp_gate(void)
     const uint8_t source[] = "time.example.org";
     ClockSample sync;
     uint32_t server_ipv4;
-    assert(katmed_time_idf_set_root(&time, false, true, source, sizeof(source)-1) == ESP_OK);
-    assert(katmed_time_idf_set_root(&time, true, false, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, false, 1, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, true, 0, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 0 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
-    assert(katmed_time_idf_set_root(&time, true, true, source, 0) == ESP_ERR_INVALID_ARG);
+    assert(katmed_time_idf_set_root(&time, true, 1, source, 0) == ESP_ERR_INVALID_ARG);
     const uint8_t invalid_source[] = "bad/host";
-    assert(katmed_time_idf_set_root(&time, true, true, invalid_source,
+    assert(katmed_time_idf_set_root(&time, true, 1, invalid_source,
                                    sizeof(invalid_source)-1) == ESP_ERR_INVALID_ARG);
-    assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, true, 1, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 1 && start_count == 1 && strcmp(server_seen, "time.example.org") == 0);
-    assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, true, 1, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 1 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
     struct timeval tv = {.tv_sec = 1792000000, .tv_usec = 123000};
     fake_us = UINT64_C(4294967296) * 1000;
@@ -158,27 +158,41 @@ static void test_sntp_gate(void)
     assert(katmed_time_idf_sync_server_ipv4() == 0);
     fake_server.type = 0;
     fake_callback(&tv);
-    assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
     assert(katmed_time_idf_sync_server_ipv4() == 0);
     assert(stop_count == 1 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
     assert(katmed_time_sample(&time, (uint64_t)fake_us / 1000 + 1).utc_valid);
-    assert(katmed_time_idf_set_root(&time, true, false, source, sizeof(source)-1) == ESP_OK);
-    assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, true, 0, source, sizeof(source)-1) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, true, 1, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 2 && start_count == 2);
     assert(katmed_time_idf_sync_server_ipv4() == 0);
     fake_us += 1000000;
     fake_callback(&tv);
     assert(katmed_time_idf_poll(&time, &sync, &server_ipv4));
     assert(sync.quality == CLOCK_HOLDOVER); /* Link must be asserted by network owner. */
-    assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
+    katmed_time_idf_commit_sync_source(server_ipv4);
+    assert(katmed_time_idf_sync_server_ipv4() == fake_server.addr);
+    const int starts_before_link_change = start_count;
+    const int stops_before_link_change = stop_count;
+    fake_callback(&tv);
+    /* A down/up transition may happen entirely between application polls. */
+    assert(katmed_time_idf_set_root(&time, true, 3, source, sizeof(source)-1) == ESP_OK);
+    assert(start_count == starts_before_link_change + 1);
+    assert(stop_count == stops_before_link_change + 1);
+    assert(katmed_time_idf_sync_server_ipv4() == 0);
+    assert(!fake_queue.occupied && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
+    assert(katmed_time_sample(&time, (uint64_t)fake_us / 1000 + 1).utc_valid);
+    assert(katmed_time_idf_set_root(&time, true, 3, source, sizeof(source)-1) == ESP_OK);
+    assert(start_count == starts_before_link_change + 1);
+    assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
     fail_start = 1;
-    assert(katmed_time_idf_set_root(&time, true, true, source,
+    assert(katmed_time_idf_set_root(&time, true, 1, source,
                                    sizeof(source)-1) == ESP_ERR_INVALID_STATE);
     assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
     fail_start = 0;
-    assert(katmed_time_idf_set_root(&time, true, true, source,
+    assert(katmed_time_idf_set_root(&time, true, 1, source,
                                    sizeof(source)-1) == ESP_OK);
-    assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
+    assert(katmed_time_idf_set_root(&time, false, 0, NULL, 0) == ESP_OK);
 }
 
 static void test_core_correction(void)

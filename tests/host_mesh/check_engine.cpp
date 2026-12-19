@@ -454,15 +454,26 @@ int test_network_events(char **argv){
 
     assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
     assert(last_router_ssid_first=='A');
+    level=ROOT;
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+    const uint32_t first_ip_generation=katmed_mesh_root_ip_generation();
+    assert(first_ip_generation && katmed_mesh_root_has_ip());
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+    assert(katmed_mesh_root_ip_generation()==first_ip_generation);
     network_calls.clear();
-    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
+    assert(!katmed_mesh_root_has_ip()); // STA loss precedes the DHCP timeout event.
+    katmed_mesh_poll(&now);
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     assert(last_router_ssid_first=='B');
 
     network_calls.clear();
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED);
+    assert(katmed_mesh_root_ip_generation()==0);
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+    const uint32_t next_ip_generation=katmed_mesh_root_ip_generation();
+    assert(next_ip_generation && next_ip_generation!=first_ip_generation);
     katmed_mesh_poll(&now);
     assert(network_calls.empty()&&last_router_ssid_first=='B');
     StoreWifiProfile saved[2]{};

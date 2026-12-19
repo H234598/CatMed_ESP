@@ -22,6 +22,7 @@ static QueueHandle_t s_observations;
 static KatmedTime *s_owner;
 static atomic_bool s_running;
 static char s_server[64];
+static uint32_t s_ip_generation;
 static atomic_uint_least32_t s_sync_server_ipv4;
 
 uint32_t katmed_time_idf_sync_server_ipv4(void)
@@ -71,12 +72,12 @@ static bool valid_server(const uint8_t *name, size_t length)
     return true;
 }
 
-esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
+esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_generation,
                                    const uint8_t *ntp_server, size_t length)
 {
     if (!time || !time->domain) return ESP_ERR_INVALID_ARG;
     if (s_owner && s_owner != time) return ESP_ERR_INVALID_STATE;
-    const bool needed = is_root && has_ip;
+    const bool needed = is_root && ip_generation != 0;
     if (!needed) {
         if (s_owner == time) {
             atomic_store_explicit(&s_running, false, memory_order_release);
@@ -90,7 +91,7 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
     if (!valid_server(ntp_server, length)) return ESP_ERR_INVALID_ARG;
     if (s_owner && s_owner != time) return ESP_ERR_INVALID_STATE;
     if (atomic_load_explicit(&s_running, memory_order_acquire) &&
-        strlen(s_server) == length &&
+        s_ip_generation == ip_generation && strlen(s_server) == length &&
         memcmp(s_server, ntp_server, length) == 0) return ESP_OK;
     if (atomic_load_explicit(&s_running, memory_order_acquire)) {
         atomic_store_explicit(&s_running, false, memory_order_release);
@@ -111,6 +112,7 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
     esp_err_t result = esp_netif_sntp_init(&config);
     if (result == ESP_OK) {
         s_owner = time;
+        s_ip_generation = ip_generation;
         atomic_store_explicit(&s_running, true, memory_order_release);
         result = esp_netif_sntp_start();
     }

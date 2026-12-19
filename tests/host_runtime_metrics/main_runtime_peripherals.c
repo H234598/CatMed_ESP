@@ -215,6 +215,7 @@ void katmed_mesh_poll(const ClockSample *now)
     unexpected(__func__);
 }
 bool katmed_mesh_root_has_ip(void) { unexpected(__func__); }
+uint32_t katmed_mesh_root_ip_generation(void) { unexpected(__func__); }
 void katmed_mesh_stop(void) { unexpected(__func__); }
 bool katmed_mesh_interaction_input(const KatmedInteractionInput *input, uint64_t ms)
 {
@@ -226,10 +227,10 @@ void katmed_mesh_interaction_status(KatmedInteractionStatus *out, uint64_t ms)
     (void)out; (void)ms;
     unexpected(__func__);
 }
-esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
+esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_generation,
                                   const uint8_t *server, size_t length)
 {
-    (void)time; (void)is_root; (void)has_ip; (void)server; (void)length;
+    (void)time; (void)is_root; (void)ip_generation; (void)server; (void)length;
     unexpected(__func__);
 }
 bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync, uint32_t *server_ipv4)

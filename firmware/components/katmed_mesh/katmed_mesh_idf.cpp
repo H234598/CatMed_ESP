@@ -102,7 +102,8 @@ struct Context {
     StoreProvision provision{};
     QueueHandle_t queue=nullptr;
     bool started=false, active=false, dirty=false;
-    std::atomic<bool> has_ip{false};
+    std::atomic<bool> ip_event_up{false};
+    std::atomic<uint32_t> sta_ip_generation{0};
     std::atomic<bool> wifi_retry_pending{false};
     std::atomic<bool> wifi_reconnect_requested{false};
     std::atomic<bool> wifi_switch_disconnect{false};
@@ -979,12 +980,21 @@ esp_err_t raw_received(uint8_t *data,uint32_t len,uint8_t **out_data,
         saturating_increment(ctx.diagnostics.rx_queue_drops);
     return ESP_OK;
 }
+/* Odd generations have a usable STA address. Advancing on disconnect and
+ * address acquisition also distinguishes two leases seen in one main tick. */
+void set_sta_ip_ready(bool ready){
+    uint32_t generation=ctx.sta_ip_generation.load(std::memory_order_relaxed);
+    while(bool(generation&1u)!=ready &&
+          !ctx.sta_ip_generation.compare_exchange_weak(generation,generation+1u,
+              std::memory_order_release,std::memory_order_relaxed)){}
+}
+
 void ip_event(void *,esp_event_base_t base,int32_t id,void *){
     if(base==IP_EVENT){
         if(id==IP_EVENT_STA_GOT_IP){
-            if(!ctx.has_ip)
+            if(!ctx.ip_event_up.exchange(true,std::memory_order_relaxed))
                 saturating_increment(ctx.diagnostics.ip_got_transitions);
-            ctx.has_ip=true;
+            set_sta_ip_ready(true);
             /* A usable connection ends any previous disconnect attempt. */
             ctx.wifi_retry_pending.store(false,std::memory_order_release);
             ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
@@ -992,9 +1002,9 @@ void ip_event(void *,esp_event_base_t base,int32_t id,void *){
                      static_cast<unsigned long long>(esp_timer_get_time()/1000));
         }
         if(id==IP_EVENT_STA_LOST_IP){
-            if(ctx.has_ip)
+            if(ctx.ip_event_up.exchange(false,std::memory_order_relaxed))
                 saturating_increment(ctx.diagnostics.ip_lost_transitions);
-            ctx.has_ip=false;
+            set_sta_ip_ready(false);
             ESP_LOGI("katmed_net_event","schema=1 event=LOST_IP uptime_ms=%llu",
                      static_cast<unsigned long long>(esp_timer_get_time()/1000));
         }
@@ -1007,6 +1017,7 @@ void wifi_event(void *,esp_event_base_t,int32_t id,void *data) {
         return;
     }
     if (id==WIFI_EVENT_STA_DISCONNECTED) {
+        set_sta_ip_ready(false);
         const auto *event=static_cast<const wifi_event_sta_disconnected_t *>(data);
         const bool switch_pending=ctx.wifi_switch_disconnect.exchange(false,std::memory_order_acq_rel);
         /* A disconnect request can succeed without an event when already disconnected.
@@ -1154,7 +1165,8 @@ extern "C" void katmed_mesh_stop(void){
     night_cancel();
     if(!ctx.started)return;
     interaction.bind(ctx.services.store?ctx.services.store->record.device:0,0,0,false,false,ctx.status.now_ms);greeting_id=0;greeting_until=0;
-    ctx.active=false;ctx.has_ip=false;ctx.shared_waiting=false;
+    ctx.active=false;ctx.ip_event_up=false;ctx.shared_waiting=false;
+    set_sta_ip_ready(false);
     ctx.coordinator_device=0;ctx.remaining_ids=0;
     ctx.sessions=KatmedMeshSessions{};
     note_session_transition();
@@ -1202,7 +1214,12 @@ extern "C" void katmed_mesh_counts(KatmedMeshCounts *out){
 }
 extern "C" bool katmed_mesh_connected(void){return linked()&&session_live();}
 extern "C" bool katmed_mesh_is_coordinator(void){return current_group()&&root();}
-extern "C" bool katmed_mesh_root_has_ip(void){return current_group()&&root()&&ctx.has_ip;}
+extern "C" uint32_t katmed_mesh_root_ip_generation(void){
+    if(!current_group()||!root())return 0;
+    const uint32_t generation=ctx.sta_ip_generation.load(std::memory_order_acquire);
+    return generation&1u ? generation : 0;
+}
+extern "C" bool katmed_mesh_root_has_ip(void){return katmed_mesh_root_ip_generation()!=0;}
 extern "C" bool katmed_mesh_diagnostics(KatmedMeshDiagnostics *out){
     if(!out||!ctx.started)return false;
     *out={ctx.diagnostics.sdk_send_failures.load(std::memory_order_relaxed),
