@@ -60,7 +60,16 @@ static bool reconnect(void *ctx){((FakeWifi*)ctx)->reconnect_calls++;return true
 static bool prepare(void *ctx){FakeReset*f=ctx;f->prepare_calls++;if(f->state!=KATMED_WEB_RESET_IDLE)return false;f->state=KATMED_WEB_RESET_PREPARING;return true;}
 static KatmedWebResetStatus status(void *ctx){return ((FakeReset*)ctx)->state;}
 static KatmedWebResetCancelResult cancel_reset(void *ctx){FakeReset*f=ctx;f->cancel_calls++;if(f->state==KATMED_WEB_RESET_COMMITTED)return KATMED_WEB_RESET_CANCEL_TOO_LATE;if(f->state==KATMED_WEB_RESET_UNAVAILABLE)return KATMED_WEB_RESET_CANCEL_UNAVAILABLE;f->state=KATMED_WEB_RESET_IDLE;return KATMED_WEB_RESET_CANCELLED;}
-static void fill_profiles(char *body,size_t cap,size_t n){size_t at=(size_t)snprintf(body,cap,"{\"profiles\":[");for(size_t i=0;i<n;i++){at+=(size_t)snprintf(body+at,cap-at,"%s{\"ssid\":\"network-%zu\",\"priority\":1,\"credential\":\"open\",\"password\":\"\"}",i?",":"",i);}snprintf(body+at,cap-at,"]}");}
+static void fill_profiles(char *body,size_t cap,size_t n)
+{
+    static const unsigned priorities[]={3,1,1,9,10};
+    assert(n<=sizeof(priorities)/sizeof(priorities[0]));
+    size_t at=(size_t)snprintf(body,cap,"{\"profiles\":[");
+    for(size_t i=0;i<n;++i)
+        at+=(size_t)snprintf(body+at,cap-at,"%s{\"ssid\":\"network-%zu\",\"priority\":%u,"
+                            "\"credential\":\"open\",\"password\":\"\"}",i?",":"",i,priorities[i]);
+    snprintf(body+at,cap-at,"]}");
+}
 
 int main(void){
  FakeWifi wifi={.view={{.id=7,.ssid="existing",.priority=1,.secured=true}},.passwords={"synthetic-secret-never-return"},.count=1};
@@ -70,7 +79,9 @@ int main(void){
  assert(katmed_web_wifi_register((httpd_handle_t)1,&ws));assert(katmed_web_reset_register((httpd_handle_t)1,&rs));
  httpd_req_t req;req_init(&req,NULL);req.authenticated=false;assert(route("/api/wifi",HTTP_GET)(&req)==ESP_OK);assert(!strcmp(req.response_status,"401 Unauthorized"));assert(wifi.list_calls==0);
  req_init(&req,NULL);assert(route("/api/wifi",HTTP_GET)(&req)==ESP_OK);assert(strstr(req.response,"\"profile_limit\":4"));assert(strstr(req.response,"existing"));assert(!strstr(req.response,"synthetic-secret-never-return"));assert(!strstr(req.response,"password"));
- char body[4096];fill_profiles(body,sizeof(body),4);req_init(&req,body);assert(route("/api/wifi/profiles",HTTP_PUT)(&req)==ESP_OK);assert(!strcmp(req.response_status,"200 OK"));assert(wifi.count==4);for(size_t i=0;i<4;i++)assert(wifi.view[i].priority==1&&wifi.view[i].id==100+i); /* ties preserve supplied order */
+ char body[4096];fill_profiles(body,sizeof(body),4);req_init(&req,body);assert(route("/api/wifi/profiles",HTTP_PUT)(&req)==ESP_OK);assert(!strcmp(req.response_status,"200 OK"));assert(wifi.count==4);for(size_t i=0;i<4;i++)assert(wifi.view[i].priority==i+1);
+ assert(!strcmp(wifi.view[0].ssid,"network-1") && !strcmp(wifi.view[1].ssid,"network-2") &&
+        !strcmp(wifi.view[2].ssid,"network-0") && !strcmp(wifi.view[3].ssid,"network-3"));
  const unsigned before=wifi.save_calls;fill_profiles(body,sizeof(body),5);req_init(&req,body);assert(route("/api/wifi/profiles",HTTP_PUT)(&req)==ESP_OK);assert(!strcmp(req.response_status,"422 Unprocessable Content"));assert(wifi.save_calls==before&&wifi.count==4);
  const char secret_body[]="{\"profiles\":[{\"ssid\":\"changed\",\"priority\":2,\"credential\":\"replace\",\"password\":\"synthetic-route-secret\"}]}";
  wipe_calls=wipe_length_count=0;wipe_nonzero=false;req_init(&req,secret_body);assert(route("/api/wifi/profiles",HTTP_PUT)(&req)==ESP_OK);assert(!strcmp(req.response_status,"200 OK"));assert_wiped_body(strlen(secret_body));assert(!strstr(req.response,"synthetic-route-secret"));

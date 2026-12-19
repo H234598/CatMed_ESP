@@ -39,16 +39,7 @@ bool katmed_web_wifi_credentials_valid(const char *ssid, size_t ssid_length,
         return password_length == 0;
     if (action == KATMED_WEB_WIFI_CREDENTIAL_KEEP)
         return password_length == 0;
-    if (!password || password_length > 64) return false;
-    if (password_length >= 8 && password_length <= 63) return true;
-    if (password_length != 64) return false;
-    for (size_t i = 0; i < password_length; ++i) {
-        const char ch = password[i];
-        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
-              (ch >= 'A' && ch <= 'F')))
-            return false;
-    }
-    return true;
+    return password && password_length >= 8 && password_length <= 63;
 }
 
 static esp_err_t wifi_reply(httpd_req_t *req, const char *status, const char *body)
@@ -604,6 +595,20 @@ static esp_err_t wifi_profiles_save(httpd_req_t *req)
         return wifi_error(req, "422 Unprocessable Content", "wifi_input",
                           "WLAN-Profile, Priorität oder Schlüssel haben ein ungültiges Format.");
     }
+    /* Store requires unique, consecutive ranks. Keep submitted order on ties. */
+    for (size_t i = 1; i < count; ++i) {
+        if (profiles[i - 1].priority <= profiles[i].priority) continue;
+        KatmedWebWifiProfileUpdate profile = profiles[i];
+        size_t position = i;
+        do {
+            profiles[position] = profiles[position - 1];
+            --position;
+        } while (position && profiles[position - 1].priority > profile.priority);
+        profiles[position] = profile;
+        secure_wipe(&profile, sizeof(profile));
+    }
+    for (size_t i = 0; i < count; ++i)
+        profiles[i].priority = (uint32_t)(i + 1);
     if (!wifi_services.save_profiles_atomic(wifi_services.context, profiles, count)) {
         if (profiles) { secure_wipe(profiles, limit * sizeof(*profiles)); free(profiles); }
         secure_wipe(body, body_length); free(body);

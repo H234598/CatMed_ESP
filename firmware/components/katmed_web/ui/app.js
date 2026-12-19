@@ -972,10 +972,9 @@
     const encoder = new TextEncoder();
     const ssidBytes = encoder.encode(ssid);
     const passwordBytes = encoder.encode(password);
-    if (!ssidBytes.length || ssidBytes.length > 32 || passwordBytes.length > 64 ||
+    if (!ssidBytes.length || ssidBytes.length > 32 || passwordBytes.length > 63 ||
         (!isOpen && !password.length && !previous?.secured) ||
-        (!isOpen && passwordBytes.length > 0 && passwordBytes.length < 8) ||
-        (passwordBytes.length === 64 && !/^[0-9a-fA-F]{64}$/.test(password))) {
+        (!isOpen && passwordBytes.length > 0 && passwordBytes.length < 8)) {
       notice(tr("SSID oder WLAN-Schlüssel hat eine ungültige Länge."), true);
       return;
     }

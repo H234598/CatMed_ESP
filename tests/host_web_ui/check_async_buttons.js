@@ -261,6 +261,15 @@ async function checkWifiValidEdit() {
   assert.equal(element("wifi-profile-save").disabled, false, "existing profile remains editable at capacity");
   element("wifi-ssid").value = "fixture-user-edit";
   const before = calls.length;
+  element("wifi-open").checked = false;
+  for (const password of ["a".repeat(64), "é".repeat(32)]) {
+    element("wifi-password").value = password;
+    await submit("wifi-profile-form");
+    assert.equal(calls.length, before, "keys longer than 63 UTF-8 bytes must not be sent");
+    assert.equal(element("notice").textContent, "SSID oder WLAN-Schlüssel hat eine ungültige Länge.");
+  }
+  element("wifi-password").value = "";
+  element("wifi-open").checked = true;
   replies.push({status: 200, body: {saved: true}}, wifiReply([keptWifi, editedWifi]));
   await submit("wifi-profile-form");
   assert.deepEqual(calls.slice(before).map(call => [call.options.method, call.url]),
