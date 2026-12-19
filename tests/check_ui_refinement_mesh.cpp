@@ -11,7 +11,7 @@ extern "C" uint32_t refinement_display_selection(void);
 
 static std::vector<uint32_t> uploads;
 static uint32_t upload_generation = 1;
-static bool upload_inventory_available = true;
+static KatmedImageStatus upload_inventory_status = KATMED_IMAGE_OK;
 static unsigned inventory_reads;
 
 extern "C" uint32_t katmed_image_store_local_generation(void) { return upload_generation; }
@@ -20,7 +20,7 @@ extern "C" KatmedImageStatus katmed_image_store_local_pick(
     uint32_t current, bool random, uint32_t entropy, KatmedLocalImageInventory *out)
 {
     ++inventory_reads;
-    if (!upload_inventory_available) return KATMED_IMAGE_UNAVAILABLE;
+    if (upload_inventory_status != KATMED_IMAGE_OK) return upload_inventory_status;
     *out = {};
     for (const auto id : uploads) {
         ++out->count;
@@ -58,10 +58,10 @@ static void local_playback_test()
     const uint32_t id = displayed & ~KATMED_DISPLAY_LOCAL_IMAGE;
     uploads = {id};
     ++upload_generation;
-    upload_inventory_available = false;
+    upload_inventory_status = KATMED_IMAGE_UNAVAILABLE;
     refinement_actual_tick(&store, &state, &now);
     const unsigned blocked = inventory_reads;
-    upload_inventory_available = true;
+    upload_inventory_status = KATMED_IMAGE_OK;
     advance_now(now.monotonic_ms + 500);
     refinement_actual_tick(&store, &state, &now);
     assert(refinement_display_selection() == displayed && inventory_reads == blocked);
@@ -87,11 +87,11 @@ static bool due_pick_retry_test()
     refinement_actual_tick(&store, &state, &now);
     assert(state.image_count == 1 && refinement_display_selection() == 0);
     const unsigned baseline = inventory_reads;
-    upload_inventory_available = false;
+    upload_inventory_status = KATMED_IMAGE_IO_ERROR;
     advance_now(now.monotonic_ms + uint64_t{KATMED_DEFAULT_IMAGE_SECONDS} * 1000);
     refinement_actual_tick(&store, &state, &now);
     assert(inventory_reads == baseline + 1 && refinement_display_selection() == 0);
-    upload_inventory_available = true;
+    upload_inventory_status = KATMED_IMAGE_OK;
     advance_now(now.monotonic_ms + 50);
     refinement_actual_tick(&store, &state, &now);
     assert(inventory_reads == baseline + 1 && refinement_display_selection() == 0);
@@ -106,14 +106,14 @@ static bool due_pick_retry_test()
     advance_now(now.monotonic_ms + interval_ms);
     refinement_actual_tick(&store, &state, &now);
     assert(refinement_display_selection() == 0);
-    upload_inventory_available = false;
+    upload_inventory_status = KATMED_IMAGE_UNAVAILABLE;
     advance_now(now.monotonic_ms + interval_ms);
     refinement_actual_tick(&store, &state, &now);
     const unsigned first_block = inventory_reads;
     advance_now(now.monotonic_ms + 1000);
     refinement_actual_tick(&store, &state, &now);
     assert(inventory_reads == first_block + 1 && refinement_display_selection() == 0);
-    upload_inventory_available = true;
+    upload_inventory_status = KATMED_IMAGE_OK;
     state.alarm_active = true;
     advance_now(now.monotonic_ms + 2000);
     refinement_actual_tick(&store, &state, &now);
@@ -129,7 +129,7 @@ static bool due_pick_retry_test()
     advance_now(now.monotonic_ms + interval_ms);
     refinement_actual_tick(&store, &state, &now);
     assert(refinement_display_selection() == 0);
-    upload_inventory_available = false;
+    upload_inventory_status = KATMED_IMAGE_UNAVAILABLE;
     advance_now(now.monotonic_ms + interval_ms);
     refinement_actual_tick(&store, &state, &now);
     const unsigned pending = inventory_reads;
@@ -142,12 +142,29 @@ static bool due_pick_retry_test()
     off.occurred_at = now;
     off.value.rotation = ROTATION_OFF;
     assert(katmed_mesh_submit_shared(&off, &now, &effects) == MESH_ACCEPTED);
-    upload_inventory_available = true;
+    upload_inventory_status = KATMED_IMAGE_OK;
     advance_now(now.monotonic_ms + 2000);
     refinement_actual_tick(&store, &state, &now);
     assert(inventory_reads == pending && refinement_display_selection() == 0);
     assert(state.settings.rotation == ROTATION_OFF);
     std::puts("Due local pick: turning playback off cancels pending retry PASS");
+
+    uploads = {22, 32};
+    ++upload_generation;
+    upload_inventory_status = KATMED_IMAGE_IO_ERROR;
+    refinement_actual_tick(&store, &state, &now);
+    assert(inventory_reads == pending + 1);
+    advance_now(now.monotonic_ms + 999);
+    refinement_actual_tick(&store, &state, &now);
+    assert(inventory_reads == pending + 1);
+    upload_inventory_status = KATMED_IMAGE_OK;
+    advance_now(now.monotonic_ms + 1);
+    refinement_actual_tick(&store, &state, &now);
+    assert(inventory_reads == pending + 2 && refinement_display_selection() == 0);
+    advance_now(now.monotonic_ms + 1000);
+    refinement_actual_tick(&store, &state, &now);
+    assert(inventory_reads == pending + 2);
+    std::puts("Local inventory: transient directory error recovers after 1000ms without a new mutation");
     return true;
 }
 
