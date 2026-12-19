@@ -48,7 +48,7 @@ static const Entry entries[] = {
     {"HTTP-Origin", {"HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin", "HTTP-Origin"}},
     {"IPv4 (WLAN AP)", {"IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)", "IPv4 (WLAN AP)"}},
     {"IPv4 (WLAN STA)", {"IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)", "IPv4 (WLAN STA)"}},
-    {"Zeiten", {"Times", "Zeiten", "fois", "keer", "разів", "مرات", "次", "veces", "回", "Zeitn", "fojojn", "poHmey"}},
+    {"Zeiten", {"Times", "Zeiten", "Horaires", "Tijden", "Час", "الوقت", "时间", "Horarios", "時刻", "Zeitn", "Tempo", "poHmey"}},
     {"Nächste Fälligkeit HH:MM", {"Next due date HH:MM", "Nächste Fälligkeit HH:MM", "Prochaine date d'échéance HH : MM", "Volgende vervaldatum HH:MM", "Наступний термін ГГ:ХХ", "تاريخ الاستحقاق التالي HH:MM", "下一个截止日期 HH:MM", "Próxima fecha de vencimiento HH:MM", "次回の期日 HH:MM", "Nächste Fälligkeit HH:MM", "Venonta ligdato HH:MM", "Hergh poH veb HH:MM"}},
     {"Sprachen", {"Languages", "Sprachen", "Langues", "Talen", "Мови", "اللغات", "语言", "Idiomas", "言語", "Sprachn", "Lingvoj", "Holmey"}},
     {"Rotation", {"Rotation", "Rotation", "Rotation", "Rotatie", "Обертання", "الدوران", "旋转", "Rotación", "回転", "Drehung", "Rotacio", "DIng"}},
