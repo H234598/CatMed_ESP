@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "Preparación cancelada.",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "Restablecimiento confirmado en la pantalla; ya no se puede cancelar.",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "Seleccione un archivo JPEG de hasta 128 KiB.",
+    "Unvollständiges oder ungültiges JPEG.": "JPEG incompleto o no válido.",
+    "Bildupload unterbrochen. Erneut versuchen.": "Carga interrumpida. Inténtalo de nuevo.",
     "Bild geprüft und gespeichert.": "Imagen revisada y guardada.",
     "Bild entfernt.": "Imagen eliminada.",
     "Mitgeliefertes Bild geprüft.": "Imagen incluida comprobada.",

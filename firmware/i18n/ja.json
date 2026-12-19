@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "準備はキャンセルされました。",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "画面でリセットが確認されました。キャンセルはできません。",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "128 KiB までの JPEG ファイルを選択してください。",
+    "Unvollständiges oder ungültiges JPEG.": "JPEGが不完全か無効です。",
+    "Bildupload unterbrochen. Erneut versuchen.": "送信が中断されました。再試行してください。",
     "Bild geprüft und gespeichert.": "画像を確認して保存しました。",
     "Bild entfernt.": "画像は削除されました。",
     "Mitgeliefertes Bild geprüft.": "付属画像を確認しました。",

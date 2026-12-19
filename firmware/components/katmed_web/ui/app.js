@@ -142,6 +142,10 @@
     if (error.status === 403) return tr("Zugriff abgelehnt. Bitte Seite neu laden und erneut anmelden.");
     if (error.status === 409) return tr("Die Daten haben sich geändert. Aktuelle Werte wurden neu geladen.");
     if (error.status === 413) return tr("Die Eingabe ist zu groß.");
+    if (error.status === 422 && error.code === "invalid_image")
+      return tr("Unvollständiges oder ungültiges JPEG.");
+    if (error.status === 400 && error.code === "upload_interrupted")
+      return tr("Bildupload unterbrochen. Erneut versuchen.");
     if (error.status === 422) return tr("Ungültige Eingabe. Bitte Wert und Format prüfen.");
     if (error.status === 429) return tr("Zu viele Versuche. Bitte später erneut versuchen.");
     if (error.status === 503) return tr("Speichern derzeit nicht verfügbar. Bitte später erneut versuchen.");

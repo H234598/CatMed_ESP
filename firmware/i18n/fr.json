@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "Préparation annulée.",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "Réinitialisation confirmée sur l'écran ; il n'est plus possible d'annuler.",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "Veuillez sélectionner un fichier JPEG d'une taille maximale de 128 Ko.",
+    "Unvollständiges oder ungültiges JPEG.": "JPEG incomplet ou invalide.",
+    "Bildupload unterbrochen. Erneut versuchen.": "Envoi interrompu. Réessayez.",
     "Bild geprüft und gespeichert.": "Image vérifiée et enregistrée.",
     "Bild entfernt.": "Image supprimée.",
     "Mitgeliefertes Bild geprüft.": "Image fournie vérifiée.",

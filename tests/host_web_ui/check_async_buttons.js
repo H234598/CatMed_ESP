@@ -47,7 +47,7 @@ vm.runInNewContext(script.replace("const state = {", "const state = window.__tes
   .replace("function renderConfig(config) {", "window.__renderConfig=renderConfig; window.__validConfig=validConfig; window.__saveField=saveField; function renderConfig(config) {")
   .replace("async function applyBootstrap(bootstrap) {", "window.__testApplyBootstrap=applyBootstrap; window.__testApi=api; async function applyBootstrap(bootstrap) {")
   .replace("function cancelResetOnLeave() {", "window.__testShow = show; function cancelResetOnLeave() {"), {
-  document, window, history, location, TextEncoder,
+  document, window, history, location, TextEncoder, Blob,
   setTimeout: (callback, delay) => { callback.delay = delay; timers.push(callback); },
   fetch: async (url, options) => {
     calls.push({url, options});
@@ -95,6 +95,51 @@ async function invoke(id) {
 async function submit(id) {
   const form = element(id);
   await form.listeners.submit({ currentTarget: form, preventDefault() {} });
+}
+
+async function checkImageUpload() {
+  const form = element("image-upload-form");
+  const button = element("submit-image");
+  const photo = new Blob(["fixture"], {type: "image/jpeg"});
+  const previous = element("media-usage");
+  previous.textContent = "previous image list";
+  element("image-upload").files = [photo];
+  form.querySelectorAll = () => [button];
+  let resets = 0;
+  form.reset = () => { resets++; };
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const firstCall = calls.length;
+  for (const [status, code, message] of [
+    [422, "invalid_image", "Unvollständiges oder ungültiges JPEG."],
+    [400, "upload_interrupted", "Bildupload unterbrochen. Erneut versuchen."],
+    [507, "storage_unavailable", "Der Bildspeicher ist voll oder derzeit nicht verfügbar."],
+  ]) {
+    replies.push({status, body: {error: code}});
+    const pending = submit(form.id);
+    assert.equal(button.disabled, true);
+    await pending;
+    assert.equal(button.disabled, false);
+    assert.equal(element("notice").textContent, message);
+    assert.equal(element("notice").classList.error, true);
+    assert.equal(previous.textContent, "previous image list");
+    assert.equal(resets, 0);
+  }
+  assert.equal(calls.length - firstCall, 3);
+  for (const {url, options} of calls.slice(firstCall)) {
+    assert.equal(url, "/api/images");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["Content-Type"], "image/jpeg");
+    assert.equal(options.headers["X-Katmed-CSRF"], "synthetic-csrf");
+    assert.equal(options.body, photo);
+  }
+  replies.push({status: 201, body: {id: 1}},
+    {status: 200, body: {images: [], used_bytes: 0, free_bytes: 1024, image_count: 0, next_offset: false}});
+  await submit(form.id);
+  assert.equal(calls.at(-1).url, "/api/images?offset=0");
+  assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
+  assert.equal(element("notice").classList.error, false);
+  assert.equal(resets, 1);
+  assert.equal(replies.length, 0);
 }
 
 const keptWifi = {id: 1, ssid: "fixture-kept", priority: 1, secured: true};
@@ -265,6 +310,11 @@ async function checkRuntimeSetupActions(first) {
 
 (async () => {
   await window.__testStartup;
+  if (process.argv[2] === "image_upload") {
+    await checkImageUpload();
+    console.log("image upload errors, request body and successful retry PASS");
+    return;
+  }
   if (process.argv[2] === "runtime_setup_save" || process.argv[2] === "runtime_setup_exit") {
     await checkRuntimeSetupActions(process.argv[2] === "runtime_setup_save" ? "save" : "exit");
     return;
@@ -745,6 +795,7 @@ async function checkRuntimeSetupActions(first) {
   await checkWifiStaleEdit();
   await checkRuntimeSetupActions("save");
   await checkRuntimeSetupActions("exit");
+  await checkImageUpload();
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
   console.log("async buttons, Advanced scroll restore and physical reset web flow: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

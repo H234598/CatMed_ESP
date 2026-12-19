@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "Preparation canceled.",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "Reset confirmed on the display; cancellation is no longer possible.",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "Please select a JPEG file up to 128 KiB.",
+    "Unvollständiges oder ungültiges JPEG.": "Incomplete or invalid JPEG.",
+    "Bildupload unterbrochen. Erneut versuchen.": "Image upload interrupted. Try again.",
     "Bild geprüft und gespeichert.": "Image checked and saved.",
     "Bild entfernt.": "Image removed.",
     "Mitgeliefertes Bild geprüft.": "Supplied image checked.",

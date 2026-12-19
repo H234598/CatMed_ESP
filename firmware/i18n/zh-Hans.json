@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "准备工作取消。",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "已在屏幕上确认重置；无法再取消。",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "请选择最大 128 KiB 的 JPEG 文件。",
+    "Unvollständiges oder ungültiges JPEG.": "JPEG 不完整或无效。",
+    "Bildupload unterbrochen. Erneut versuchen.": "上传中断，请重试。",
     "Bild geprüft und gespeichert.": "检查并保存图像。",
     "Bild entfernt.": "图像已删除。",
     "Mitgeliefertes Bild geprüft.": "已检查附带图片。",

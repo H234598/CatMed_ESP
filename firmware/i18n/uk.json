@@ -387,6 +387,8 @@
     "Vorbereitung abgebrochen.": "Підготовка скасована.",
     "Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.": "Скидання підтверджено на дисплеї; скасування більше неможливе.",
     "Bitte eine JPEG-Datei bis 128 KiB auswählen.": "Виберіть файл JPEG розміром до 128 КБ.",
+    "Unvollständiges oder ungültiges JPEG.": "Неповний або некоректний JPEG.",
+    "Bildupload unterbrochen. Erneut versuchen.": "Передавання перервано. Повторіть.",
     "Bild geprüft und gespeichert.": "Зображення перевірено та збережено.",
     "Bild entfernt.": "Зображення видалено.",
     "Mitgeliefertes Bild geprüft.": "Зображення з комплекту перевірено.",
