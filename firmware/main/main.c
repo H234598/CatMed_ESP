@@ -103,6 +103,7 @@ typedef struct {
     LocalSettings local;
     KatmedDisplayPolicy display_policy;
     bool backlight_applied;
+    uint64_t backlight_visible_since_ms;
     uint8_t brightness_applied;
     uint8_t brightness_preview; /* app-loop owned; zero means no transient override */
     EventId boot;
@@ -935,6 +936,11 @@ static void display_ui_publish(Runtime *rt)
     published_orientation_automatic=automatic;
     DISPLAY_MB_UNLOCK(&display_mailbox);
 }
+static bool display_ui_awake(const Runtime *rt)
+{
+    return rt->backlight_applied && (!rt->display_policy.initialized || rt->display_policy.awake);
+}
+
 static void display_policy_step(Runtime *rt,const ClockSample *now)
 {
     const KatmedDisplaySettings settings=rt->store_ready ? rt->store.record.display : katmed_display_defaults();
@@ -951,8 +957,12 @@ static void display_policy_step(Runtime *rt,const ClockSample *now)
         else rt->brightness_preview=0; /* retry only the accepted value on the next policy step */
     }
     if(rt->backlight_applied!=awake && lvgl_port_lock(10)){
-        ui_set_display_awake(awake);lvgl_port_unlock();
-        if(board_set_backlight(awake)==BOARD_OK)rt->backlight_applied=awake;
+        if(board_set_backlight(awake)==BOARD_OK){
+            rt->backlight_applied=awake;
+            if(awake)rt->backlight_visible_since_ms=monotonic_ms();
+        }
+        ui_set_display_awake(display_ui_awake(rt));
+        lvgl_port_unlock();
     }
 }
 
@@ -2592,10 +2602,15 @@ static bool same_alarm_round(AlarmRoundId a, AlarmRoundId b)
 
 static void display_touch_sample(const AppState *state,const BoardTouch *touch,bool valid)
 {
+    /* A failed backlight change must not let a contact begun in the dark
+     * reach the UI, even if the light recovers before the finger lifts. */
+    const bool lit=runtime.backlight_applied &&
+        touch->monotonic_ms>=runtime.backlight_visible_since_ms;
+    if(!lit && valid && touch->down)runtime.display_policy.consume_contact=true;
     const bool allow=katmed_display_touch(&runtime.display_policy,valid,touch->down,
                                           state && state->alarm_active,touch->monotonic_ms);
-    if(allow || !valid || (valid && !touch->down && runtime.display_policy.awake &&
-                           !runtime.display_policy.consume_contact))
+    if(!valid || (lit && (allow || (!touch->down && runtime.display_policy.awake &&
+                                   !runtime.display_policy.consume_contact))))
         ui_touch_sample(touch->down,touch->x,touch->y,valid,touch->monotonic_ms);
     else ui_touch_sample(false,0,0,false,touch->monotonic_ms);
 }
@@ -2652,7 +2667,7 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
         else ui_shared_result(runtime.shared_feedback>0);
         runtime.shared_feedback=0;
     }
-    ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
+    ui_set_display_awake(display_ui_awake(&runtime));
     if (contact_interrupted) {
         ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
         contact_interrupted = false;
@@ -2674,7 +2689,7 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
     }
     if (touch != NULL) {
         display_touch_sample(state,touch,touch_valid);
-        ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
+        ui_set_display_awake(display_ui_awake(&runtime));
     }
 #if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
     if (board_touch_sampler_running()) {
@@ -2692,7 +2707,7 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
             const bool valid=result==BOARD_OK && queued.monotonic_ms>=round_floor;
             display_touch_sample(state,&queued,valid);
         }
-        ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
+        ui_set_display_awake(display_ui_awake(&runtime));
     }
 #endif
     if (render_due && state != NULL && local != NULL) {

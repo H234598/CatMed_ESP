@@ -90,8 +90,10 @@ BoardResult board_set_brightness(uint8_t value){
     applied_brightness=value;return BOARD_OK;
 }
 static bool backlight_enabled;
+static bool fail_backlight;
 static unsigned backlight_calls;
 BoardResult board_set_backlight(bool awake){
+    if(fail_backlight)return BOARD_IO_ERROR;
     backlight_enabled=awake;
     ++backlight_calls;
     return BOARD_OK;
@@ -102,7 +104,8 @@ void lvgl_port_unlock(void){}
 /* Standalone Main bridge only: native UI integration links its strong implementation. */
 static bool veto_display_rebuild;
 __attribute__((weak)) bool ui_prepare_display_rebuild(void){return !veto_display_rebuild;}
-__attribute__((weak)) void ui_set_display_awake(bool awake){(void)awake;}
+static bool ui_display_awake;
+__attribute__((weak)) void ui_set_display_awake(bool awake){ui_display_awake=awake;}
 static unsigned deferred_calls,final_shared_calls,ui_completion_order;
 __attribute__((weak)) void ui_deferred_result(const UiRequest *request,UiSubmitResult result){
     assert(request->kind==UI_REQUEST_SET_ROTATION_MODE && result==UI_SUBMIT_PENDING_SHARED);
@@ -110,7 +113,11 @@ __attribute__((weak)) void ui_deferred_result(const UiRequest *request,UiSubmitR
 }
 __attribute__((weak)) void ui_shared_result(bool accepted){assert(!accepted && ui_completion_order==1);ui_completion_order=2;++final_shared_calls;}
 __attribute__((weak)) void ui_shared_timeout(void){assert(ui_completion_order==1);ui_completion_order=2;++final_shared_calls;}
-__attribute__((weak)) void ui_touch_sample(bool down,int16_t x,int16_t y,bool valid,uint64_t now){(void)down;(void)x;(void)y;(void)valid;(void)now;}
+static unsigned ui_touch_presses;
+__attribute__((weak)) void ui_touch_sample(bool down,int16_t x,int16_t y,bool valid,uint64_t now){
+    (void)x;(void)y;(void)now;
+    if(down && valid)++ui_touch_presses;
+}
 __attribute__((weak)) UiView ui_current_view(void){return CLOCK;}
 __attribute__((weak)) void ui_render(const AppState *state,const LocalSettings *local,UiView view,const ClockSample *clock){(void)state;(void)local;(void)view;(void)clock;}
 
@@ -618,8 +625,39 @@ static void test_night_due_backlight(void)
 
     advance_to_real_due();
     now=clock_sample(runtime.boot_domain);
+    fail_backlight=true;
     display_policy_step(&runtime,&now);
-    assert(backlight_enabled && backlight_calls==before+2 && applied_brightness==37);
+    assert(!backlight_enabled && !runtime.backlight_applied && !ui_display_awake);
+    const unsigned presses=ui_touch_presses;
+    BoardTouch touch={.down=true,.x=120,.y=120,.monotonic_ms=now.monotonic_ms};
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses);
+
+    fail_backlight=false;
+    fake_microseconds+=50000;
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(backlight_enabled && ui_display_awake && backlight_calls==before+2 && applied_brightness==37);
+    touch.monotonic_ms+=10;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses);
+    touch.down=false;
+    touch.monotonic_ms+=10;
+    display_touch_sample(&runtime.state,&touch,true);
+    touch.down=true;
+    touch.monotonic_ms+=10;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses);
+    touch.monotonic_ms=now.monotonic_ms+20;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses);
+    touch.down=false;
+    touch.monotonic_ms+=25;
+    display_touch_sample(&runtime.state,&touch,true);
+    touch.down=true;
+    touch.monotonic_ms+=25;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses+1);
     assert(!runtime.display_policy.wake_until_ms && !runtime.store.record.last_confirmation.valid);
 
     const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
@@ -628,7 +666,7 @@ static void test_night_due_backlight(void)
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && backlight_calls==before+3 && !runtime.display_policy.wake_until_ms);
     assert(runtime.store.record.display.brightness==37);
-    puts("night due backlight: scheduled alarm after midnight, confirmation, immediate darkening without touch window PASS");
+    puts("night due backlight: scheduled alarm, failed wake, queued/held contact quarantine, confirmation and darkening PASS");
 }
 
 static void test_offline_deadline_restore(void)

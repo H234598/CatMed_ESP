@@ -39,6 +39,8 @@ static bool render_trace_open[KATMED_RENDER_INNER_COUNT];
 static uint8_t render_trace_lock_success;
 static bool board_backlight_enabled = true;
 static unsigned board_backlight_changes;
+static int64_t touch_clock_us;
+int64_t esp_timer_get_time(void) { return touch_clock_us; }
 static uint8_t board_brightness;
 static unsigned board_brightness_changes;
 BoardResult board_set_backlight(bool enabled)
@@ -95,6 +97,7 @@ KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback,
 }
 static void dispatch(bool down, int x, bool valid, uint64_t ms,
                      bool fail, bool render_due) {
+    touch_clock_us = (int64_t)ms * 1000;
     ClockSample clock = {.monotonic_ms = ms, .domain = 1};
     BoardTouch touch = {.down = down, .x = (int16_t)x, .y = 100,
                         .monotonic_ms = ms};
@@ -330,6 +333,7 @@ static void night_copy_display(void)
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    runtime.backlight_applied = true;
 #ifdef KATMED_REAL_INTERACTION_ADAPTER
     if (strcmp(argv[1], "interaction_real_overflow") == 0) {
         main_engine_start();
