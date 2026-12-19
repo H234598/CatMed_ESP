@@ -314,6 +314,9 @@ KatmedImageStatus katmed_images_validate_variant(uint32_t index, uint32_t profil
     }
     uint8_t hash[32];
     KatmedImageStatus status = hash_range(v->offset, v->length, hash, &failure);
+    if(status == KATMED_IMAGE_IO_ERROR &&
+       (failure.status == KATMED_IMAGE_UNAVAILABLE || failure.status == KATMED_IMAGE_BUSY))
+        status = failure.status;
     if(status == KATMED_IMAGE_OK && memcmp(hash, v->sha256, sizeof(hash)) != 0)
         status = KATMED_IMAGE_BAD_HASH;
     publish_timing(&variant_hash_timing,complete_timing(start,status,failure,sequence));

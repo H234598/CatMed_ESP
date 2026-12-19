@@ -68,10 +68,10 @@ static uint8_t render_cache_digest[32];
 #ifdef ESP_PLATFORM
 static uint32_t render_cache_user_id;
 static bool parse_user_path(const char *path, uint32_t *id);
-/* LVGL's FS open callback can only return a handle or NULL. Keep the Store
- * admission result scoped to this thread's synchronous decoder open. */
-static _Thread_local KatmedImageStatus *decoder_open_reader_status;
 #endif
+/* LVGL's FS open callback can only return a handle or NULL. Keep the storage
+ * result scoped to this thread's synchronous decoder open. */
+static _Thread_local KatmedImageStatus *decoder_open_reader_status;
 
 static void clear_render_cache(void)
 {
@@ -396,11 +396,11 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
     uint32_t index = 0, profile = 0;
 #ifdef ESP_PLATFORM
     uint32_t user_id = 0;
-    bool user_image = parse_user_path(path, &user_id);
-    if(!user_image && !parse_path(path, &index, &profile)) return NULL;
+    const bool uploaded_image = parse_user_path(path, &user_id);
 #else
-    if(!parse_path(path, &index, &profile)) return NULL;
+    const bool uploaded_image = false;
 #endif
+    if(!uploaded_image && !parse_path(path, &index, &profile)) return NULL;
     ImageFile *file = NULL;
     for(unsigned i = 0; i < KATMED_IMAGE_MAX_OPEN_FILES; ++i) {
         if(!file_pool[i].used) {
@@ -412,23 +412,26 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
         record_render_error(KATMED_IMAGE_UNAVAILABLE);
         return NULL;
     }
+    KatmedImageStatus status = uploaded_image ? KATMED_IMAGE_OK :
+        katmed_images_validate_variant(index, profile);
 #ifdef ESP_PLATFORM
-    if (!user_image && katmed_images_validate_variant(index, profile) != KATMED_IMAGE_OK)
-        return NULL;
-    if (!user_image) user_id = UINT32_C(0x80000000) | (index << 1u) | profile;
     KatmedUserImageInfo info;
     KatmedImageReader reader;
-    const KatmedImageStatus store_status = katmed_image_store_open_read(user_id, &reader, &info);
-    if (store_status != KATMED_IMAGE_OK) {
-        if ((store_status == KATMED_IMAGE_BUSY || store_status == KATMED_IMAGE_UNAVAILABLE) &&
+    if (status == KATMED_IMAGE_OK) {
+        if (!uploaded_image) user_id = UINT32_C(0x80000000) | (index << 1u) | profile;
+        status = katmed_image_store_open_read(user_id, &reader, &info);
+    }
+#endif
+    if (status != KATMED_IMAGE_OK) {
+        if ((status == KATMED_IMAGE_BUSY || status == KATMED_IMAGE_UNAVAILABLE) &&
             decoder_open_reader_status)
-            *decoder_open_reader_status = store_status;
+            *decoder_open_reader_status = status;
         return NULL;
     }
+#ifdef ESP_PLATFORM
     *file = (ImageFile){.position=0u, .length=info.bytes, .reader=reader,
                         .sticky=KATMED_IMAGE_OK, .user_image=true, .used=true};
 #else
-    if(katmed_images_validate_variant(index, profile) != KATMED_IMAGE_OK) return NULL;
     const KatmedImageVariant *variant = katmed_images_variant(index, profile);
     *file = (ImageFile){.index = (uint8_t)index, .profile = (uint8_t)profile,
                         .position = 0u, .length=variant->length,
@@ -627,14 +630,10 @@ static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
     }
 #endif
     KatmedImageStatus reader_status = KATMED_IMAGE_IO_ERROR;
-#ifdef ESP_PLATFORM
     KatmedImageStatus *const previous_open = decoder_open_reader_status;
     decoder_open_reader_status = &reader_status;
-#endif
     const lv_result_t opened = lv_image_decoder_open(&decoder, selection->lvgl_path, NULL);
-#ifdef ESP_PLATFORM
     decoder_open_reader_status = previous_open;
-#endif
     if(opened != LV_RESULT_OK) {
         uint64_t end = monotonic_us();
         jpeg_decode_timing = (KatmedImageTimingSample){

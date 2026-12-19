@@ -52,6 +52,7 @@ static void io_end(unsigned width,unsigned height) {
 
 static bool fail_decoder_read;
 static uint64_t pack_reads, cache_bytes, hash_starts;
+static uint64_t unavailable_from_hash;
 bool __real_katmed_images_hash_start(KatmedImageHash *);
 bool __wrap_katmed_images_hash_start(KatmedImageHash *hash) {
     ++hash_starts; return __real_katmed_images_hash_start(hash);
@@ -147,6 +148,40 @@ static bool alarm_pack_read(void *ctx,uint32_t off,uint8_t *out,size_t want,size
     if(fail_decoder_read) return false;
     if(fseek(f,off,SEEK_SET)) return false;
     *got=fread(out,1,want,f);return *got==want;
+}
+
+static bool alarm_pack_read_detailed(void *context, uint32_t offset, uint8_t *buffer,
+                                     size_t wanted, size_t *actual, KatmedImageIoFailure *failure)
+{
+    if(unavailable_from_hash && hash_starts >= unavailable_from_hash) {
+        *actual=0;
+        *failure=(KatmedImageIoFailure){KATMED_IMAGE_IO_VALIDATION_LOCK,KATMED_IMAGE_UNAVAILABLE};
+        return false;
+    }
+    return alarm_pack_read(context,offset,buffer,wanted,actual);
+}
+
+static void check_validation_outage(void)
+{
+    lv_obj_t *screen=lv_screen_active();
+    lv_obj_t *image=lv_image_create(screen);
+    lv_obj_t *fallback=lv_label_create(screen);
+    unavailable_from_hash=hash_starts+1;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_UNAVAILABLE);
+    KatmedImageTimingSample variant=katmed_images_variant_hash_timing();
+    assert(variant.status==KATMED_IMAGE_UNAVAILABLE &&
+           variant.io_stage==KATMED_IMAGE_IO_VALIDATION_LOCK);
+    unavailable_from_hash=hash_starts+2;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_images_jpeg_decode_timing().decode_stage==KATMED_JPEG_OPEN_FAILED);
+    assert(lv_obj_is_hidden(image) && !lv_obj_is_hidden(fallback));
+    unavailable_from_hash=0;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_OK);
+    assert(!lv_obj_is_hidden(image) && lv_obj_is_hidden(fallback));
+    lv_obj_delete(image);
+    lv_obj_delete(fallback);
+    assert(katmed_images_open_file_count()==0);
+    puts("validation_lock_outage_keeps_retryable_status=1 decoder_open=1 recovered=1");
 }
 
 /* The real TJpgD callback must finish once the requested partial-refresh rows
@@ -276,13 +311,15 @@ int main(int argc, char **argv)
     lv_display_set_user_data(display, &host);
     katmed_images_register_lvgl_fs();
     FILE *pack=fopen(argv[3],"rb");assert(pack);source_file=pack;
-    KatmedStorage storage={pack,katmed_generated_catalog.pack_bytes,alarm_pack_read,NULL};
+    KatmedStorage storage={pack,katmed_generated_catalog.pack_bytes,alarm_pack_read,
+                           alarm_pack_read_detailed};
     assert(katmed_images_mount_storage(storage)==KATMED_IMAGE_OK);
     if(argc==5 && !single80) {
         check_jpeg_diagnostics(host.width>host.height?ORIENTATION_90:ORIENTATION_0);
         lv_display_delete(display);katmed_images_unmount();fclose(pack);lv_deinit();
         free(incremental);free(baseline);free(buffer);free(host.frame);return 0;
     }
+    check_validation_outage();
     check_decoder_clip(host.width, host.height);
     lv_image_decoder_t *dec=NULL;
     while((dec=lv_image_decoder_get_next(dec))) if(dec->name && strcmp(dec->name,"TJPGD")==0) {
