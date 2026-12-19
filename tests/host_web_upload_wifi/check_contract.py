@@ -38,7 +38,7 @@ class RouteContractTests(unittest.TestCase):
         source = MEDIA_C.read_text(encoding="utf-8")
         self.assertIn("authorize(req, false)", source)
         self.assertIn("authorize(req, true)", source)
-        self.assertIn("katmed_image_store_list", source)
+        self.assertIn("katmed_image_store_page", source)
         self.assertIn("katmed_image_store_remove(id)", source)
         self.assertIn("katmed_image_store_open_read", source)
         self.assertIn("katmed_image_store_read", source)

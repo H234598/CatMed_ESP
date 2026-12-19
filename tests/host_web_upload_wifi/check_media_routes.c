@@ -37,6 +37,7 @@ static struct {
     unsigned import_count;
     bool import_fail;
     bool read_fail;
+    bool list_fail;
 } store;
 
 static void response_append(httpd_req_t *req, const char *data, ssize_t length)
@@ -151,11 +152,17 @@ KatmedImageStatus katmed_images_builtin_variant_info(uint32_t index, uint32_t pr
     *out = (KatmedImageVariantInfo){.bytes = 42, .width = 240, .height = 240};
     return KATMED_IMAGE_OK;
 }
-KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats)
 {
-    if (index >= store.image_count) return KATMED_IMAGE_NOT_FOUND;
-    *out = store.images[index].info;
-    return KATMED_IMAGE_OK;
+    if (store.list_fail) return KATMED_IMAGE_IO_ERROR;
+    *count = 0;
+    while (*count < capacity && offset < store.image_count) {
+        items[*count] = store.images[offset++].info;
+        ++*count;
+    }
+    return katmed_image_store_stats(stats);
 }
 KatmedImageStatus katmed_image_store_upload_begin(uint32_t expected,
                                                    KatmedImageUpload *out)
@@ -325,7 +332,19 @@ int main(void)
     assert(katmed_web_media_register(&server, &services));
     assert(server.count == 5);
 
-    httpd_req_t req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
+    store.list_fail = true;
+    httpd_req_t req = request(HTTP_GET, NULL, "offset=0", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_error") != NULL);
+    assert(strstr(req.response, "\"images\":[") == NULL);
+    store.list_fail = false;
+
+    req = request(HTTP_GET, NULL, "offset=4294967295", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strstr(req.response, "\"offset\":1,\"images\":[],\"next_offset\":false") != NULL);
+
+    req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
     req.authenticated = false;
     assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "401 Unauthorized") == 0);

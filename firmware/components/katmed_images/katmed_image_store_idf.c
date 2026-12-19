@@ -503,27 +503,61 @@ KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImag
     return get_image(id, out, KATMED_IMAGE_UNAVAILABLE);
 }
 
+static KatmedImageStatus collect_local_ids_locked(uint32_t after, uint32_t *ids,
+                                                   size_t capacity, size_t *found,
+                                                   uint32_t *total)
+{
+    DIR *directory = opendir(STORE_DIRECTORY);
+    if (!directory) return KATMED_IMAGE_IO_ERROR;
+    size_t count = 0;
+    uint32_t image_count = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(directory)) != NULL) {
+        uint32_t id;
+        if (!parse_image_name(entry->d_name, &id)) continue;
+        if (total && image_count < UINT32_MAX) ++image_count;
+        if (!capacity || id <= after) continue;
+
+        size_t position = 0;
+        while (position < count && ids[position] < id) ++position;
+        if (position == capacity || (position < count && ids[position] == id))
+            continue;
+        if (count < capacity) ++count;
+        if (position + 1 < count)
+            memmove(&ids[position + 1], &ids[position],
+                    (count - position - 1) * sizeof(*ids));
+        ids[position] = id;
+    }
+    const bool complete = errno == 0;
+    closedir(directory);
+    if (!complete) return KATMED_IMAGE_IO_ERROR;
+    if (found) *found = count;
+    if (total) *total = image_count;
+    return KATMED_IMAGE_OK;
+}
+
+static KatmedImageStatus local_id_at_locked(uint32_t index, uint32_t *id)
+{
+    uint32_t previous = 0;
+    for (uint32_t position = 0; ; ++position) {
+        size_t found = 0;
+        KatmedImageStatus status = collect_local_ids_locked(previous, id, 1, &found, NULL);
+        if (status != KATMED_IMAGE_OK) return status;
+        if (!found) return KATMED_IMAGE_NOT_FOUND;
+        if (position == index) return KATMED_IMAGE_OK;
+        previous = *id;
+    }
+}
+
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)
 {
-    if (out == NULL || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
-    uint32_t previous = 0u;
-    for (uint32_t position = 0; position <= index; ++position) {
-        DIR *directory = opendir(STORE_DIRECTORY);
-        if (directory == NULL) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
-        uint32_t candidate = UINT32_MAX;
-        struct dirent *entry;
-        while ((entry = readdir(directory)) != NULL) {
-            uint32_t id;
-            if (parse_image_name(entry->d_name, &id) && id > previous && id < candidate)
-                candidate = id;
-        }
-        closedir(directory);
-        if (candidate == UINT32_MAX) { leave_store(); return KATMED_IMAGE_NOT_FOUND; }
-        previous = candidate;
-    }
-    KatmedImageStatus result = file_info_locked(previous, out);
+    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    uint32_t id = 0;
+    KatmedImageStatus status = local_id_at_locked(index, &id);
+    if (status == KATMED_IMAGE_OK) status = file_info_locked(id, out);
     leave_store();
-    return result;
+    return status;
 }
 
 KatmedImageStatus katmed_image_store_remove(uint32_t id)
@@ -588,30 +622,60 @@ KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
     return KATMED_IMAGE_OK;
 }
 
-KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
+static KatmedImageStatus storage_totals_locked(KatmedImageStoreStats *out)
 {
-    if (out == NULL || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     size_t total = 0, used = 0;
     if (esp_littlefs_info(STORE_PARTITION, &total, &used) != ESP_OK || used > total ||
-        total > UINT32_MAX || used > UINT32_MAX) {
-        leave_store();
+        total > UINT32_MAX || used > UINT32_MAX)
         return KATMED_IMAGE_IO_ERROR;
-    }
-    uint32_t count = 0;
-    DIR *directory = opendir(STORE_DIRECTORY);
-    if (directory == NULL) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
-    struct dirent *entry;
-    while ((entry = readdir(directory)) != NULL) {
-        uint32_t id;
-        if (parse_image_name(entry->d_name, &id) && count < UINT32_MAX) ++count;
-    }
-    closedir(directory);
     *out = (KatmedImageStoreStats){.total_bytes=(uint32_t)total,
                                   .used_bytes=(uint32_t)used,
-                                  .free_bytes=(uint32_t)(total-used),
-                                  .image_count=count};
-    leave_store();
+                                  .free_bytes=(uint32_t)(total-used)};
     return KATMED_IMAGE_OK;
+}
+
+KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
+{
+    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    KatmedImageStatus status = storage_totals_locked(out);
+    if (status == KATMED_IMAGE_OK)
+        status = collect_local_ids_locked(0, NULL, 0, NULL, &out->image_count);
+    leave_store();
+    return status;
+}
+
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats)
+{
+    if (!items || !count || !stats || !capacity || capacity > KATMED_IMAGE_STORE_PAGE_MAX)
+        return KATMED_IMAGE_BAD_RANGE;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+
+    *count = 0;
+    uint32_t after = 0;
+    uint32_t ids[KATMED_IMAGE_STORE_PAGE_MAX];
+    size_t found = 0;
+    KatmedImageStatus status = storage_totals_locked(stats);
+    if (status != KATMED_IMAGE_OK) goto done;
+
+    if (offset) {
+        /* Clamp end-of-list offsets before walking the prefix. */
+        status = collect_local_ids_locked(0, NULL, 0, NULL, &stats->image_count);
+        if (status != KATMED_IMAGE_OK || offset >= stats->image_count) goto done;
+        status = local_id_at_locked(offset - 1, &after);
+        if (status != KATMED_IMAGE_OK) goto done;
+    }
+    status = collect_local_ids_locked(after, ids, capacity, &found, &stats->image_count);
+    if (status != KATMED_IMAGE_OK) goto done;
+    for (size_t i = 0; i < found; ++i) {
+        status = file_info_locked(ids[i], &items[i]);
+        if (status != KATMED_IMAGE_OK) goto done;
+    }
+    *count = found;
+done:
+    leave_store();
+    return status;
 }
 
 KatmedImageStatus katmed_image_store_clear_user_data(void)

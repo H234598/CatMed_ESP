@@ -19,6 +19,13 @@ const KatmedGeneratedCatalog katmed_generated_catalog = {.profile_count=1};
 static unsigned char *jpeg[2];
 static KatmedStorage captured_storage;
 static unsigned asset_changes;
+static unsigned directory_reads;
+DIR *__real_opendir(const char *name);
+DIR *__wrap_opendir(const char *name)
+{
+    if (!strcmp(name, "ke/user-images")) ++directory_reads;
+    return __real_opendir(name);
+}
 static unsigned store_wait_begin, store_wait_end, validation_wait_begin,
                 validation_wait_end;
 static uint8_t last_validation_acquired;
@@ -150,6 +157,38 @@ static void seed_file(const char *path, unsigned slot)
     assert(fclose(f)==0);
 }
 
+static void check_paged_inventory(void)
+{
+    for (unsigned id = 18; id > 0; --id) {
+        char path[48];
+        (void)snprintf(path, sizeof(path), "ke/user-images/img-%08x.jpg", id);
+        seed_file(path, 0);
+    }
+    KatmedUserImageInfo items[KATMED_IMAGE_STORE_PAGE_MAX];
+    KatmedImageStoreStats stats;
+    size_t count = 0;
+    directory_reads = 0;
+    assert(katmed_image_store_stats(&stats)==KATMED_IMAGE_OK);
+    for (uint32_t i = 0; i < KATMED_IMAGE_STORE_PAGE_MAX; ++i)
+        assert(katmed_image_store_list(i, &items[i])==KATMED_IMAGE_OK);
+    const unsigned single_item_reads = directory_reads;
+    directory_reads = 0;
+    assert(katmed_image_store_page(0, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
+    assert(directory_reads==1 && count==16 && stats.image_count==18);
+    printf("First page directory opens: single-item reads %u, paged read %u\n",
+           single_item_reads, directory_reads);
+    for (size_t i = 0; i < count; ++i) assert(items[i].id==i+1);
+    directory_reads = 0;
+    assert(katmed_image_store_page(16, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
+    assert(directory_reads<=18 && count==2 && items[0].id==17 && items[1].id==18);
+    directory_reads = 0;
+    assert(katmed_image_store_page(UINT32_MAX, items, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats)==KATMED_IMAGE_OK);
+    assert(directory_reads==1 && count==0 && stats.image_count==18);
+    for (uint32_t id = 1; id <= 18; ++id)
+        assert(katmed_image_store_remove(id)==KATMED_IMAGE_OK);
+    puts("16 ordered image rows and totals from one directory scan; next page and out-of-range offset PASS");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc==3); load_jpeg(argv[1],0); load_jpeg(argv[2],1);
@@ -265,6 +304,7 @@ int main(int argc, char **argv)
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
     assert(asset_changes==3);
     assert(katmed_image_store_get(standard.id,&again)==KATMED_IMAGE_OK);
+    check_paged_inventory();
     katmed_image_store_unmount();
     assert(unlink("ke/factory-images/cat-00-0.jpg")==0);
     assert(unlink("ke/factory-images/cat-01-0.jpg")==0);

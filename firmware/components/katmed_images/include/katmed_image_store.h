@@ -86,6 +86,11 @@ KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImag
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_remove(uint32_t id);
 KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out);
+/* Reads one ordered page and its storage totals under a single Store lock. */
+#define KATMED_IMAGE_STORE_PAGE_MAX 16u
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats);
 /* Local display inventory notification and one-pass selection. Neither is
  * used for the shared catalogue or for render-cache invalidation. */
 typedef struct {

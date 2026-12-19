@@ -137,10 +137,10 @@ static esp_err_t images_list(httpd_req_t *req)
 {
     uint32_t offset = 0;
     KatmedImageStoreStats stats = {0};
+    KatmedUserImageInfo images[KATMED_IMAGE_STORE_PAGE_MAX];
+    size_t count = 0;
     char header[192];
     char item[128];
-    bool first = true;
-    uint32_t end;
 
     if (!authorize(req, false)) return ESP_OK;
     if (query_has_key(req, "id")) {
@@ -153,11 +153,10 @@ static esp_err_t images_list(httpd_req_t *req)
     if (!query_uint32(req, "offset", &offset, false))
         return media_error(req, "400 Bad Request", "invalid_offset",
                            "Die Bildliste konnte nicht geladen werden.");
-    const KatmedImageStatus stats_status = katmed_image_store_stats(&stats);
-    if (stats_status != KATMED_IMAGE_OK) return store_error(req, stats_status);
+    const KatmedImageStatus status = katmed_image_store_page(
+        offset, images, KATMED_IMAGE_STORE_PAGE_MAX, &count, &stats);
+    if (status != KATMED_IMAGE_OK) return store_error(req, status);
     if (offset > stats.image_count) offset = stats.image_count;
-    end = offset + MEDIA_PAGE_SIZE;
-    if (end > stats.image_count) end = stats.image_count;
 
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -170,24 +169,17 @@ static esp_err_t images_list(httpd_req_t *req)
     if (httpd_resp_send_chunk(req, header, HTTPD_RESP_USE_STRLEN) != ESP_OK)
         return ESP_FAIL;
 
-    for (uint32_t i = offset; i < end; ++i) {
-        KatmedUserImageInfo info = {0};
-        if (katmed_image_store_list(i, &info) != KATMED_IMAGE_OK) {
-            (void)httpd_resp_send_chunk(req, "],\"next_offset\":false}",
-                                        HTTPD_RESP_USE_STRLEN);
-            (void)httpd_resp_send_chunk(req, NULL, 0);
-            return ESP_OK;
-        }
+    for (size_t i = 0; i < count; ++i) {
+        const KatmedUserImageInfo info = images[i];
         (void)snprintf(item, sizeof(item), "%s{\"id\":%" PRIu32
                        ",\"bytes\":%" PRIu32 ",\"width\":%u,\"height\":%u}",
-                       first ? "" : ",", info.id, info.bytes,
+                       i == 0 ? "" : ",", info.id, info.bytes,
                        (unsigned)info.width, (unsigned)info.height);
         if (httpd_resp_send_chunk(req, item, HTTPD_RESP_USE_STRLEN) != ESP_OK)
             return ESP_FAIL;
-        first = false;
     }
     (void)snprintf(item, sizeof(item), "],\"next_offset\":%s}",
-                   end < stats.image_count ? "true" : "false");
+                   count < stats.image_count - offset ? "true" : "false");
     if (httpd_resp_send_chunk(req, item, HTTPD_RESP_USE_STRLEN) != ESP_OK)
         return ESP_FAIL;
     return httpd_resp_send_chunk(req, NULL, 0);

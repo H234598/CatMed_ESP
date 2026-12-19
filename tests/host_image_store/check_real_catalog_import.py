@@ -66,7 +66,7 @@ const esp_partition_t *esp_partition_find_first(int,int,const char *);
         str(ROOT / "firmware/components/katmed_images/katmed_images_idf.c"),
         str(ROOT / "firmware/components/katmed_images/katmed_image_store_cleanup.c"),
         str(ROOT / "tests/host_image_store/test_real_catalog_import.c"),
-        "-o", str(binary),
+        "-Wl,--wrap=opendir", "-o", str(binary),
     ], check=True)
     # The test runs its own newly compiled fixture against checked-in images.
     subprocess.run(  # nosec B603
