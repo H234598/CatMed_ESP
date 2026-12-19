@@ -989,6 +989,11 @@
     try {
       await api("/api/wifi/profiles?id=" + encodeURIComponent(remove.dataset.profileDelete), "DELETE");
       await loadWifi();
+      const form = $("wifi-profile-form");
+      if (form.dataset.editId === remove.dataset.profileDelete) {
+        resetWifiEditor(form);
+        renderWifiProfiles();
+      }
       notice(tr("WLAN-Profil entfernt. Die aktive Verbindung wird dadurch nicht automatisch gewechselt."));
     } catch (error) { await handleFailure(error); }
     finally { remove.disabled = false; }

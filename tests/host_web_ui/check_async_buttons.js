@@ -199,46 +199,44 @@ async function checkWifiValidEdit() {
 }
 
 async function checkWifiStaleEdit() {
-  for (const cause of ["delete", "reload"]) {
-    await loadWifiEdit();
-    const beforeRefresh = calls.length;
-    if (cause === "delete") {
-      replies.push({status: 200, body: {removed: true}}, wifiReply([keptWifi]));
-      await wifiListAction("delete", {profileDelete: "2"});
-      assert.deepEqual(calls.slice(beforeRefresh).map(call => [call.options.method, call.url]),
-        [["DELETE", "/api/wifi/profiles?id=2"], ["GET", "/api/wifi"]]);
-    } else {
-      replies.push(wifiReply([keptWifi]));
-      await window.__loadWifi();
-    }
-    const beforeSubmit = calls.length;
-    // Allow an unchanged-list PUT to succeed on the parent so the oracle sees
-    // the contract violation rather than a missing synthetic reply.
-    replies.push({status: 200, body: {saved: true}}, wifiReply([keptWifi]));
-    await submit("wifi-profile-form");
-    assert.deepEqual(calls.slice(beforeSubmit), [], `stale Wi-Fi edit after ${cause} must not send a request`);
-    assert.equal(element("notice").classList.error, true);
-    assert.equal(element("notice").textContent, "Die Daten haben sich geändert. Aktuelle Werte wurden neu geladen.");
-    assert.equal(element("wifi-profile-form").dataset.editId, undefined);
-    assert.equal(element("wifi-profile-save").textContent, "Profil zur Liste hinzufügen");
-    replies.splice(0, 2);
-  }
+  await loadWifiEdit();
+  replies.push(wifiReply([keptWifi]));
+  await window.__loadWifi();
+  const beforeSubmit = calls.length;
+  await submit("wifi-profile-form");
+  assert.deepEqual(calls.slice(beforeSubmit), [], "stale Wi-Fi edit after reload must not send a request");
+  assert.equal(element("notice").classList.error, true);
+  assert.equal(element("notice").textContent, "Die Daten haben sich geändert. Aktuelle Werte wurden neu geladen.");
+  assert.equal(element("wifi-profile-form").dataset.editId, undefined);
 
-  element("wifi-ssid").value = "fixture-deliberate-new";
+  replies.push(wifiReply([{...editedWifi, priority: 1}]));
+  await window.__loadWifi();
+  await wifiListAction("edit", {profileEdit: "0"});
+  const beforeDelete = calls.length;
+  replies.push({status: 200, body: {removed: true}}, wifiReply([]));
+  await wifiListAction("delete", {profileDelete: "2"});
+  assert.deepEqual(calls.slice(beforeDelete).map(call => [call.options.method, call.url]),
+    [["DELETE", "/api/wifi/profiles?id=2"], ["GET", "/api/wifi"]]);
+  assert.equal(element("wifi-profile-form").dataset.editId, undefined);
+  assert.equal(element("wifi-profile-save").textContent, "Profil zur Liste hinzufügen");
+  assert.equal(element("wifi-reconnect").disabled, true);
+  assert.equal(element("notice").classList.error, false);
+
+  const replacement = {id: 3, ssid: "fixture-deliberate-new", priority: 1, secured: false};
+  element("wifi-ssid").value = replacement.ssid;
   element("wifi-open").checked = true;
-  element("wifi-priority").value = "2";
   const before = calls.length;
-  replies.push({status: 200, body: {saved: true}}, wifiReply([keptWifi]));
+  replies.push({status: 200, body: {saved: true}}, wifiReply([replacement]));
   await submit("wifi-profile-form");
   assert.deepEqual(calls.slice(before).map(call => [call.options.method, call.url]),
     [["PUT", "/api/wifi/profiles"], ["GET", "/api/wifi"]]);
   assert.deepEqual(JSON.parse(calls[before].options.body).profiles, [
-    {id: 1, ssid: keptWifi.ssid, priority: 1, credential: "keep", password: ""},
-    {ssid: "fixture-deliberate-new", priority: 2, credential: "open", password: ""}
+    {ssid: replacement.ssid, priority: 1, credential: "open", password: ""}
   ]);
+  assert.equal(element("wifi-reconnect").disabled, false);
   assert.equal(element("notice").classList.error, false);
   assert.equal(replies.length, 0);
-  console.log("Wi-Fi missing edit target after delete/reload rejected, deliberate new action allowed: OK");
+  console.log("Wi-Fi delete closes its editor, reload rejects stale edits, and adding a replacement works: OK");
 }
 
 async function checkRuntimeSetupActions(first) {
