@@ -145,6 +145,7 @@ KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
     out->used_bytes = store.image_count * 32u;
     out->free_bytes = out->total_bytes - out->used_bytes;
     out->image_count = store.image_count;
+    out->generation = 7u;
     return KATMED_IMAGE_OK;
 }
 uint32_t katmed_images_builtin_count(void) { return 72; }
@@ -326,6 +327,7 @@ static void assert_old_image_preserved(FakeServer *server)
     httpd_req_t req = request(HTTP_GET, NULL, NULL, NULL, SIZE_MAX);
     assert(route(server, "/api/images", HTTP_GET)(&req) == ESP_OK);
     assert(strstr(req.response, "\"image_count\":1") != NULL);
+    assert(strstr(req.response, "\"generation\":7") != NULL);
     assert(strstr(req.response, "\"id\":1") != NULL);
     assert(store.image_count == 1 && strcmp(store.images[0].bytes, "OLD") == 0);
 }

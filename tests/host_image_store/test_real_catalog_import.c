@@ -346,9 +346,16 @@ int main(int argc, char **argv)
     assert(katmed_image_store_upload_begin(jpeg_size[0],&upload)==KATMED_IMAGE_OK);
     assert(katmed_image_store_upload_write(upload,jpeg[0],jpeg_size[0])==KATMED_IMAGE_OK);
     assert(katmed_image_store_upload_commit(upload,&retained)==KATMED_IMAGE_OK);
+    KatmedImageStoreStats page_stats;
+    size_t page_count;
+    assert(katmed_image_store_page(0,&again,1,&page_count,&page_stats)==KATMED_IMAGE_OK);
+    assert(page_count==1 && page_stats.image_count==2);
     const uint32_t before_remove=katmed_image_store_local_generation();
+    assert(page_stats.generation==before_remove);
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_OK);
     assert(katmed_image_store_local_generation()==before_remove+1);
+    assert(katmed_image_store_page(0,&again,1,&page_count,&page_stats)==KATMED_IMAGE_OK);
+    assert(page_count==1 && page_stats.image_count==1 && page_stats.generation==before_remove+1);
     KatmedLocalImageInventory inventory;
     assert(katmed_image_store_local_pick(uploaded.id,false,0,&inventory)==KATMED_IMAGE_OK);
     assert(!inventory.contains_current && inventory.count==1 && inventory.selected==retained.id);

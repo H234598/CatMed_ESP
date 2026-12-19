@@ -37,6 +37,7 @@ typedef struct {
     uint32_t used_bytes;
     uint32_t free_bytes;
     uint32_t image_count;
+    uint32_t generation;
 } KatmedImageStoreStats;
 
 KatmedImageStatus katmed_image_store_upload_begin(uint32_t expected_bytes,

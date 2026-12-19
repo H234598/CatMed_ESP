@@ -134,7 +134,7 @@ async function checkImageUpload() {
     assert.equal(options.body, photo);
   }
   replies.push({status: 201, body: {id: 1}},
-    {status: 200, body: {images: [], used_bytes: 0, free_bytes: 1024, image_count: 0, next_offset: false}});
+    {status: 200, body: {images: [], used_bytes: 0, free_bytes: 1024, image_count: 0, generation: 7, next_offset: false}});
   await submit(form.id);
   assert.equal(calls.at(-1).url, "/api/images?offset=0");
   assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
@@ -213,9 +213,9 @@ async function checkInterruptedImagePagination() {
   const list = element("image-list");
   list.replaceChildren = () => { list.children = []; };
   list.append = (row) => list.appendChild(row);
-  const items = (ids, count, next_offset) => ({
+  const items = (ids, count, next_offset, generation = 7) => ({
     images: ids.map(id => ({id, bytes: 42, width: 3, height: 4})),
-    used_bytes: count * 42, free_bytes: 420 - count * 42, image_count: count, next_offset
+    used_bytes: count * 42, free_bytes: 420 - count * 42, image_count: count, generation, next_offset
   });
   element("image-upload").files = [new Blob(["fixture"], {type: "image/jpeg"})];
   window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
@@ -241,12 +241,18 @@ async function checkInterruptedImagePagination() {
   assert.equal(element("media-usage").textContent, "Status unbekannt.");
 
   replies.push({status: 201, body: {id: 5}},
+    {status: 200, body: items([2], 3, true)}, {status: 200, body: items([3, 5], 3, false, 9)});
+  await submit("image-upload-form");
+  assert.deepEqual(list.children, original.slice(1));
+  assert.equal(element("media-usage").textContent, "Status unbekannt.");
+
+  replies.push({status: 201, body: {id: 5}},
     {status: 200, body: items([2], 3, true)}, {status: 200, body: items([3, 5], 3, false)});
   await submit("image-upload-form");
   assert.equal(list.children.length, 3);
   assert.ok(list.children.every(row => !original.includes(row)));
   assert.equal(replies.length, 0);
-  console.log("Interrupted image pagination preserves the previous list and confirmed deletion: OK");
+  console.log("Interrupted and mixed-generation pagination preserve the previous list and confirmed deletion: OK");
 }
 
 async function checkCatalogRefreshDuringPagination() {
@@ -306,7 +312,7 @@ async function checkConcurrentImageRefresh() {
   const image = (id) => ({id, bytes: 42, width: 3, height: 4});
   const page = (id, count, next_offset) => ({
     images: id ? [image(id)] : [], used_bytes: count * 42, free_bytes: 420 - count * 42,
-    image_count: count, next_offset
+    image_count: count, generation: 7, next_offset
   });
   window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
   const before = calls.length;
@@ -942,7 +948,7 @@ async function checkRuntimeSetupActions(first) {
     "/api/client-cert": {enrolled:false},
     "/api/server-identity": {state:"active"},
     "/api/wifi": {configured:true,recovery_available:true,profile_limit:8,profiles:[]},
-    "/api/images?offset=0": {images:[],used_bytes:0,free_bytes:1024,image_count:0,next_offset:false},
+    "/api/images?offset=0": {images:[],used_bytes:0,free_bytes:1024,image_count:0,generation:7,next_offset:false},
     "/api/catalog/images?offset=0": {images:[],catalog_count:0,offset:0},
     "/api/probe-after-failure": {ok:true}
   };

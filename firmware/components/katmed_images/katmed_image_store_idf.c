@@ -630,7 +630,8 @@ static KatmedImageStatus storage_totals_locked(KatmedImageStoreStats *out)
         return KATMED_IMAGE_IO_ERROR;
     *out = (KatmedImageStoreStats){.total_bytes=(uint32_t)total,
                                   .used_bytes=(uint32_t)used,
-                                  .free_bytes=(uint32_t)(total-used)};
+                                  .free_bytes=(uint32_t)(total-used),
+                                  .generation=atomic_load(&local_generation)};
     return KATMED_IMAGE_OK;
 }
 
@@ -715,6 +716,7 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
         if (length<=0 || (size_t)length>=sizeof(path) || unlink(path)!=0) {
             result=KATMED_IMAGE_IO_ERROR; break;
         }
+        if (id) atomic_fetch_add(&local_generation, 1u);
     }
     if (closedir(directory)!=0) result=KATMED_IMAGE_IO_ERROR;
     leave_store();

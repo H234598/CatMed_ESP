@@ -175,9 +175,9 @@ static esp_err_t images_list(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     (void)snprintf(header, sizeof(header),
                    "{\"used_bytes\":%" PRIu32 ",\"free_bytes\":%" PRIu32
-                   ",\"image_count\":%" PRIu32 ",\"offset\":%" PRIu32
+                   ",\"image_count\":%" PRIu32 ",\"generation\":%" PRIu32 ",\"offset\":%" PRIu32
                    ",\"images\":[",
-                   stats.used_bytes, stats.free_bytes, stats.image_count, offset);
+                   stats.used_bytes, stats.free_bytes, stats.image_count, stats.generation, offset);
     if (httpd_resp_send_chunk(req, header, HTTPD_RESP_USE_STRLEN) != ESP_OK)
         return ESP_FAIL;
 

@@ -444,7 +444,8 @@
   function validateImagePage(page) {
     if (!page || !Array.isArray(page.images) ||
         !Number.isSafeInteger(page.used_bytes) || !Number.isSafeInteger(page.free_bytes) ||
-        !Number.isSafeInteger(page.image_count) || typeof page.next_offset !== "boolean" ||
+        !Number.isSafeInteger(page.image_count) || !Number.isSafeInteger(page.generation) ||
+        typeof page.next_offset !== "boolean" ||
         page.images.some((image) => !image || !Number.isSafeInteger(image.id) ||
           !Number.isSafeInteger(image.bytes) || !Number.isSafeInteger(image.width) ||
           !Number.isSafeInteger(image.height)))
@@ -488,6 +489,7 @@
     const load = ++imageListLoad;
     const images = new Map();
     let count;
+    let generation;
     let page;
     try {
       do {
@@ -495,9 +497,10 @@
         if (load !== imageListLoad) return;
         validateImagePage(page);
         count ??= page.image_count;
+        generation ??= page.generation;
         const next = images.size + page.images.length;
         for (const image of page.images) images.set(image.id, image);
-        if (images.size !== next || page.image_count !== count || next > count ||
+        if (images.size !== next || page.image_count !== count || page.generation !== generation || next > count ||
             page.next_offset !== (next < count) ||
             (page.next_offset && !page.images.length))
           throw new Error("Invalid image list pagination");
