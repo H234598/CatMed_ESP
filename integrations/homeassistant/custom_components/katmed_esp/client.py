@@ -54,6 +54,8 @@ class KatmedClient:
         self._tls_server_name = tls_server_name or host
         self._token = None
         self._csrf = None
+        self._session_lock = asyncio.Lock()
+        self._closed = False
 
     def _accept_login(self, response, value):
         cookie = response.cookies.get("katmed_session")
@@ -90,6 +92,12 @@ class KatmedClient:
             raise CannotConnect from None
 
     async def read(self):
+        async with self._session_lock:
+            if self._closed:
+                raise CannotConnect
+            return await self._read_snapshot()
+
+    async def _read_snapshot(self):
         if not self._token:
             await self._request("POST", _LOGIN_PATH, {"method": "password", "password": self._password})
         try:
@@ -105,11 +113,14 @@ class KatmedClient:
             raise CannotConnect from None
 
     async def logout(self):
-        try:
-            if self._token and self._csrf:
-                await self._request("POST", _LOGOUT_PATH, {})
-        except (CannotConnect, InvalidAuth):
-            # The device may already have expired this session.
-            pass
-        finally:
-            self._token = self._csrf = None
+        self._closed = True
+        # If a poll is renewing its login, release the resulting session too.
+        async with self._session_lock:
+            try:
+                if self._token and self._csrf:
+                    await self._request("POST", _LOGOUT_PATH, {})
+            except (CannotConnect, InvalidAuth):
+                # The device may already have expired this session.
+                pass
+            finally:
+                self._token = self._csrf = None

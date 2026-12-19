@@ -163,6 +163,31 @@ LOGIN = {'authenticated': True, 'setup_required': False}
 LOGIN_WITH_CSRF = {**LOGIN, 'csrf_token': 'b'*64}
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_logout_waits_for_inflight_login_and_prevents_reopening(self):
+        started = asyncio.Event()
+        complete_login = asyncio.Event()
+
+        class InflightLogin(Response):
+            async def __aenter__(self):
+                started.set()
+                await complete_login.wait()
+                return self
+
+        session = Session([InflightLogin(LOGIN_WITH_CSRF, cookie='a'*64),
+                           Response(sample()), Response({'authenticated': False})])
+        device = client.KatmedClient(session, '192.0.2.1', 'synthetic', object())
+        reading = asyncio.create_task(device.read())
+        await started.wait()
+        closing = asyncio.create_task(device.logout())
+        await asyncio.sleep(0)
+        complete_login.set()
+        await asyncio.gather(reading, closing)
+        self.assertEqual([url.rsplit('/',1)[1] for _, url, _ in session.calls],
+                         ['login', 'status', 'logout'])
+        with self.assertRaises(client.CannotConnect):
+            await device.read()
+        self.assertEqual(len(session.calls), 3)
+
     async def test_logout_releases_only_this_session_and_does_not_retry(self):
         for logout_status in (200, 401, 503):
             with self.subTest(status=logout_status):
