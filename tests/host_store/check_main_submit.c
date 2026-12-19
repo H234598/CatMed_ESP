@@ -41,6 +41,7 @@ static void publish_ui_owner(Runtime *rt){(void)rt;}
 #endif
 
 static unsigned setup_config_calls;
+static bool fail_setup_config;
 int katmed_test_wifi_config(int iface, wifi_config_t *config)
 {
     assert(iface==WIFI_IF_AP);
@@ -49,7 +50,8 @@ int katmed_test_wifi_config(int iface, wifi_config_t *config)
     assert(config->ap.authmode==WIFI_AUTH_WPA2_PSK);
     assert(config->ap.max_connection==1 && config->ap.channel==1);
     assert(strlen((const char *)config->ap.password)==16);
-    ++setup_config_calls;return ESP_OK;
+    ++setup_config_calls;
+    return fail_setup_config ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 
 static uint8_t committed[KATMED_STORE_BLOB_MAX];
@@ -362,8 +364,15 @@ static void test_runtime_setup_and_emergency(void) {
     UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
     assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
     const unsigned first_ap=setup_config_calls, first_mesh=fake_mesh_start_calls;
+    const unsigned before_failed_ap=writes;
+    fail_setup_config=true;
+    assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled);
+    assert(setup_config_calls==first_ap+1 && fake_mesh_start_calls==first_mesh &&
+           writes==before_failed_ap && !runtime.store.record.provision.configured &&
+           !runtime.store.record.setup_dismissed);
+    fail_setup_config=false;
     assert(start_runtime_network(&runtime) && runtime.setup_ap &&
-           setup_config_calls==first_ap+1 && fake_mesh_start_calls==first_mesh && fake_web_enabled);
+           setup_config_calls==first_ap+2 && fake_mesh_start_calls==first_mesh && fake_web_enabled);
     KatmedConfigRequest request={.operation=KATMED_CONFIG_SETUP_GET};KatmedConfigResponse response={0};
     unsigned before=writes;config_execute(&runtime,&request,&response);
     assert(response.status==KATMED_CONFIG_OK && !response.setup.configured &&
@@ -447,6 +456,30 @@ static void test_runtime_setup_and_emergency(void) {
     assert(response.status==KATMED_CONFIG_OK && response.ha.emergency_button_sequence==1 && !response.ha.last_dose_known && !response.ha.alarm_active);
     puts("runtime setup/manual clock/CAS and independent emergency snapshot passed");
     committed_length=0;runtime=(Runtime){0};
+}
+
+static void test_manual_setup_ap_failure_preserves_online_profile(void)
+{
+    committed_length=0;
+    initialize_runtime();
+    const StoreProvision online={.configured=true,.network_mode=STORE_NETWORK_ONLINE,
+        .group={1},.secret={2},.ssid="synthetic",.ssid_length=9,
+        .password="test-only",.password_length=9,.time_source="time.test",.time_source_length=9};
+    assert(store_save_setup(&runtime.store,&online)==STORE_OK);
+    const StoreProvision configured=runtime.store.record.provision;
+    assert(store_request_setup(&runtime.store)==STORE_OK);
+    const unsigned before=writes, mesh_starts=fake_mesh_start_calls;
+    fail_setup_config=true;
+    assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled);
+    assert(fake_mesh_start_calls==mesh_starts && writes==before &&
+           runtime.store.record.setup_requested);
+    fail_setup_config=false;
+    assert(setup_exit_after_physical_boot(&runtime.store,true,false,ESP_RST_EXT)==STORE_OK);
+    assert(!runtime.store.record.setup_requested &&
+           !memcmp(&runtime.store.record.provision,&configured,sizeof(configured)));
+    assert(start_runtime_network(&runtime) && !runtime.setup_ap && fake_web_enabled &&
+           fake_mesh_start_calls==mesh_starts+1);
+    puts("setup AP failure leaves Web off and preserves the online profile for physical restart");
 }
 
 static void test_mesh_only_without_station_profile(void) {
@@ -2318,6 +2351,7 @@ int main(int argc, char **argv)
     Runtime setup={0};
     assert(start_setup_ap(&setup) && setup.setup_ap && setup_config_calls==1);
     test_runtime_setup_and_emergency();
+    test_manual_setup_ap_failure_preserves_online_profile();
     test_mesh_only_without_station_profile();
     test_offline_exit_clock_policy();
     fake_microseconds=1000000;

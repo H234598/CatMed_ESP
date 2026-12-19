@@ -2898,7 +2898,7 @@ static bool start_runtime_network(Runtime *rt)
         rt->mesh_started=result==MESH_ACCEPTED || result==MESH_PENDING;
         if (!rt->mesh_started) ESP_LOGE("katmed","group service unavailable: %d",result);
     }
-    const bool management=setup_needed ||
+    const bool management=setup_needed ? rt->setup_ap :
         (configured && rt->store.record.provision.network_mode==STORE_NETWORK_ONLINE);
     katmed_web_set_enabled(management);
     return management;
