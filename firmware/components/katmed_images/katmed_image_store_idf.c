@@ -683,7 +683,10 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
 {
     if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     katmed_images_assets_changed();
-    (void)unlink(STORE_MOUNT_POINT "/.render-cache.bin");
+    if (unlink(STORE_MOUNT_POINT "/.render-cache.bin")!=0 && errno!=ENOENT) {
+        leave_store();
+        return KATMED_IMAGE_IO_ERROR;
+    }
     for (size_t i=0;i<STORE_MAX_UPLOADS;++i) {
         if (uploads[i].stream) fclose(uploads[i].stream);
         uploads[i]=(UploadSlot){0};

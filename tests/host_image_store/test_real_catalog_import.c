@@ -21,6 +21,7 @@ static KatmedStorage captured_storage;
 static unsigned asset_changes;
 static unsigned directory_reads;
 static bool fail_directory_read_after_entry, fail_directory_read_next, fail_directory_close;
+static bool fail_render_cache_unlink;
 DIR *__real_opendir(const char *name);
 DIR *__wrap_opendir(const char *name)
 {
@@ -52,6 +53,15 @@ int __wrap_closedir(DIR *dir)
         return -1;
     }
     return result;
+}
+int __real_unlink(const char *path);
+int __wrap_unlink(const char *path)
+{
+    if (fail_render_cache_unlink && !strcmp(path, "ke/.render-cache.bin")) {
+        errno=EIO;
+        return -1;
+    }
+    return __real_unlink(path);
 }
 static unsigned store_wait_begin, store_wait_end, validation_wait_begin,
                 validation_wait_end;
@@ -360,6 +370,14 @@ int main(int argc, char **argv)
     assert(!fail_directory_close && !exists(reset_a) && !exists(reset_b));
     assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
     puts("Reset reports directory read and close failures and completes on retry");
+    f=fopen("ke/.render-cache.bin","wb");assert(f);assert(fclose(f)==0);
+    fail_render_cache_unlink=true;
+    assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_IO_ERROR);
+    assert(exists("ke/.render-cache.bin"));
+    fail_render_cache_unlink=false;
+    assert(katmed_image_store_clear_user_data()==KATMED_IMAGE_OK);
+    assert(!exists("ke/.render-cache.bin"));
+    puts("Reset reports render cache deletion failure and removes it on retry");
     assert(katmed_image_store_get(standard.id,&again)==KATMED_IMAGE_OK);
     check_paged_inventory();
     katmed_image_store_unmount();
