@@ -365,14 +365,32 @@ static void test_runtime_setup_and_emergency(void) {
     assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
     const unsigned first_ap=setup_config_calls, first_mesh=fake_mesh_start_calls;
     const unsigned before_failed_ap=writes;
+    const unsigned deinit=katmed_test_wifi_deinit_calls, stop=katmed_test_wifi_stop_calls;
+    const unsigned destroyed=katmed_test_ap_destroy_calls;
+    katmed_test_wifi_init_failure=true;
+    assert(!start_runtime_network(&runtime) && katmed_test_ap_destroy_calls==destroyed+1 &&
+           katmed_test_wifi_deinit_calls==deinit && katmed_test_wifi_stop_calls==stop);
+    katmed_test_wifi_init_failure=false;
     fail_setup_config=true;
     assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled);
     assert(setup_config_calls==first_ap+1 && fake_mesh_start_calls==first_mesh &&
            writes==before_failed_ap && !runtime.store.record.provision.configured &&
            !runtime.store.record.setup_dismissed);
+    assert(katmed_test_ap_destroy_calls==destroyed+2 &&
+           katmed_test_wifi_deinit_calls==deinit+1 && katmed_test_wifi_stop_calls==stop &&
+           !runtime.setup_ssid[0] && !runtime.setup_password[0]);
     fail_setup_config=false;
+    katmed_test_wifi_start_failure=true;
+    assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled);
+    assert(katmed_test_ap_destroy_calls==destroyed+3 &&
+           katmed_test_wifi_deinit_calls==deinit+2 && katmed_test_wifi_stop_calls==stop+1 &&
+           !runtime.setup_ssid[0] && !runtime.setup_password[0]);
+    katmed_test_wifi_start_failure=false;
     assert(start_runtime_network(&runtime) && runtime.setup_ap &&
-           setup_config_calls==first_ap+2 && fake_mesh_start_calls==first_mesh && fake_web_enabled);
+           setup_config_calls==first_ap+3 && fake_mesh_start_calls==first_mesh && fake_web_enabled &&
+           katmed_test_ap_destroy_calls==destroyed+3 && katmed_test_wifi_deinit_calls==deinit+2);
+    assert(!strcmp(runtime.setup_ssid,"Katmed_ESP_SETUP") && strlen(runtime.setup_password)==16);
+    puts("setup AP failure releases acquired Wi-Fi resources; success publishes credentials");
     KatmedConfigRequest request={.operation=KATMED_CONFIG_SETUP_GET};KatmedConfigResponse response={0};
     unsigned before=writes;config_execute(&runtime,&request,&response);
     assert(response.status==KATMED_CONFIG_OK && !response.setup.configured &&

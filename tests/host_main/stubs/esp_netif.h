@@ -24,6 +24,13 @@ static inline int esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t 
 {(void)netif; (void)ip; return -1;}
 
 static inline esp_netif_t *esp_netif_create_default_wifi_ap(void){return (esp_netif_t *)1;}
+#ifdef KATMED_TEST_WIFI_CONFIG
+static unsigned katmed_test_ap_destroy_calls;
+static inline void esp_netif_destroy_default_wifi(void *netif)
+{if(netif==(esp_netif_t *)1)++katmed_test_ap_destroy_calls;}
+#else
+static inline void esp_netif_destroy_default_wifi(void *netif){(void)netif;}
+#endif
 
 static inline int esp_netif_init(void){return 0;}
 

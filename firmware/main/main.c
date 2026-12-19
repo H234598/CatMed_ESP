@@ -1420,22 +1420,43 @@ static void restore_manual_clock_after_boot(Runtime *rt, esp_reset_reason_t reas
 }
 
 static bool start_setup_ap(Runtime *rt) {
+    if (rt->setup_ap) return true;
     if (esp_netif_init()!=ESP_OK) return false;
     esp_err_t e=esp_event_loop_create_default();
     if (e!=ESP_OK && e!=ESP_ERR_INVALID_STATE) return false;
-    if (!esp_netif_create_default_wifi_ap()) return false;
+    esp_netif_t *ap=esp_netif_create_default_wifi_ap();
+    if (!ap) return false;
     wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&init)!=ESP_OK || esp_wifi_set_storage(WIFI_STORAGE_RAM)!=ESP_OK) return false;
-    uint8_t random[8];esp_fill_random(random,sizeof(random));
-    for(size_t i=0;i<sizeof(random);++i) snprintf(rt->setup_password+2*i,3,"%02x",random[i]);
-    memset(random,0,sizeof(random));
-    memcpy(rt->setup_ssid,"Katmed_ESP_SETUP",sizeof("Katmed_ESP_SETUP"));
-    wifi_config_t config={0};
-    memcpy(config.ap.ssid,rt->setup_ssid,strlen(rt->setup_ssid));config.ap.ssid_len=strlen(rt->setup_ssid);
-    memcpy(config.ap.password,rt->setup_password,16);config.ap.authmode=WIFI_AUTH_WPA2_PSK;
-    config.ap.max_connection=1;config.ap.channel=1;
-    bool ok=esp_wifi_set_mode(WIFI_MODE_AP)==ESP_OK && esp_wifi_set_config(WIFI_IF_AP,&config)==ESP_OK && esp_wifi_start()==ESP_OK;
-    memset(&config,0,sizeof(config));rt->setup_ap=ok;return ok;
+    const bool initialized=esp_wifi_init(&init)==ESP_OK;
+    if (initialized && esp_wifi_set_storage(WIFI_STORAGE_RAM)==ESP_OK) {
+        static const char ssid[]="Katmed_ESP_SETUP";
+        wifi_config_t config={0};
+        memcpy(config.ap.ssid,ssid,sizeof(ssid));
+        config.ap.ssid_len=sizeof(ssid)-1;
+        uint8_t random[8];
+        esp_fill_random(random,sizeof(random));
+        for (size_t i=0;i<sizeof(random);++i)
+            snprintf((char *)config.ap.password+2*i,3,"%02x",random[i]);
+        memset(random,0,sizeof(random));
+        config.ap.authmode=WIFI_AUTH_WPA2_PSK;
+        config.ap.max_connection=1;
+        config.ap.channel=1;
+        if (esp_wifi_set_mode(WIFI_MODE_AP)==ESP_OK &&
+            esp_wifi_set_config(WIFI_IF_AP,&config)==ESP_OK) {
+            rt->setup_ap=esp_wifi_start()==ESP_OK;
+            if (!rt->setup_ap) (void)esp_wifi_stop();
+        }
+        if (rt->setup_ap) {
+            memcpy(rt->setup_ssid,ssid,sizeof(ssid));
+            memcpy(rt->setup_password,config.ap.password,sizeof(rt->setup_password));
+        }
+        memset(&config,0,sizeof(config));
+    }
+    if (rt->setup_ap) return true;
+    esp_netif_destroy_default_wifi(ap);
+    if (initialized && esp_wifi_deinit()!=ESP_OK)
+        ESP_LOGE("katmed","could not release Wi-Fi after setup AP failure");
+    return false;
 }
 
 static void wifi_execute(Runtime *rt,const KatmedConfigRequest *request,KatmedConfigResponse *response);
