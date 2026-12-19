@@ -410,6 +410,14 @@ int main(int argc, char **argv)
     draw();assert(katmed_images_last_error()==KATMED_IMAGE_OK);
     assert(katmed_images_present(bg,fallback,0,local.orientation)==KATMED_IMAGE_OK);
     assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    /* Catalog validation can fail independently of the visible image. */
+    fail_decoder_read=true;
+    assert(katmed_images_validate_variant(1,0)==KATMED_IMAGE_IO_ERROR);
+    fail_decoder_read=false;
+    lv_obj_invalidate(lv_screen_active());draw();
+    assert(!lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    puts("catalog_read_error_keeps_visible_background=1");
     /* A damaged derived file is rejected, not trusted via the old success flag. */
     corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
     assert(!corrupt_cache_read && lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));

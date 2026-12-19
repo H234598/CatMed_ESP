@@ -20,7 +20,7 @@
 
 static KatmedStorage mounted_storage;
 static bool mounted;
-static KatmedImageStatus last_error = KATMED_IMAGE_UNAVAILABLE;
+static _Atomic KatmedImageStatus last_error = KATMED_IMAGE_UNAVAILABLE;
 static KatmedImageTimingSample pack_hash_timing;
 static KatmedImageTimingSample variant_hash_timing;
 static atomic_uint_least32_t variant_sequence;
