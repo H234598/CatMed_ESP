@@ -40,9 +40,9 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
             clean_env.pop("KATMED_BUILD_ROOT", None)
             clean_env.pop("THE_HIVE_MCP", None)
 
-            def build_output(source, temporary_dir, **settings):
+            def build_output(source, temporary_dir, options=(), **settings):
                 result = subprocess.run(
-                    ["bash", source / "tools/build_firmware.sh", "c3"],
+                    ["bash", source / "tools/build_firmware.sh", "c3", *options],
                     env={**clean_env, "TMPDIR": str(temporary_dir), **settings},
                     text=True, capture_output=True, check=False,
                 )
@@ -70,12 +70,28 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
                 build_output(checkout, disk, KATMED_BUILD_ROOT=str(explicit), **managed),
                 explicit / "build-a61-c3",
             )
+            private_settings = {
+                "KATMED_BUILD_ROOT": str(explicit),
+                "GIT_CEILING_DIRECTORIES": str(project.parent),
+            }
+            private_output = build_output(
+                checkout, disk, ("--private-profile", str(disk / "profile.json")),
+                **private_settings,
+            )
+            self.assertEqual(private_output, explicit / "build-a61-c3-private")
+            self.assertEqual(private_output.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(build_output(checkout, disk, **private_settings),
+                             explicit / "build-a61-c3")
 
-    def test_security_private_opt_in_rejects_implicit_or_in_repo_paths(self):
-        helper = ROOT / "tools" / "build_firmware.sh"
+    def test_private_opt_in_rejects_implicit_or_in_repo_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             outside = pathlib.Path(temporary)
             os.chmod(outside, 0o700)
+            source = outside / "checkout"
+            (source / "tools").mkdir(parents=True)
+            helper = source / "tools/build_firmware.sh"
+            shutil.copyfile(ROOT / "tools/build_firmware.sh", helper)
+            shutil.copyfile(TOOL, source / "tools/private_wifi_defaults.py")
             profile = outside / "profile.json"
             profile.write_text("{}\n")
             os.chmod(profile, 0o600)
@@ -86,27 +102,29 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
                 ({}, profile, "explicit external KATMED_BUILD_ROOT"),
                 ({"KATMED_BUILD_ROOT": "../external-build"}, profile,
                  "absolute external path"),
-                ({"KATMED_BUILD_ROOT": str(ROOT / "firmware")}, profile,
+                ({"KATMED_BUILD_ROOT": str(source / "firmware")}, profile,
                  "must be outside the repository"),
-                ({"KATMED_BUILD_ROOT": str(outside)}, ROOT / "README.md",
+                ({"KATMED_BUILD_ROOT": str(outside)}, source / "profile.json",
                  "must be outside the repository"),
                 ({"KATMED_BUILD_ROOT": str(other_repo / "build")}, profile,
                  "outside every Git worktree"),
             )
             for variables, selected, message in cases:
                 for board in ("c3", "c6"):
-                    with self.subTest(board=board, message=message):
-                        environment = os.environ.copy()
-                        environment.pop("KATMED_BUILD_ROOT", None)
-                        environment.update(variables)
-                        result = subprocess.run(
-                            ["bash", str(helper), board, "--security-profile",
-                             "--private-profile", str(selected)],
-                            env=environment, text=True, capture_output=True,
-                            check=False,
-                        )
-                        self.assertEqual(result.returncode, 2)
-                        self.assertIn(message, result.stderr)
+                    for options in ([], ["--security-profile"]):
+                        with self.subTest(board=board, options=options, message=message):
+                            environment = os.environ.copy()
+                            environment.pop("KATMED_BUILD_ROOT", None)
+                            environment["GIT_CEILING_DIRECTORIES"] = str(outside)
+                            environment.update(variables)
+                            result = subprocess.run(
+                                ["bash", str(helper), board, *options,
+                                 "--private-profile", str(selected)],
+                                cwd=source, env=environment, text=True, capture_output=True,
+                                check=False,
+                            )
+                            self.assertEqual(result.returncode, 2)
+                            self.assertIn(message, result.stderr)
             self.assertFalse((outside / "build-a61-c6-security-private").exists())
 
     def test_security_private_rejects_existing_git_targets_before_headers(self):

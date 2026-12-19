@@ -52,9 +52,9 @@ if [[ -z "${KATMED_BUILD_ROOT:-}" && "${THE_HIVE_MCP:-}" == 1 && -n "${TMPDIR:-}
         esac
     fi
 fi
-if [[ "$security_profile" -eq 1 && -n "$private_profile" ]]; then
+if [[ -n "$private_profile" ]]; then
     if [[ -z "${KATMED_BUILD_ROOT:-}" ]]; then
-        echo 'Private security build requires an explicit external KATMED_BUILD_ROOT.' >&2
+        echo 'Private build requires an explicit external KATMED_BUILD_ROOT.' >&2
         exit 2
     fi
     if [[ "${build_root}" != /* ]]; then
@@ -109,6 +109,9 @@ if [[ "$security_profile" -eq 1 ]]; then
         profile_suffix="-security-private"
         profile_label="security private"
     fi
+elif [[ -n "${private_profile}" ]]; then
+    profile_suffix="-private"
+    profile_label="private"
 fi
 if [[ "$development001" -eq 1 ]]; then
     profile_suffix="-development001"
@@ -117,15 +120,15 @@ if [[ "$development001" -eq 1 ]]; then
     profile_args+=(-D KATMED_C6_DEVELOPMENT001=ON)
 fi
 build_dir="${build_root}/build-a61-${board}${profile_suffix}"
-if [[ "$security_profile" -eq 1 && -n "$private_profile" ]]; then
+if [[ -n "$private_profile" ]]; then
     # mkdir without -p is the exclusive gate: a pre-existing target could be
     # a Git worktree or contain a redirected generated/ directory.
     if [[ -e "${build_dir}" || -L "${build_dir}" ]]; then
-        echo 'Private security target build directory already exists.' >&2
+        echo 'Private target build directory already exists.' >&2
         exit 2
     fi
     if ! mkdir -- "${build_dir}"; then
-        echo 'Private security target build directory could not be created exclusively.' >&2
+        echo 'Private target build directory could not be created exclusively.' >&2
         exit 2
     fi
 else
@@ -174,7 +177,7 @@ if ! python "${repo_dir}/tools/check_firmware_layout.py" "${board}" \
     echo "Firmware layout check failed; detailed output is retained in the protected build log." >&2
     exit 1
 fi
-if [[ "$security_profile" -eq 1 && -n "$private_profile" ]]; then
+if [[ -n "$private_profile" ]]; then
     # Some IDF/CMake generators ignore umask. Keep executable tools usable for
     # incremental builds, but remove group/other access from every output.
     find "${build_dir}" -type d -exec chmod 700 -- {} +
