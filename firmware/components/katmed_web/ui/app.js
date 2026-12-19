@@ -355,10 +355,8 @@
       throw new Error("Invalid WLAN status response");
     state.wifiProfiles = wifi.profiles.map((p) => ({...p}));
     state.wifiLimit = wifi.profile_limit;
-    $("wifi-state").textContent = wifi.configured ?
-      (tr("WLAN-Daten gespeichert. Wiederherstellungsweg ") +
-       (wifi.recovery_available ? tr("verfügbar.") : tr("nicht verfügbar."))) :
-      tr("Noch keine gespeicherten WLAN-Daten. Firmware-Standardwerte können weiter gelten.");
+    $("wifi-state").textContent = tr("Wiederherstellungsweg ") +
+      (wifi.recovery_available ? tr("verfügbar.") : tr("nicht verfügbar."));
     $("wifi-limit").textContent = trf("{0} von {1} WLAN-Profilen belegt. Priorität 1 ist die höchste.",
                                       wifi.profiles.length, wifi.profile_limit);
     $("wifi-reconnect").disabled = wifi.profiles.length === 0;

@@ -220,6 +220,8 @@ async function checkWifiStaleEdit() {
   assert.equal(element("wifi-profile-form").dataset.editId, undefined);
   assert.equal(element("wifi-profile-save").textContent, "Profil zur Liste hinzufügen");
   assert.equal(element("wifi-reconnect").disabled, true);
+  assert.equal(element("wifi-limit").textContent, "0 von 4 WLAN-Profilen belegt. Priorität 1 ist die höchste.");
+  assert.equal(element("wifi-state").textContent, "Wiederherstellungsweg verfügbar.");
   assert.equal(element("notice").classList.error, false);
 
   const replacement = {id: 3, ssid: "fixture-deliberate-new", priority: 1, secured: false};
