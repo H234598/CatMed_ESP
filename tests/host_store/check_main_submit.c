@@ -467,15 +467,38 @@ static void test_mesh_only_without_station_profile(void) {
 }
 
 static void test_offline_exit_clock_policy(void) {
-    committed_length=0;fake_microseconds=1000000;
+    committed_length=0;fake_microseconds=1000000;manual_clock_marker=0;
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
     assert(store_exit_setup(&runtime.store)==STORE_OK);
     publish_ui_owner(&runtime);UiNetworkStatus status={0};network_status(&runtime,&status);
     assert(status.offline_setup_exited && status.manual_clock_required);
-    assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),INT64_C(1792400400000),CLOCK_HOLDOVER));
+    const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
+    assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
+    UiRequest set_time={.kind=UI_REQUEST_SET_SYSTEM_TIME};
+    snprintf(set_time.value.local_datetime,sizeof(set_time.value.local_datetime),"2026-10-23T14:25");
+    assert(submit_ui(&runtime,&set_time)==UI_SUBMIT_COMMITTED);
     publish_ui_owner(&runtime);network_status(&runtime,&status);
     assert(status.offline_setup_exited && !status.manual_clock_required);
-    puts("offline exit clock: missing prompts, valid local time skips");
+    assert(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
+    assert(!runtime.store.record.provision.configured && !runtime.store.record.last_confirmation.valid);
+
+    fake_wall.tv_sec+=60;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    restore_manual_clock_after_boot(&runtime,ESP_RST_SW);
+    ClockSample current=clock_sample(runtime.boot_domain);
+    assert(current.utc_valid && current.quality==CLOCK_HOLDOVER && runtime.utc_source==3);
+    assert(current.utc_ms==(int64_t)fake_wall.tv_sec*1000);
+    publish_ui_owner(&runtime);network_status(&runtime,&status);
+    assert(status.offline_setup_exited && !status.manual_clock_required);
+
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    restore_manual_clock_after_boot(&runtime,ESP_RST_POWERON);
+    publish_ui_owner(&runtime);network_status(&runtime,&status);
+    assert(!manual_clock_marker && !runtime.utc_source);
+    assert(status.offline_setup_exited && status.manual_clock_required);
+    assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !runtime.mesh_started &&
+           !fake_web_enabled && !runtime.store.record.last_confirmation.valid);
+    puts("offline exit clock: display sets once, soft reboot retains time, cold reboot prompts without setup AP");
 }
 
 static void initialize_offline_runtime_at(const char *local_time)
@@ -1851,16 +1874,7 @@ static void assert_sw_boot_skips_untrusted_wall(void)
     assert(runtime.store_ready && runtime.store.record.provision.configured &&
            runtime.store.record.provision.network_mode==STORE_NETWORK_OFFLINE &&
            ESP_RST_SW!=ESP_RST_POWERON);
-    /* Exercise the app_main software-boot trust condition with the retained RTC marker. */
-    if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready &&
-       runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
-        struct timeval wall;
-        assert(gettimeofday(&wall,NULL)==0);
-        assert(katmed_time_accept_utc(&runtime.time,monotonic_ms(),
-            (int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER));
-        ClockSample sample=clock_sample(runtime.boot_domain);
-        if(apply_time_sample(&runtime,&sample)) runtime.utc_source=3;
-    }
+    restore_manual_clock_after_boot(&runtime,ESP_RST_SW);
     assert(!runtime.time.utc_known && runtime.utc_source==0);
 }
 
@@ -2247,6 +2261,10 @@ int main(int argc, char **argv)
     if(argc==2 && !strcmp(argv[1],"language_http_owner")){test_language_http_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"language_owner")){test_language_app_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"boot_identity")){test_boot_factory_identity();return 0;}
+    if(argc==2 && !strcmp(argv[1],"offline_exit_clock")){
+        test_offline_exit_clock_policy();
+        return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"night_due_backlight")){
         test_night_due_backlight();
         return 0;

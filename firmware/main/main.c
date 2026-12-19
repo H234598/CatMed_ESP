@@ -1396,6 +1396,26 @@ static bool accept_manual_clock(Runtime *rt, const char *text) {
     return accept_manual_clock_capture(rt,text,NULL,NULL,true);
 }
 
+static void restore_manual_clock_after_boot(Runtime *rt, esp_reset_reason_t reason)
+{
+    if(reason==ESP_RST_POWERON){
+        manual_clock_marker=0;
+        return;
+    }
+    if(manual_clock_marker!=MANUAL_CLOCK_MARKER || !rt->store_ready)return;
+    const StoreRecord *record=&rt->store.record;
+    const bool uses_manual_clock=record->provision.configured
+        ? record->provision.network_mode!=STORE_NETWORK_ONLINE
+        : record->setup_dismissed && !record->setup_requested;
+    if(!uses_manual_clock)return;
+
+    struct timeval wall;
+    if(gettimeofday(&wall,NULL)!=0 || !katmed_time_accept_utc(&rt->time,monotonic_ms(),
+            (int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER))return;
+    ClockSample manual=clock_sample(rt->boot_domain);
+    if(apply_time_sample(rt,&manual))rt->utc_source=3;
+}
+
 static bool start_setup_ap(Runtime *rt) {
     if (esp_netif_init()!=ESP_OK) return false;
     esp_err_t e=esp_event_loop_create_default();
@@ -3027,14 +3047,7 @@ void app_main(void)
     }
     runtime.state.divergent = !runtime.store.offline_active && store_durable_divergent(&runtime.store);
     startup_heap_sample("after_store_app");
-    if(esp_reset_reason()==ESP_RST_POWERON) manual_clock_marker=0;
-    else if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready && runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
-        struct timeval wall;
-        if(gettimeofday(&wall,NULL)==0 && katmed_time_accept_utc(&runtime.time,monotonic_ms(),(int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER)) {
-            ClockSample manual=clock_sample(runtime.boot_domain);
-            if(apply_time_sample(&runtime,&manual)) runtime.utc_source=3;
-        }
-    }
+    restore_manual_clock_after_boot(&runtime,esp_reset_reason());
     if (board_set_orientation(runtime.local.orientation) != BOARD_OK) {
         ESP_LOGE(tag, "initial orientation failed");
         names_idf_close(&runtime.names_nvs);
