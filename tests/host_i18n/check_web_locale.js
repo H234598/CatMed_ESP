@@ -131,7 +131,15 @@ assert.equal(nodes[1].nodeValue, "My own alarm text");
 const supported = ["en", "de", "fr", "nl", "uk", "ar", "zh-Hans", "es", "ja", "bar", "eo", "tlh-Latn"];
 assert.deepEqual(Object.keys(window.KATMED_I18N.values), supported);
 assert.strictEqual(window.KATMED_I18N.values.de, window.KATMED_I18N.keys);
+const translations = (code) => JSON.parse(fs.readFileSync(
+  path.join(__dirname, "../../firmware/i18n", code + ".json"), "utf8"));
+const sourceCopy = translations("de");
+const sourceKeys = [...sourceCopy.web_static, ...sourceCopy.web_dynamic];
+assert.deepEqual(Array.from(window.KATMED_I18N.keys), sourceKeys);
 for (const code of supported) {
+  const copy = translations(code);
+  assert.deepEqual(Array.from(window.KATMED_I18N.values[code]),
+    sourceKeys.map(key => code === "de" ? key : copy.web_static[key] ?? copy.web_dynamic[key]), code);
   window.__applyLocale(code);
   assert.equal(document.documentElement.lang, code);
   assert.equal(document.documentElement.dir, code === "ar" ? "rtl" : "ltr");
@@ -144,8 +152,6 @@ for (const code of supported) {
     window.KATMED_I18N.keys.indexOf(dynamicKey)];
   assert.equal(window.__trf(dynamicKey, "A/42"),
     translatedDynamic.replace("{0}", "A/42"), code);
-  for (const value of window.KATMED_I18N.values[code])
-    assert.equal(typeof value, "string", code);
 }
 window.__applyLocale("ar");
 assert.equal(document.documentElement.dir, "rtl");

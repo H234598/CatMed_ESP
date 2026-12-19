@@ -500,7 +500,7 @@
         if (images.size !== next || page.image_count !== count || next > count ||
             page.next_offset !== (next < count) ||
             (page.next_offset && !page.images.length))
-          throw new Error("Image list changed during loading");
+          throw new Error("Invalid image list pagination");
       } while (page.next_offset);
       renderImages(page, images.values());
     } catch (error) {

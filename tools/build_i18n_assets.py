@@ -72,14 +72,26 @@ def browser():
             continue
         elif code in LOCALES:
             locale = LOCALES[code]
-            values = [locale["web_static"].get(key, locale["web_dynamic"].get(key)) for key in keys]
-            data["values"][code] = [0 if value == key else value for key, value in zip(keys, values)]
+            row = []
+            first_occurrence = {}
+            for index, key in enumerate(keys, 1):
+                value = locale["web_static"].get(key, locale["web_dynamic"].get(key))
+                if value == key:
+                    row.append(0)
+                    continue
+                # Positive indices refer to an earlier string in this locale.
+                first = first_occurrence.setdefault(value, index)
+                row.append(value if first == index else first)
+            data["values"][code] = row
     return "/* Generated from firmware/i18n JSON. */\nwindow.KATMED_I18N = " + \
         json.dumps(data, ensure_ascii=False, separators=(",", ":")) + """;
 {
   const { keys, values } = window.KATMED_I18N;
   for (const code of Object.keys(values))
-    values[code] = values[code] === null ? keys : values[code].map((value, i) => value === 0 ? keys[i] : value);
+    values[code] = values[code] === null ? keys : values[code].map((value, i, row) => {
+      if (value === 0) return keys[i];
+      return typeof value === "number" ? row[value - 1] : value;
+    });
 }
 """
 
