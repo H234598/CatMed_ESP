@@ -9,6 +9,14 @@ from .client import KatmedClient, CannotConnect, InvalidAuth
 from .const import DOMAIN, CONF_CA_FILE, CONF_TLS_NAME
 from .protocol import endpoint
 
+_CONNECTION_SCHEMA = vol.Schema({
+    vol.Required("host"): str,
+    vol.Required("password"): selector.TextSelector(
+        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
+    vol.Optional(CONF_CA_FILE, default=""): str,
+    vol.Optional(CONF_TLS_NAME, default=""): str,
+})
+
 class KatmedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
@@ -24,12 +32,31 @@ class KatmedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
             except (OSError, ValueError, CannotConnect):
                 errors["base"] = "cannot_connect"
-        return self.async_show_form(step_id="user", data_schema=vol.Schema({
-            vol.Required("host"): str,
-            vol.Required("password"): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)),
-            vol.Optional(CONF_CA_FILE, default=""): str,
-            vol.Optional(CONF_TLS_NAME, default=""): str,
-        }), errors=errors)
+        return self.async_show_form(step_id="user", data_schema=_CONNECTION_SCHEMA, errors=errors)
+
+    async def async_step_reconfigure(self, user_input=None):
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            data = {**entry.data, **user_input}
+            try:
+                snapshot = await self._validate_input(data)
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except (OSError, ValueError, CannotConnect):
+                errors["base"] = "cannot_connect"
+            else:
+                await self.async_set_unique_id(snapshot.device_id)
+                self._abort_if_unique_id_mismatch()
+                return self.async_update_reload_and_abort(entry, data_updates=user_input)
+        values = entry.data if user_input is None else user_input
+        suggestions = {name: values[name] for name in ("host", CONF_CA_FILE, CONF_TLS_NAME)
+                       if name in values}
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(_CONNECTION_SCHEMA, suggestions),
+            errors=errors,
+        )
 
     async def _validate_input(self, data):
         endpoint(data["host"])

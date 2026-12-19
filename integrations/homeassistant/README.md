@@ -5,7 +5,8 @@ endpoint. The firmware source in this tree registers that route and implements
 its authenticated snapshot handler; the firmware installed on any device has
 not been verified. Do not assume that an older or experimental device build
 contains this endpoint.
-An isolated Home Assistant Core 2026.10.2 lifecycle fixture passes; no live HA instance or device has been contacted.
+The isolated lifecycle fixture passes on Home Assistant Core 2026.10.2 and
+2026.12.2. Testing with a deployed HA instance and the displays remains open.
 
 ## Scope
 
@@ -22,6 +23,11 @@ escape hatch. No credentials or actual deployment addresses are included here.
 Passwords are stored in HA config entries like other local integrations; protect
 HA's configuration and backups. Session cookies stay in volatile client memory.
 Do not enable HTTP request/body debug logging around credentials.
+
+If the display gets a new IP address, use **Reconfigure** in the existing
+Katmed ESP integration entry. Enter the new IPv4 address and the web password
+again. Home Assistant checks the TLS connection and the device identity before
+updating the entry, so the existing entities keep their IDs.
 
 A single shared 30-second coordinator poll supplies alarm, boot notice, severity,
 next due and last dose entities. Unknown UTC is `null`, never a guessed date.
@@ -105,9 +111,9 @@ handshake, verify a real certificate or read an actual device response.
 
 The standard HA config flow, coordinator and entity modules are included.
 The actual loader, config-flow manager, seven entity platforms/states,
-coordinator failure availability, emergency event, reauthentication/reload and
-unload have been exercised against Home Assistant Core **2026.10.2**, Python
-3.14.7, in an isolated private test environment. The test blocks socket connect,
+coordinator failure availability, emergency event, reauthentication,
+reconfiguration, reload and unload have been exercised against Home Assistant
+Core **2026.12.2** and **2026.10.2**, with Python 3.14.9. The test blocks socket connect,
 DNS, bind and listen, replacing only the device client read with synthetic
 snapshots. No HA server is started. Run with a compatible isolated interpreter:
 
@@ -115,10 +121,8 @@ snapshots. No HA server is started. Run with a compatible isolated interpreter:
 python -B tests/ha_integration/core_compatibility.py
 ```
 
-The fixture pins its expected Core version. The initial registry initialization
-error was test setup only. An actual compatibility correction renamed the
-reauth identity-mismatch translation key to `unique_id_mismatch`; the guard
-already rejected the different device. No other product behavior changed.
+The fixture checks the installed Core version and initializes the configuration
+manager and registries as the Core startup does.
 The browser frontend, TLS handshake with a real device, actual device response
 and external automation delivery remain untested. The host wire test exercises
 the firmware HTTP JSON serializer with synthetic Main state; the fake-HTTP

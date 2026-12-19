@@ -1,4 +1,4 @@
-"""Actual Core lifecycle fixture. Run in isolated HA2026.10.2 environment only.
+"""Actual Core lifecycle fixture for isolated Home Assistant environments.
 
 No HA server is started. Device HTTP is replaced at the client boundary;
 outbound connect/DNS operations are forbidden. Existing adapter tests remain separate.
@@ -18,19 +18,22 @@ from unittest.mock import AsyncMock, patch
 from homeassistant import config_entries, loader
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.helpers import frame
 
 SOURCE = Path(__file__).resolve().parents[2] / 'integrations/homeassistant/custom_components'
 
 class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
     async def test_actual_configflow_entities_events_failure_reauth_and_unload(self):
-        self.assertEqual(version('homeassistant'), '2026.10.2')
+        self.assertIn(version('homeassistant'), ('2026.10.2', '2026.12.2'))
         with tempfile.TemporaryDirectory(prefix='katmed-ha-core-') as directory:
             shutil.copytree(SOURCE, Path(directory) / 'custom_components')
             sys.path.insert(0, directory)
             hass = HomeAssistant(directory)
             hass.config.skip_pip = True
             loader.async_setup(hass)
+            frame.async_setup(hass)
             hass.config_entries = config_entries.ConfigEntries(hass, {})
+            await hass.config_entries.async_initialize()
             dr.async_setup(hass)
             await ar.async_load(hass)
             await dr.async_load(hass)
@@ -140,6 +143,42 @@ class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(hass.config_entries.async_entries('katmed_esp')), 1)
                     self.assertEqual(entry.data['password'], 'synthetic-new')
                     self.assertTrue(session.closed)
+                    _, reauth_session = hass.data['katmed_esp'][entry.entry_id]
+                    states_before = {state.entity_id for state in hass.states.async_all()}
+                    reconfigure_context = {'source': 'reconfigure', 'entry_id': entry.entry_id}
+                    settings = {**entry.data, 'host': '192.0.2.2'}
+                    reconfigure = await hass.config_entries.flow.async_init('katmed_esp',
+                        context=reconfigure_context)
+                    self.assertEqual(reconfigure['step_id'], 'reconfigure')
+                    fields = {field.schema: field.description or {}
+                              for field in reconfigure['data_schema'].schema}
+                    self.assertEqual(fields['host'].get('suggested_value'), '192.0.2.1')
+                    self.assertNotIn('suggested_value', fields['password'])
+                    read.side_effect = CannotConnect
+                    unreachable = await hass.config_entries.flow.async_configure(
+                        reconfigure['flow_id'], settings)
+                    self.assertEqual(unreachable['errors'], {'base': 'cannot_connect'})
+                    self.assertEqual(entry.data['host'], '192.0.2.1')
+                    read.side_effect = None
+                    read.return_value = replace(snapshot, device_id='000000000002')
+                    wrong_device = await hass.config_entries.flow.async_configure(
+                        reconfigure['flow_id'], settings)
+                    self.assertEqual(wrong_device['reason'], 'unique_id_mismatch')
+                    self.assertEqual(entry.data['host'], '192.0.2.1')
+                    self.assertFalse(reauth_session.closed)
+                    read.return_value = snapshot
+                    reconfigure = await hass.config_entries.flow.async_init('katmed_esp',
+                        context=reconfigure_context)
+                    updated = await hass.config_entries.flow.async_configure(
+                        reconfigure['flow_id'], settings)
+                    self.assertEqual(updated['reason'], 'reconfigure_successful')
+                    await hass.async_block_till_done()
+                    self.assertEqual(hass.config_entries.async_entries('katmed_esp'), [entry])
+                    self.assertEqual(entry.data['host'], '192.0.2.2')
+                    self.assertTrue(reauth_session.closed)
+                    self.assertEqual({state.entity_id for state in hass.states.async_all()}, states_before)
+                    self.assertEqual(hass.data['katmed_esp'][entry.entry_id][0].client.base,
+                                     'https://192.0.2.2')
                     _, current_session = hass.data['katmed_esp'][entry.entry_id]
                     self.assertTrue(await hass.config_entries.async_unload(entry.entry_id))
                     await hass.async_block_till_done()
