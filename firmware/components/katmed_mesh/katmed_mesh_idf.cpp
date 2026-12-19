@@ -181,10 +181,12 @@ bool set_router_profile(uint32_t priority) {
 }
 bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
     /* Mesh-Lite's connect API owns STA reconnect and parent selection. */
+    bool suspended=false;
     if (disconnect_first) {
         ctx.wifi_switch_disconnect.store(true,std::memory_order_release);
         const esp_err_t result=esp_mesh_lite_disconnect();
-        if (result!=ESP_OK)
+        suspended=result==ESP_OK;
+        if (!suspended)
             ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
         ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECT_RESULT uptime_ms=%llu result=%d",
                  static_cast<unsigned long long>(esp_timer_get_time()/1000),static_cast<int>(result));
@@ -192,11 +194,12 @@ bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
     const bool setup=set_router_profile(priority);
     ESP_LOGI("katmed_net_event","schema=1 event=PROFILE_SETUP uptime_ms=%llu ok=%d",
              static_cast<unsigned long long>(esp_timer_get_time()/1000),setup);
-    if (!setup) return false;
+    /* A successful disconnect pauses SDK retries, even if setting the next profile fails. */
+    if (!setup && !suspended) return false;
     esp_mesh_lite_connect();
     ESP_LOGI("katmed_net_event","schema=1 event=CONNECT_CALLED uptime_ms=%llu",
              static_cast<unsigned long long>(esp_timer_get_time()/1000));
-    return true;
+    return setup;
 }
 void bind_interaction(uint64_t now){
     const uint64_t self=ctx.services.store?ctx.services.store->record.device:0;

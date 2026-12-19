@@ -367,7 +367,7 @@ int test_network_events(char **argv){
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     network_calls.clear();disconnect_emit=true;disconnect_result=ESP_OK;router_setup_fail=true;
     assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
-    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP"}));
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP","CONNECT"}));
     network_calls.clear();katmed_mesh_poll(&now);assert(network_calls.empty());
     store.record.wifi_profile_count=0;emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
     assert(network_calls.empty());assert(!katmed_mesh_schedule_reconnect());
@@ -391,7 +391,7 @@ int test_network_events(char **argv){
             {"PROFILE_SETUP"," ok=1"},{"CONNECT_CALLED",""},
             {"RECONNECT_SELECT"," explicit_reconnect=1 disconnect_trigger=0 selected=1"},
             {"DISCONNECTED"," reason_valid=0 reason=0 explicit_disconnect=1"},
-            {"DISCONNECT_RESULT"," result=0"},{"PROFILE_SETUP"," ok=0"},
+            {"DISCONNECT_RESULT"," result=0"},{"PROFILE_SETUP"," ok=0"},{"CONNECT_CALLED",""},
             {"DISCONNECTED"," reason_valid=1 reason=201 explicit_disconnect=0"},
             {"RECONNECT_SELECT"," explicit_reconnect=0 disconnect_trigger=1 selected=0"}};
         assert(network_logs.size()==expected.size());
@@ -402,7 +402,7 @@ int test_network_events(char **argv){
             assert(match[1]==expected[i].first&&match[3]==expected[i].second);
             const auto timestamp=std::stoull(match[2]);assert(timestamp>previous);previous=timestamp;
         }
-        std::puts("Real registered callbacks/poll: 31 bounded event records, clocks, null reasons and unchanged calls/flags OK");
+        std::puts("Real registered callbacks/poll: 32 bounded event records, clocks, null reasons and recovery calls OK");
     }else std::puts("Legacy real callback/poll behavior control OK");
 
     StoreWifiProfileUpdate profiles[2]{};
@@ -413,7 +413,12 @@ int test_network_events(char **argv){
         profiles[i].credential_action=STORE_WIFI_CREDENTIAL_OPEN;
     }
     assert(store_wifi_profiles_save_atomic(&store,profiles,2)==STORE_OK);
-    disconnect_emit=false;router_setup_fail=false;
+    disconnect_emit=false;disconnect_result=ESP_FAIL;router_setup_fail=true;
+    network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP"}));
+
+    disconnect_result=ESP_OK;router_setup_fail=false;
     network_calls.clear();
     assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
     assert(last_router_ssid_first=='A');
