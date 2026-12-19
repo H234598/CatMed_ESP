@@ -240,6 +240,11 @@ int main(int argc, char **argv)
     assert(mkdir("ke/factory-images",0700)==0);
     seed_file("ke/factory-images/cat-00-0.jpg",0);
     seed_file("ke/factory-images/cat-01-0.jpg",1);
+    assert(mkdir("ke/user-images",0700)==0);
+    seed_file("ke/user-images/.upload-00000001.tmp",0);
+    fail_directory_close=true;
+    assert(katmed_image_store_mount()==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_directory_close && !exists("ke/user-images/.upload-00000001.tmp"));
     assert(katmed_image_store_mount()==KATMED_IMAGE_OK);
     assert(katmed_images_mount_partition()==KATMED_IMAGE_OK);
     unsigned char crossing[16];size_t actual=0;
