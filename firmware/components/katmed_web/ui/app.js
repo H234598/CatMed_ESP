@@ -464,6 +464,15 @@
     } while (page.next_offset);
   }
 
+  async function refreshImagesAfterWrite() {
+    try {
+      await loadImages();
+    } catch (error) {
+      $("media-usage").textContent = tr("Status unbekannt.");
+      if (error.status === 401) await handleFailure(error);
+    }
+  }
+
   function renderCatalog(page, append = false) {
     if (!page || !Array.isArray(page.images) || !Number.isSafeInteger(page.catalog_count) ||
         !Number.isSafeInteger(page.offset) ||
@@ -1089,12 +1098,7 @@
     try {
       await api("/api/images", "POST", file);
       form.reset();
-      try {
-        await loadImages();
-      } catch (error) {
-        $("media-usage").textContent = tr("Status unbekannt.");
-        if (error.status === 401) await handleFailure(error);
-      }
+      await refreshImagesAfterWrite();
       notice(tr("Bild geprüft und gespeichert."));
     } catch (error) { await handleFailure(error); }
     finally { setBusy(form, false); }
@@ -1106,7 +1110,8 @@
     button.disabled = true;
     try {
       await api("/api/images?id=" + encodeURIComponent(button.dataset.imageId), "DELETE");
-      await loadImages();
+      button.closest("li")?.remove();
+      await refreshImagesAfterWrite();
       notice(tr("Bild entfernt."));
     } catch (error) { await handleFailure(error); }
     finally { button.disabled = false; }
@@ -1120,7 +1125,7 @@
       const query = "?id=" + encodeURIComponent(button.dataset.catalogId) +
         "&profile=" + encodeURIComponent(button.dataset.catalogProfile);
       await api("/api/images/import" + query, "POST");
-      await loadImages();
+      await refreshImagesAfterWrite();
       notice(tr("Mitgeliefertes Bild geprüft."));
     } catch (error) { await handleFailure(error); }
     finally { button.disabled = false; }

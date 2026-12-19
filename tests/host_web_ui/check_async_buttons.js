@@ -159,6 +159,42 @@ async function checkImageUpload() {
   assert.equal(replies.length, 0);
 }
 
+async function checkImageWriteRefresh() {
+  const cases = [
+    {list: "image-list", selector: "button[data-image-id]", dataset: {imageId: "2"},
+      request: ["DELETE", "/api/images?id=2"], result: {status: 200, body: {removed: true}},
+      success: "Bild entfernt."},
+    {list: "catalog-image-list", selector: "button[data-catalog-id]", dataset: {catalogId: "3", catalogProfile: "1"},
+      request: ["POST", "/api/images/import?id=3&profile=1"], result: {status: 201, body: {id: 4}},
+      success: "Mitgeliefertes Bild geprüft."},
+  ];
+  for (const action of cases) {
+    for (const status of [503, 401]) {
+      window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+      window.__testShow("private-view");
+      const row = {removed: false, remove() { this.removed = true; }};
+      const button = {dataset: action.dataset, disabled: false,
+        closest: (query) => query === "li" ? row : null};
+      const before = calls.length;
+      replies.push(action.result, {status, body: {error: "storage_busy"}});
+      if (status === 401) replies.push({status: 200, body: {setup_required: false, authenticated: false}});
+      await element(action.list).listeners.click({
+        target: {closest: (query) => query === action.selector ? button : null}
+      });
+      const expected = [action.request, ["GET", "/api/images?offset=0"]];
+      if (status === 401) expected.push(["GET", "/api/bootstrap"]);
+      assert.deepEqual(calls.slice(before).map(({options, url}) => [options.method, url]), expected);
+      assert.equal(element("notice").textContent, action.success);
+      assert.equal(element("notice").classList.error, false);
+      assert.equal(element("media-usage").textContent, "Status unbekannt.");
+      assert.equal(row.removed, action.request[0] === "DELETE");
+      assert.equal(element("private-view").hidden, status === 401);
+      assert.equal(replies.length, 0);
+    }
+  }
+  console.log("Confirmed image delete and import survive list refresh failure without repeating the write: OK");
+}
+
 const keptWifi = {id: 1, ssid: "fixture-kept", priority: 1, secured: true};
 const editedWifi = {id: 2, ssid: "fixture-edited", priority: 2, secured: false};
 
@@ -329,6 +365,7 @@ async function checkRuntimeSetupActions(first) {
   await window.__testStartup;
   if (process.argv[2] === "image_upload") {
     await checkImageUpload();
+    await checkImageWriteRefresh();
     console.log("image upload errors, request body and successful retry PASS");
     return;
   }
@@ -813,6 +850,7 @@ async function checkRuntimeSetupActions(first) {
   await checkRuntimeSetupActions("save");
   await checkRuntimeSetupActions("exit");
   await checkImageUpload();
+  await checkImageWriteRefresh();
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
   console.log("async buttons, Advanced scroll restore and physical reset web flow: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
