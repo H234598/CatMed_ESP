@@ -893,7 +893,10 @@
     try {
       await Promise.all([loadWifi(), loadImages(), loadCatalog()]);
       notice(tr("Einstellung gespeichert."));
-    } catch (error) { await handleFailure(error); }
+    } catch (error) {
+      if (error.status === 401) await handleFailure(error);
+      else notice(tr("Einstellung gespeichert.") + " " + tr("Status unbekannt."), true);
+    }
     finally { setBusy(form, false); }
   });
   $("advanced-back").addEventListener("click", () => closeAdvanced());

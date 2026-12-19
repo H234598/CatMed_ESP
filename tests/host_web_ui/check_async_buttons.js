@@ -1019,8 +1019,7 @@ async function checkRuntimeSetupActions(first) {
     assert.equal(scenario.completed.length,5,"all queued consumers and recovery request complete");
     if (failedLoader) {
       assert.equal(element("notice").classList.error,true,"dependent failure must remain visibly an error");
-      assert.equal(element("notice").textContent,"Speichern derzeit nicht verfügbar. Bitte später erneut versuchen.");
-      assert.notEqual(element("notice").textContent,"Einstellung gespeichert.");
+      assert.equal(element("notice").textContent,"Einstellung gespeichert. Status unbekannt.");
     } else {
       assert.equal(element("notice").classList.error,false);
       assert.equal(element("notice").textContent,"Einstellung gespeichert.");
@@ -1028,7 +1027,7 @@ async function checkRuntimeSetupActions(first) {
   }
   languageForm.querySelectorAll = oldLanguageButtons;
   scenario = null;
-  console.log("registered language handler: three dependent503 cases retain committed locale/error; all-success Saved; bounded queue/recovery/no retry: OK");
+  console.log("Language save remains confirmed after Wi-Fi or image reload failure: OK");
   // A confirmed logout invalidates the private view even if its follow-up
   // bootstrap request fails. Execute the real logout click handler.
   window.__testState.bootstrap={csrf_token:"synthetic-csrf"};
