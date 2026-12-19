@@ -888,7 +888,7 @@ static void publish_ui_owner_state(Runtime *rt, bool entering_render)
             }
         }
         if(next.mesh_started){
-            next.connected=katmed_mesh_connected();
+            next.connected=katmed_mesh_peer_recent();
             if(next.configured){next.mesh_active=katmed_mesh_radio_channel(&next.mesh_channel);katmed_mesh_counts(&next.mesh_counts);}
         }
         if(next.setup_open){memcpy(next.setup_ssid,rt->setup_ssid,sizeof(next.setup_ssid));memcpy(next.setup_password,rt->setup_password,sizeof(next.setup_password));}
@@ -3227,7 +3227,7 @@ void app_main(void)
         katmed_acme_resource_probe_observe();
 #endif
         katmed_time_set_link(&runtime.time, root_ip ||
-                             (runtime.mesh_started && katmed_mesh_connected() &&
+                             (runtime.mesh_started && katmed_mesh_peer_recent() &&
                               !katmed_mesh_is_coordinator()));
         if (runtime.store_ready && runtime.store.record.provision.configured &&
             !runtime.reboot_required) {

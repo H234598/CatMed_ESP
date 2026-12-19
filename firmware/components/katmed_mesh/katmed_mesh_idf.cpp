@@ -1221,6 +1221,7 @@ extern "C" void katmed_mesh_counts(KatmedMeshCounts *out){
     out->history_complete=(out->quality&uint8_t(MS_SATURATED|MS_STORE_ERROR|MS_REBUILD|MS_CAPACITY))==0;
 }
 extern "C" bool katmed_mesh_connected(void){return linked()&&session_live();}
+extern "C" bool katmed_mesh_peer_recent(void){return linked()&&ctx.diagnostic_session_live;}
 extern "C" bool katmed_mesh_is_coordinator(void){return current_group()&&root();}
 extern "C" uint32_t katmed_mesh_root_ip_generation(void){
     if(!current_group()||!root())return 0;

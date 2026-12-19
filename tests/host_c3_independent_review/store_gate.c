@@ -34,6 +34,7 @@ int64_t esp_timer_get_time(void) { return microseconds; }
 BoardResult board_set_orientation(Orientation orientation)
 { (void)orientation; return BOARD_OK; }
 bool katmed_mesh_connected(void) { return false; }
+bool katmed_mesh_peer_recent(void) { return false; }
 bool katmed_mesh_is_coordinator(void) { return false; }
 void katmed_mesh_notify_local_commit(void) {}
 KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,

@@ -55,6 +55,8 @@ typedef struct {
 void katmed_mesh_counts(KatmedMeshCounts *out);
 void katmed_mesh_poll(const ClockSample *now);
 bool katmed_mesh_connected(void);
+/* True when the last poll found a peer with a recent authenticated HELLO. */
+bool katmed_mesh_peer_recent(void);
 /* True while this provisioned Mesh is active; channel=0 means unavailable.
  * Reads the current shared Wi-Fi/ESP-NOW radio channel, never configuration. */
 bool katmed_mesh_radio_channel(uint8_t *channel);

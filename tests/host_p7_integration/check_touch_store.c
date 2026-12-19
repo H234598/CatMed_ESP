@@ -47,6 +47,7 @@ bool board_touch_sampler_take(BoardTouch *sample, BoardResult *result)
 BoardResult board_set_orientation(Orientation value)
 { (void)value; return BOARD_OK; }
 bool katmed_mesh_connected(void) { return mesh_connected; }
+bool katmed_mesh_peer_recent(void) { return mesh_connected; }
 bool katmed_mesh_is_coordinator(void) { return mesh_coordinator; }
 void katmed_mesh_notify_local_commit(void) { ++mesh_notifications; }
 KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,

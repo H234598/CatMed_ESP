@@ -72,6 +72,7 @@ static Orientation board_orientation;
 static Orientation sensed_orientation;
 static bool sensed_valid;
 static bool fake_mesh_connected;
+static bool fake_mesh_peer_recent;
 static bool fake_mesh_coordinator;
 static KatmedMeshResult fake_mesh_result = MESH_UNAVAILABLE;
 static unsigned fake_mesh_start_calls, fake_mesh_history_calls, fake_web_policy_calls;
@@ -228,6 +229,7 @@ bool board_auto_orientation(Orientation *o) {*o=sensed_orientation;return sensed
 KatmedMeshResult katmed_mesh_copy_night(uint64_t now) {(void)now;return MESH_UNAVAILABLE;}
 void katmed_mesh_night_status(KatmedNightCopyStatus *out) {*out=(KatmedNightCopyStatus){0};}
 bool katmed_mesh_connected(void) { return fake_mesh_connected; }
+bool katmed_mesh_peer_recent(void) { return fake_mesh_peer_recent; }
 bool katmed_mesh_is_coordinator(void) { return fake_mesh_coordinator; }
 StoreBackend store_idf_history_backend(StoreIdfNvs *nvs) {
     (void)nvs;return (StoreBackend){0};
@@ -1802,6 +1804,12 @@ static void test_owner_snapshot(void)
     assert(store_set_local(&runtime.store,&runtime.local,&wanted)==STORE_OK);
     assert(read_ui_model(&runtime,&state,&local,&clock) && local.clock_style==old);
     publish_ui_owner(&runtime);assert(read_ui_model(&runtime,&state,&local,&clock) && local.clock_style==ANALOG);
+    runtime.mesh_started=true;
+    fake_mesh_connected=true;fake_mesh_peer_recent=false;
+    publish_ui_owner(&runtime);assert(!group_connected(&runtime));
+    fake_mesh_peer_recent=true;
+    publish_ui_owner(&runtime);assert(group_connected(&runtime));
+    fake_mesh_connected=false;fake_mesh_peer_recent=false;
     runtime.store.uncertain=true;
     assert(storage_ready(&runtime));publish_ui_owner(&runtime);assert(!storage_ready(&runtime));
 #ifndef KATMED_TEST_PRE_COHERENCE
