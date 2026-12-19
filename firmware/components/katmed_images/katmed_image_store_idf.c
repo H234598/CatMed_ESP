@@ -338,6 +338,64 @@ KatmedImageStatus katmed_image_store_upload_write(KatmedImageUpload upload,
     return KATMED_IMAGE_OK;
 }
 
+static bool jpeg_has_scan_end(FILE *stream)
+{
+    uint8_t bytes[256];
+    bool marker = false;
+    size_t count;
+    while ((count = fread(bytes, 1u, sizeof(bytes), stream)) != 0u) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (marker && bytes[i] == 0xd9u) return true;
+            marker = bytes[i] == 0xffu;
+        }
+    }
+    return false;
+}
+
+static KatmedImageStatus validate_uploaded_jpeg(FILE *stream, uint32_t expected_bytes,
+                                               uint16_t *width, uint16_t *height)
+{
+    if (fseek(stream, 0, SEEK_END) != 0) return KATMED_IMAGE_IO_ERROR;
+    long length = ftell(stream);
+    if (length < 0 || fseek(stream, 0, SEEK_SET) != 0) return KATMED_IMAGE_IO_ERROR;
+    if (length < 4 || (uint32_t)length != expected_bytes) return KATMED_IMAGE_BAD_RANGE;
+    if (fgetc(stream) != 0xff || fgetc(stream) != 0xd8)
+        return ferror(stream) ? KATMED_IMAGE_IO_ERROR : KATMED_IMAGE_BAD_CATALOG;
+
+    bool found_frame = false;
+    while (fgetc(stream) == 0xff) {
+        int marker;
+        do { marker = fgetc(stream); } while (marker == 0xff);
+        if (marker == EOF || marker == 0x00 || marker == 0xc2 || marker == 0xd8 ||
+            marker == 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) break;
+        int high = fgetc(stream), low = fgetc(stream);
+        if (high == EOF || low == EOF) break;
+        unsigned payload = ((unsigned)high << 8u) | (unsigned)low;
+        if (payload < 2u) break;
+        payload -= 2u;
+        if (marker == 0xc0) {
+            if (found_frame || payload < 6u || fgetc(stream) != 8) break;
+            int hh = fgetc(stream), hl = fgetc(stream);
+            int wh = fgetc(stream), wl = fgetc(stream), components = fgetc(stream);
+            if (hh == EOF || hl == EOF || wh == EOF || wl == EOF ||
+                (components != 1 && components != 3)) break;
+            *height = (uint16_t)(((unsigned)hh << 8u) | (unsigned)hl);
+            *width = (uint16_t)(((unsigned)wh << 8u) | (unsigned)wl);
+            if (*width == 0u || *height == 0u || *width > KATMED_IMAGE_UPLOAD_MAX_WIDTH ||
+                *height > KATMED_IMAGE_UPLOAD_MAX_HEIGHT) break;
+            found_frame = true;
+            payload -= 6u;
+        }
+        if (fseek(stream, (long)payload, SEEK_CUR) != 0) return KATMED_IMAGE_IO_ERROR;
+        if (marker == 0xdau) {
+            if (found_frame && payload >= 6u && jpeg_has_scan_end(stream) && !ferror(stream))
+                return KATMED_IMAGE_OK;
+            break;
+        }
+    }
+    return ferror(stream) ? KATMED_IMAGE_IO_ERROR : KATMED_IMAGE_BAD_CATALOG;
+}
+
 KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
                                                      KatmedUserImageInfo *out)
 {
@@ -361,49 +419,14 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
     }
     slot->stream = NULL;
 
-    KatmedImageStatus result = KATMED_IMAGE_OK;
+    KatmedImageStatus result = KATMED_IMAGE_IO_ERROR;
     uint16_t width = 0, height = 0;
     /* Validate the temporary JPEG before it receives a public image name. */
     FILE *temporary = fopen(slot->temporary_path, "rb");
-    if (temporary == NULL) result = KATMED_IMAGE_IO_ERROR;
     if (temporary != NULL) {
-        if (fseek(temporary, 0, SEEK_END) != 0) result = KATMED_IMAGE_IO_ERROR;
-        long length = ftell(temporary);
-        if (length < 4 || (uint32_t)length != slot->expected_bytes ||
-            fseek(temporary, 0, SEEK_SET) != 0) result = KATMED_IMAGE_BAD_RANGE;
-        int first = fgetc(temporary), second = fgetc(temporary);
-        bool found_frame = false;
-        if (first == 0xff && second == 0xd8) {
-            while (!found_frame) {
-                int marker_prefix;
-                do { marker_prefix = fgetc(temporary); } while (marker_prefix == 0xff);
-                if (marker_prefix == EOF || marker_prefix == 0x00 || marker_prefix == 0xd8 ||
-                    marker_prefix == 0xd9 || (marker_prefix >= 0xd0 && marker_prefix <= 0xd7)) break;
-                int high = fgetc(temporary), low = fgetc(temporary);
-                if (high == EOF || low == EOF) break;
-                uint16_t segment_length = (uint16_t)(((unsigned)high << 8u) | (unsigned)low);
-                if (segment_length < 2u) break;
-                if (marker_prefix == 0xc0) {
-                    int precision = fgetc(temporary);
-                    int hh = fgetc(temporary), hl = fgetc(temporary);
-                    int wh = fgetc(temporary), wl = fgetc(temporary), components = fgetc(temporary);
-                    if (precision != 8 || hh == EOF || hl == EOF || wh == EOF || wl == EOF ||
-                        components == EOF || segment_length < 8u) break;
-                    height = (uint16_t)(((unsigned)hh << 8u) | (unsigned)hl);
-                    width = (uint16_t)(((unsigned)wh << 8u) | (unsigned)wl);
-                    if ((components != 1 && components != 3) || width == 0u || height == 0u ||
-                        width > KATMED_IMAGE_UPLOAD_MAX_WIDTH ||
-                        height > KATMED_IMAGE_UPLOAD_MAX_HEIGHT) break;
-                    found_frame = true;
-                    break;
-                }
-                if (marker_prefix == 0xc2 || marker_prefix == 0xda ||
-                    fseek(temporary, (long)segment_length - 2L, SEEK_CUR) != 0) break;
-            }
-        }
-        fclose(temporary);
-        if (!found_frame) result = KATMED_IMAGE_BAD_CATALOG;
-        else result = KATMED_IMAGE_OK;
+        result = validate_uploaded_jpeg(temporary, slot->expected_bytes, &width, &height);
+        if (fclose(temporary) != 0 && result == KATMED_IMAGE_OK)
+            result = KATMED_IMAGE_IO_ERROR;
     }
     if (result != KATMED_IMAGE_OK) {
         (void)unlink(slot->temporary_path);

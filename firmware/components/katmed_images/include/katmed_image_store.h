@@ -50,8 +50,8 @@ bool katmed_image_store_quiescent(void);
 void katmed_image_store_unmount(void);
 
 /* Uploads use generated IDs, never caller-provided file paths. Begin creates
- * a private temporary file; commit validates JPEG bounds and atomically
- * publishes it; abort removes only that temporary file. */
+ * a private temporary file; commit checks JPEG framing and bounds before
+ * atomically publishing it; abort removes only that temporary file. */
 KatmedImageStatus katmed_image_store_upload_begin(uint32_t expected_bytes,
                                                    KatmedImageUpload *out);
 KatmedImageStatus katmed_image_store_upload_write(KatmedImageUpload upload,
