@@ -378,6 +378,25 @@ int main(int argc, char **argv)
         if(lv_obj_check_type(obj,&lv_label_class) && lv_obj_get_width(obj)==host.width) {fallback=obj;break;}
     }
     assert(fallback);
+    /* A failed active cache can recover without a new slideshow selection. */
+    corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
+    assert(!corrupt_cache_read && lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));
+    ui_render(&state,&local,ALARM,&clock);
+    clock.monotonic_ms+=999;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(lv_obj_is_hidden(bg));
+    ++clock.monotonic_ms;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(!lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    puts("late_cache_failure_same_image_recovered=1");
+    corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
+    assert(!corrupt_cache_read && lv_obj_is_hidden(bg));
+    ui_render(&state,&local,ALARM,&clock);
+    clock.monotonic_ms+=2000;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));
+    puts("late_cache_failure_retry_bounded=1");
     /* Orientation changes rebuild the one scene; compare to original JPEG. */
     assert(katmed_images_present(bg,fallback,0,ORIENTATION_90)==KATMED_IMAGE_OK);draw();
 #ifdef KATMED_ALARM_C6_EDGE_TEST

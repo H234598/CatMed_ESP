@@ -35,6 +35,7 @@ typedef enum {
     SETTINGS_ROOT, SETTINGS_TIMES, SETTINGS_LANGUAGES,
     SETTINGS_ROTATION, SETTINGS_PLAYBACK, SETTINGS_NIGHT
 } SettingsMenu;
+typedef enum { IMAGE_REFRESH_UNARMED, IMAGE_REFRESH_ARMED, IMAGE_REFRESH_RETRIED } ImageRefreshRetry;
 
 typedef struct {
     UiServices services;
@@ -85,6 +86,7 @@ typedef struct {
     uint32_t image_target;
     uint64_t image_retry_ms;
     bool image_requested;
+    ImageRefreshRetry image_refresh_retry;
     Orientation image_orientation;
     int16_t width, height;
     Orientation screen_orientation;
@@ -3040,6 +3042,13 @@ void ui_render(const AppState *state, const LocalSettings *local,
     const bool new_target = !ui.image_requested || ui.image_target != image_id ||
                             ui.image_orientation != local->orientation;
     const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
+    if (new_target) ui.image_refresh_retry = IMAGE_REFRESH_UNARMED;
+    else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED && lv_obj_is_hidden(ui.background)) {
+        /* After a successful presentation, only a decoder refresh failure
+         * hides this object. Try rebuilding the source once for this selection. */
+        ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
+        ui.image_retry_ms = clock->monotonic_ms + 1000;
+    }
     const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
                            (!local_image ||
                             (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
@@ -3047,6 +3056,8 @@ void ui_render(const AppState *state, const LocalSettings *local,
         ui.image_retry_ms = 0;
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
                                                          local->orientation);
+        if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
+            ui.image_refresh_retry = IMAGE_REFRESH_ARMED;
         if (status != KATMED_IMAGE_OK && local_image)
             katmed_images_present(ui.background, ui.fallback, state->image_id, local->orientation);
         /* Explicit storage outages can recover. Ambiguous local I/O errors
