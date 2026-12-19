@@ -5,6 +5,7 @@ out=$(mktemp)
 fixture=$(mktemp)
 trap 'rm -f "$out" "$fixture"' EXIT
 adapter="${KATMED_MESH_ADAPTER:-$repo/firmware/components/katmed_mesh/katmed_mesh_idf.cpp}"
+driver="${KATMED_MESH_TEST_SOURCE:-$repo/tests/host_mesh/check_engine.cpp}"
 sanitizers=()
 if [[ "${KATMED_HOST_SANITIZE:-0}" == 1 ]]; then sanitizers=("-fsanitize=address,undefined" -fno-omit-frame-pointer); fi
 g++ -pthread "${sanitizers[@]}" -std=c++17 -Wall -Wextra -Werror -DKATMED_MESH_HOST \
@@ -23,12 +24,13 @@ g++ -pthread "${sanitizers[@]}" -std=c++17 -Wall -Wextra -Werror -DKATMED_MESH_H
   "$adapter" \
   "$repo/firmware/components/katmed_store/katmed_store.cpp" \
   "$repo/firmware/components/katmed_core/katmed_core.cpp" \
-  "$repo/tests/host_mesh/check_engine.cpp" -l:libcrypto.so.3 -lz -o "$out"
+  "$driver" -l:libcrypto.so.3 -lz -o "$out"
 if [[ $# -gt 0 ]]; then
     for scenario in "$@"; do "$out" "$scenario"; done
     exit 0
 fi
 "$out"
+[[ -z ${KATMED_MESH_TEST_SOURCE:-} ]] || exit 0
 "$out" network_events
 "$out" wifi_last_profile_removed
 "$out" night_interleave
