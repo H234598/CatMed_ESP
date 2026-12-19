@@ -524,7 +524,11 @@ static lv_fs_res_t fs_seek(lv_fs_drv_t *driver, void *opaque, uint32_t position,
         katmed_images_record_error(file->sticky);
         return LV_FS_RES_INV_PARAM;
     }
-    if(file->render_cache && fseek(file->render_cache, (long)next, SEEK_SET)) {
+    /* The streaming decoder seeks before reading a row, even when it follows
+     * the previous row. Keep the stream position and buffer in that case. */
+    if(file->render_cache &&
+       (next != file->position || feof(file->render_cache) || ferror(file->render_cache)) &&
+       fseek(file->render_cache, (long)next, SEEK_SET)) {
         katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR;
     }
 #ifdef ESP_PLATFORM
