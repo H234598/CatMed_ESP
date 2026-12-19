@@ -992,9 +992,17 @@ void ip_event(void *,esp_event_base_t base,int32_t id,void *){
     }
 }
 void wifi_event(void *,esp_event_base_t,int32_t id,void *data) {
-    if (id==WIFI_EVENT_STA_DISCONNECTED && ctx.started) {
-        const bool explicit_disconnect=ctx.wifi_switch_disconnect.exchange(false,std::memory_order_acq_rel);
+    if (!ctx.started) return;
+    if (id==WIFI_EVENT_STA_CONNECTED) {
+        ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
+        return;
+    }
+    if (id==WIFI_EVENT_STA_DISCONNECTED) {
         const auto *event=static_cast<const wifi_event_sta_disconnected_t *>(data);
+        const bool switch_pending=ctx.wifi_switch_disconnect.exchange(false,std::memory_order_acq_rel);
+        /* A disconnect request can succeed without an event when already disconnected.
+         * Only a leave event can acknowledge it without consuming a new connection failure. */
+        const bool explicit_disconnect=switch_pending && event && event->reason==WIFI_REASON_ASSOC_LEAVE;
         ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECTED uptime_ms=%llu "
                  "reason_valid=%d reason=%u explicit_disconnect=%d",
                  static_cast<unsigned long long>(esp_timer_get_time()/1000),event!=nullptr,
@@ -1126,6 +1134,7 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
     if(esp_mesh_lite_raw_msg_action_list_register(actions)!=ESP_OK)return MESH_UNAVAILABLE;
     if(esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,ip_event,nullptr)!=ESP_OK||
        esp_event_handler_register(IP_EVENT,IP_EVENT_STA_LOST_IP,ip_event,nullptr)!=ESP_OK||
+       esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,wifi_event,nullptr)!=ESP_OK||
        esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,wifi_event,nullptr)!=ESP_OK)
         return MESH_UNAVAILABLE;
     ctx.started=true;ctx.active=true;ctx.dirty=true;

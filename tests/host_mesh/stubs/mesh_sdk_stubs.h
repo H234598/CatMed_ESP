@@ -13,6 +13,7 @@ inline constexpr char kHostWifiEvent[]="WIFI_EVENT";
 constexpr int32_t IP_EVENT_STA_GOT_IP=1;
 constexpr int32_t IP_EVENT_STA_LOST_IP=2;
 constexpr int32_t WIFI_EVENT_STA_DISCONNECTED=3;
+constexpr int32_t WIFI_EVENT_STA_CONNECTED=4;
 using esp_event_handler_t=void (*)(void *,esp_event_base_t,int32_t,void *);
 esp_err_t esp_event_loop_create_default();
 esp_err_t esp_event_handler_register(esp_event_base_t,int32_t,esp_event_handler_t,void *);

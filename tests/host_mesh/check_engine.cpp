@@ -10,6 +10,7 @@
 #include "katmed_mesh_status.h"
 #include "katmed_mesh_interaction.hpp"
 #include "mesh_sdk_stubs.h"
+#include "esp_wifi.h"
 #include <cassert>
 #include <cstring>
 #include <string>
@@ -198,7 +199,14 @@ void esp_mesh_lite_init(esp_mesh_lite_config_t *){startup_mesh_init_done=true;}
 void esp_mesh_lite_start(){++mesh_starts;}
 void esp_mesh_lite_connect(){network_calls.emplace_back("CONNECT");}
 uint8_t esp_mesh_lite_get_level(){return level;}
-esp_err_t esp_mesh_lite_disconnect(){network_calls.emplace_back("DISCONNECT");level=0;if(disconnect_emit)emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED);return disconnect_result;}
+esp_err_t esp_mesh_lite_disconnect(){
+    network_calls.emplace_back("DISCONNECT");level=0;
+    if(disconnect_emit){
+        wifi_event_sta_disconnected_t event{WIFI_REASON_ASSOC_LEAVE};
+        emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
+    }
+    return disconnect_result;
+}
 esp_err_t esp_mesh_lite_set_argot(uint32_t){return ESP_OK;}
 esp_err_t esp_mesh_lite_set_softap_info(const char *ssid,const char *){assert(std::strlen(ssid)==23 && !std::strcmp(ssid,"Katmed_ESP_optout_nomap"));return ESP_OK;}
 esp_err_t esp_mesh_lite_set_router_config(mesh_lite_sta_config_t *router){
@@ -346,13 +354,13 @@ int run_interaction_scenario(int argc,char **argv,const uint8_t *catalog){
 }
 
 int test_network_events(char **argv){
-    assert(registered.size()==3);level=ROOT;network_calls.clear();network_logs.clear();
+    assert(registered.size()==4);level=ROOT;network_calls.clear();network_logs.clear();
     katmed_mesh_poll(&now);assert(network_calls.empty());
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
     emit_event(IP_EVENT,IP_EVENT_STA_LOST_IP);emit_event(IP_EVENT,IP_EVENT_STA_LOST_IP);
     KatmedMeshDiagnostics diag{};assert(katmed_mesh_diagnostics(&diag));
     assert(diag.ip_got_transitions==1&&diag.ip_lost_transitions==1);
-    wifi_event_sta_disconnected_t event{201};
+    wifi_event_sta_disconnected_t event{WIFI_REASON_NO_AP_FOUND};
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     network_calls.clear();katmed_mesh_poll(&now);assert(network_calls.empty());
@@ -382,7 +390,7 @@ int test_network_events(char **argv){
             {"RECONNECT_SELECT"," explicit_reconnect=0 disconnect_trigger=1 selected=1"},
             {"PROFILE_SETUP"," ok=1"},{"CONNECT_CALLED",""},
             {"RECONNECT_SELECT"," explicit_reconnect=1 disconnect_trigger=0 selected=1"},
-            {"DISCONNECTED"," reason_valid=0 reason=0 explicit_disconnect=1"},
+            {"DISCONNECTED"," reason_valid=1 reason=8 explicit_disconnect=1"},
             {"DISCONNECT_RESULT"," result=0"},{"PROFILE_SETUP"," ok=1"},{"CONNECT_CALLED",""},
             {"RECONNECT_SELECT"," explicit_reconnect=1 disconnect_trigger=0 selected=1"},
             {"DISCONNECT_RESULT"," result=-1"},{"PROFILE_SETUP"," ok=1"},{"CONNECT_CALLED",""},
@@ -390,7 +398,7 @@ int test_network_events(char **argv){
             {"RECONNECT_SELECT"," explicit_reconnect=0 disconnect_trigger=1 selected=1"},
             {"PROFILE_SETUP"," ok=1"},{"CONNECT_CALLED",""},
             {"RECONNECT_SELECT"," explicit_reconnect=1 disconnect_trigger=0 selected=1"},
-            {"DISCONNECTED"," reason_valid=0 reason=0 explicit_disconnect=1"},
+            {"DISCONNECTED"," reason_valid=1 reason=8 explicit_disconnect=1"},
             {"DISCONNECT_RESULT"," result=0"},{"PROFILE_SETUP"," ok=0"},{"CONNECT_CALLED",""},
             {"DISCONNECTED"," reason_valid=1 reason=201 explicit_disconnect=0"},
             {"RECONNECT_SELECT"," explicit_reconnect=0 disconnect_trigger=1 selected=0"}};
@@ -419,7 +427,31 @@ int test_network_events(char **argv){
     assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP"}));
 
     disconnect_result=ESP_OK;router_setup_fail=false;
+    for(const uint8_t reason : {WIFI_REASON_NO_AP_FOUND,WIFI_REASON_AUTH_FAIL}){
+        network_calls.clear();
+        assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+        assert(last_router_ssid_first=='A');
+        network_calls.clear();
+        wifi_event_sta_disconnected_t failure{reason};
+        emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&failure);katmed_mesh_poll(&now);
+        assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
+        assert(last_router_ssid_first=='B');
+    }
     network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+    assert(last_router_ssid_first=='A');
+    network_calls.clear();
+    wifi_event_sta_disconnected_t leave{WIFI_REASON_ASSOC_LEAVE};
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&leave);katmed_mesh_poll(&now);
+    assert(network_calls.empty()&&last_router_ssid_first=='A');
+
+    assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+    network_calls.clear();
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED);
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&leave);katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='B');
+
     assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
     assert(last_router_ssid_first=='A');
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
@@ -468,7 +500,7 @@ int test_network_events(char **argv){
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     assert(last_router_ssid_first=='A');
-    std::puts("Real WLAN callback/poll: recovered IP clears stale retries; priority follows reorder and active profile deletion");
+    std::puts("Real WLAN callback/poll: no-AP and auth failures advance before DHCP; recovery, reorder and deletion preserve priority");
     return 0;
 }
 
