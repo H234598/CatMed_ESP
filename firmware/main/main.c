@@ -3205,10 +3205,15 @@ void app_main(void)
             if (time_result == ESP_OK) {
                 const KatmedTime previous = runtime.time;
                 ClockSample new_sync;
-                if (katmed_time_idf_poll(&runtime.time, &new_sync)) {
+                uint32_t server_ipv4;
+                if (katmed_time_idf_poll(&runtime.time, &new_sync, &server_ipv4)) {
                     if (!apply_time_sample(&runtime, &new_sync))
                         runtime.time = previous;
-                    else {runtime.utc_source=1;manual_clock_marker=0;}
+                    else {
+                        runtime.utc_source=1;
+                        manual_clock_marker=0;
+                        katmed_time_idf_commit_sync_source(server_ipv4);
+                    }
                 }
             }
         }

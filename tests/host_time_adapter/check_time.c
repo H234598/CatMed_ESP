@@ -101,9 +101,10 @@ static void test_sntp_gate(void)
     katmed_time_init(&time, 19);
     const uint8_t source[] = "time.example.org";
     ClockSample sync;
+    uint32_t server_ipv4;
     assert(katmed_time_idf_set_root(&time, false, true, source, sizeof(source)-1) == ESP_OK);
     assert(katmed_time_idf_set_root(&time, true, false, source, sizeof(source)-1) == ESP_OK);
-    assert(init_count == 0 && !katmed_time_idf_poll(&time, &sync));
+    assert(init_count == 0 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
     assert(katmed_time_idf_set_root(&time, true, true, source, 0) == ESP_ERR_INVALID_ARG);
     const uint8_t invalid_source[] = "bad/host";
     assert(katmed_time_idf_set_root(&time, true, true, invalid_source,
@@ -111,53 +112,69 @@ static void test_sntp_gate(void)
     assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 1 && start_count == 1 && strcmp(server_seen, "time.example.org") == 0);
     assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
-    assert(init_count == 1 && !katmed_time_idf_poll(&time, &sync));
+    assert(init_count == 1 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
     struct timeval tv = {.tv_sec = 1792000000, .tv_usec = 123000};
     fake_us = UINT64_C(4294967296) * 1000;
     struct timeval overflow_tv = {.tv_sec = INT64_MAX / 1000, .tv_usec = 999000};
     fake_callback(&overflow_tv);
-    assert(!fake_queue.occupied && !katmed_time_idf_poll(&time, &sync));
+    assert(!fake_queue.occupied && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
     overflow_tv.tv_usec = (INT64_MAX % 1000) * 1000;
     fake_callback(&overflow_tv);
     assert(fake_queue.occupied); /* Arithmetic boundary itself remains representable. */
-    assert(!katmed_time_idf_poll(&time, &sync)); /* Core date range is narrower. */
+    assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4)); /* Core date range is narrower. */
     struct timeval invalid_tv = {.tv_sec = 1, .tv_usec = 0};
     fake_callback(&invalid_tv);
-    assert(!katmed_time_idf_poll(&time, &sync));
+    assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
     invalid_tv.tv_sec = 1792000000;
     invalid_tv.tv_usec = 1000000;
     fake_callback(&invalid_tv);
-    assert(!katmed_time_idf_poll(&time, &sync));
+    assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
     assert(katmed_time_idf_sync_server_ipv4() == 0);
-    fake_server.addr = 0x017100CB;
+    const uint32_t first_server = 0x017100CB;
+    fake_server.addr = first_server;
     fake_callback(&tv);
-    assert(katmed_time_idf_sync_server_ipv4() == fake_server.addr);
+    assert(katmed_time_idf_sync_server_ipv4() == 0);
+    fake_server.addr = 0x027100CB;
+    assert(katmed_time_idf_poll(&time, &sync, &server_ipv4));
+    assert(sync.utc_valid && sync.utc_ms == 1792000000123LL && sync.domain == 19);
+    assert(server_ipv4 == first_server && katmed_time_idf_sync_server_ipv4() == 0);
+    katmed_time_idf_commit_sync_source(server_ipv4);
+    assert(katmed_time_idf_sync_server_ipv4() == first_server);
+    fake_callback(&tv); /* Same monotonic receipt time is rejected. */
+    assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
+    assert(katmed_time_idf_sync_server_ipv4() == first_server);
+
+    fake_us += 1000;
+    fake_callback(&tv);
+    assert(katmed_time_idf_poll(&time, &sync, &server_ipv4) && server_ipv4 == fake_server.addr);
+    /* A caller that rejects the sample does not publish its address. */
+    assert(katmed_time_idf_sync_server_ipv4() == first_server);
+    fake_us += 1000;
     fake_server.type = 6;
     fake_callback(&tv);
+    assert(katmed_time_idf_sync_server_ipv4() == first_server);
+    assert(katmed_time_idf_poll(&time, &sync, &server_ipv4) && server_ipv4 == 0);
+    katmed_time_idf_commit_sync_source(server_ipv4);
     assert(katmed_time_idf_sync_server_ipv4() == 0);
     fake_server.type = 0;
     fake_callback(&tv);
-    assert(katmed_time_idf_poll(&time, &sync));
-    assert(sync.utc_valid && sync.utc_ms == 1792000000123LL && sync.domain == 19);
-    assert(!katmed_time_idf_poll(&time, &sync));
-    fake_callback(&tv);
     assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
     assert(katmed_time_idf_sync_server_ipv4() == 0);
-    assert(stop_count == 1 && !katmed_time_idf_poll(&time, &sync));
-    assert(katmed_time_sample(&time, UINT64_C(4294967296) + 1).utc_valid);
+    assert(stop_count == 1 && !katmed_time_idf_poll(&time, &sync, &server_ipv4));
+    assert(katmed_time_sample(&time, (uint64_t)fake_us / 1000 + 1).utc_valid);
     assert(katmed_time_idf_set_root(&time, true, false, source, sizeof(source)-1) == ESP_OK);
     assert(katmed_time_idf_set_root(&time, true, true, source, sizeof(source)-1) == ESP_OK);
     assert(init_count == 2 && start_count == 2);
     assert(katmed_time_idf_sync_server_ipv4() == 0);
     fake_us += 1000000;
     fake_callback(&tv);
-    assert(katmed_time_idf_poll(&time, &sync));
+    assert(katmed_time_idf_poll(&time, &sync, &server_ipv4));
     assert(sync.quality == CLOCK_HOLDOVER); /* Link must be asserted by network owner. */
     assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
     fail_start = 1;
     assert(katmed_time_idf_set_root(&time, true, true, source,
                                    sizeof(source)-1) == ESP_ERR_INVALID_STATE);
-    assert(!katmed_time_idf_poll(&time, &sync));
+    assert(!katmed_time_idf_poll(&time, &sync, &server_ipv4));
     fail_start = 0;
     assert(katmed_time_idf_set_root(&time, true, true, source,
                                    sizeof(source)-1) == ESP_OK);

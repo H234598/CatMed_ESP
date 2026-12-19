@@ -6,8 +6,12 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 main = (root / 'firmware/main/main.c').read_text()
-callback = (main[main.index('static void network_status('):main.index('static void web_wipe(')] +
-            main[main.index('static bool web_device_info('):main.index('static bool group_connected(')])
+def callback_source(signature):
+    start = main.index(signature)
+    return main[start:main.index('\n}\n', start) + len('\n}\n')]
+
+
+callback = callback_source('static void network_status(') + callback_source('static bool web_device_info(')
 stubs = r'''
 #include <assert.h>
 #include <stdbool.h>

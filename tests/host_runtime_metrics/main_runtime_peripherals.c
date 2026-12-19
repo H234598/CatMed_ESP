@@ -232,9 +232,14 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
     (void)time; (void)is_root; (void)has_ip; (void)server; (void)length;
     unexpected(__func__);
 }
-bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync)
+bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync, uint32_t *server_ipv4)
 {
-    (void)time; (void)new_sync;
+    (void)time; (void)new_sync; (void)server_ipv4;
+    unexpected(__func__);
+}
+void katmed_time_idf_commit_sync_source(uint32_t server_ipv4)
+{
+    (void)server_ipv4;
     unexpected(__func__);
 }
 

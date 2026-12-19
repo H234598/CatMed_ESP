@@ -13,6 +13,7 @@
 typedef struct {
     uint64_t monotonic_ms;
     int64_t utc_ms;
+    uint32_t server_ipv4;
 } SntpObservation;
 
 /* ESP-NETIF exposes one process-wide SNTP client. The callback runs outside
@@ -27,6 +28,12 @@ uint32_t katmed_time_idf_sync_server_ipv4(void)
 {
     return atomic_load_explicit(&s_running, memory_order_acquire)
         ? atomic_load_explicit(&s_sync_server_ipv4, memory_order_relaxed) : 0;
+}
+
+void katmed_time_idf_commit_sync_source(uint32_t server_ipv4)
+{
+    if (atomic_load_explicit(&s_running, memory_order_acquire))
+        atomic_store_explicit(&s_sync_server_ipv4, server_ipv4, memory_order_relaxed);
 }
 
 static void on_sntp_sync(struct timeval *tv)
@@ -44,14 +51,11 @@ static void on_sntp_sync(struct timeval *tv)
         .monotonic_ms = (uint64_t)monotonic_us / 1000u,
         .utc_ms = seconds_ms + fraction_ms,
     };
-    /* This callback runs in lwIP context. Only the product's single-server
-     * configuration identifies slot zero unambiguously; never guess an index.
-     * This is a last local sync address, not a fresh DNS query or reachability. */
+    /* The single-server configuration identifies slot zero unambiguously.
+     * Carry the address with this observation until the application accepts it. */
 #if CONFIG_LWIP_SNTP_MAX_SERVERS == 1
     const ip_addr_t *server = esp_sntp_getserver(0);
-    atomic_store_explicit(&s_sync_server_ipv4,
-        server && IP_IS_V4(server) ? ip_2_ip4(server)->addr : 0,
-        memory_order_relaxed);
+    if (server && IP_IS_V4(server)) observation.server_ipv4 = ip_2_ip4(server)->addr;
 #endif
     (void)xQueueOverwrite(s_observations, &observation);
 }
@@ -121,9 +125,9 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, bool has_ip,
     return ESP_OK;
 }
 
-bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync)
+bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync, uint32_t *server_ipv4)
 {
-    if (!time || !new_sync || time != s_owner ||
+    if (!time || !new_sync || !server_ipv4 || time != s_owner ||
         !atomic_load_explicit(&s_running, memory_order_acquire) ||
         !s_observations) return false;
     SntpObservation observation;
@@ -131,5 +135,7 @@ bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync)
         !katmed_time_accept_utc(time, observation.monotonic_ms,
                                 observation.utc_ms, CLOCK_SYNCHRONIZED)) return false;
     *new_sync = katmed_time_sample(time, observation.monotonic_ms);
-    return new_sync->utc_valid;
+    if (!new_sync->utc_valid) return false;
+    *server_ipv4 = observation.server_ipv4;
+    return true;
 }
