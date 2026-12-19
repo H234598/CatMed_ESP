@@ -524,8 +524,7 @@ static KatmedImageStatus collect_local_ids_locked(uint32_t after, uint32_t *ids,
         ids[position] = id;
     }
     const bool complete = errno == 0;
-    closedir(directory);
-    if (!complete) return KATMED_IMAGE_IO_ERROR;
+    if (closedir(directory) != 0 || !complete) return KATMED_IMAGE_IO_ERROR;
     if (found) *found = count;
     if (total) *total = image_count;
     return KATMED_IMAGE_OK;
@@ -616,9 +615,9 @@ KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
         }
     }
     const bool complete = errno == 0;
-    closedir(directory);
+    const bool closed = closedir(directory) == 0;
     leave_store();
-    if (!complete) return KATMED_IMAGE_IO_ERROR;
+    if (!complete || !closed) return KATMED_IMAGE_IO_ERROR;
     *out = inventory;
     return KATMED_IMAGE_OK;
 }

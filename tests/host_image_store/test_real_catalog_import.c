@@ -203,6 +203,18 @@ static void check_paged_inventory(void)
     }
     KatmedUserImageInfo items[KATMED_IMAGE_STORE_PAGE_MAX];
     KatmedImageStoreStats stats;
+    size_t count = 1;
+    fail_directory_close = true;
+    assert(katmed_image_store_page(0, items, KATMED_IMAGE_STORE_PAGE_MAX,
+                                   &count, &stats)==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_directory_close && count==0);
+    KatmedLocalImageInventory inventory = {.selected=99};
+    fail_directory_close = true;
+    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_directory_close && inventory.selected==99);
+    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_OK);
+    assert(inventory.contains_current && inventory.count==34 && inventory.selected==2);
+    puts("A failed directory close invalidates the image page and slideshow selection");
     const struct { uint32_t offset; size_t length; unsigned scans; } pages[] = {
         {0, 16, 1}, {16, 16, 3}, {17, 16, 4}, {32, 2, 4}, {UINT32_MAX, 0, 1},
     };
