@@ -405,7 +405,7 @@ int test_network_events(char **argv){
         std::puts("Real registered callbacks/poll: 32 bounded event records, clocks, null reasons and recovery calls OK");
     }else std::puts("Legacy real callback/poll behavior control OK");
 
-    StoreWifiProfileUpdate profiles[2]{};
+    StoreWifiProfileUpdate profiles[3]{};
     for(unsigned i=0;i<2;++i){
         profiles[i].priority=i+1;
         profiles[i].ssid_length=1;
@@ -437,10 +437,12 @@ int test_network_events(char **argv){
     size_t saved_count=0;
     assert(store_wifi_profiles_load(&store,saved,2,&saved_count)==STORE_OK);
     assert(saved_count==2);
+    uint32_t profile_b_id=0;
     for(unsigned i=0;i<2;++i){
         profiles[i].id=saved[i].id;
         profiles[i].priority=saved[i].priority==1?2:1;
         profiles[i].ssid[0]=saved[i].ssid[0];
+        if(profiles[i].ssid[0]=='B')profile_b_id=profiles[i].id;
     }
     assert(store_wifi_profiles_save_atomic(&store,profiles,2)==STORE_OK);
     katmed_mesh_poll(&now);
@@ -448,7 +450,25 @@ int test_network_events(char **argv){
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     assert(last_router_ssid_first=='A');
-    std::puts("Real WLAN callback/poll: IP recovery clears stale retries; new loss follows the current profile order");
+    profiles[2].priority=3;
+    profiles[2].ssid_length=1;
+    profiles[2].ssid[0]='C';
+    profiles[2].credential_action=STORE_WIFI_CREDENTIAL_OPEN;
+    assert(store_wifi_profiles_save_atomic(&store,profiles,3)==STORE_OK);
+    network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='B');
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+
+    network_calls.clear();
+    assert(store_wifi_profile_delete_atomic(&store,profile_b_id)==STORE_OK);
+    katmed_mesh_poll(&now);
+    assert(network_calls.empty()&&last_router_ssid_first=='B');
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='A');
+    std::puts("Real WLAN callback/poll: recovered IP clears stale retries; priority follows reorder and active profile deletion");
     return 0;
 }
 
