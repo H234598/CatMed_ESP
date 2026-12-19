@@ -26,14 +26,14 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
             foreign = project.parent / "other/.hive/tmp/run/disk"
             for location in (disk, ram, foreign):
                 location.mkdir(parents=True)
+            generator = TOOL.read_text(encoding="utf-8").split('if __name__ == "__main__":', 1)[0]
             for source in (checkout, export):
                 (source / "tools").mkdir(parents=True)
                 shutil.copyfile(helper, source / "tools/build_firmware.sh")
                 (source / "tools/private_wifi_defaults.py").write_text(
-                    "from pathlib import Path\n"
-                    "import sys\n"
-                    "print(Path(sys.argv[sys.argv.index('--output') + 1]).parents[1])\n"
-                    "raise SystemExit(73)\n",
+                    generator + 'if __name__ == "__main__":\n'
+                    "    print(pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).parents[1])\n"
+                    "    raise SystemExit(73)\n",
                     encoding="utf-8",
                 )
             clean_env = os.environ.copy()
@@ -74,8 +74,9 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
                 "KATMED_BUILD_ROOT": str(explicit),
                 "GIT_CEILING_DIRECTORIES": str(project.parent),
             }
+            private_config = project / "profile.json"
             private_output = build_output(
-                checkout, disk, ("--private-profile", str(disk / "profile.json")),
+                checkout, disk, ("--private-profile", str(private_config)),
                 **private_settings,
             )
             self.assertEqual(private_output, explicit / "build-a61-c3-private")
@@ -98,13 +99,15 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
             other_repo = outside / "other_repo"
             other_repo.mkdir()
             subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+            output_root = outside / "output"
+            output_root.mkdir()
             cases = (
                 ({}, profile, "explicit external KATMED_BUILD_ROOT"),
                 ({"KATMED_BUILD_ROOT": "../external-build"}, profile,
                  "absolute external path"),
                 ({"KATMED_BUILD_ROOT": str(source / "firmware")}, profile,
                  "must be outside the repository"),
-                ({"KATMED_BUILD_ROOT": str(outside)}, source / "profile.json",
+                ({"KATMED_BUILD_ROOT": str(output_root)}, source / "profile.json",
                  "must be outside the repository"),
                 ({"KATMED_BUILD_ROOT": str(other_repo / "build")}, profile,
                  "outside every Git worktree"),
@@ -226,6 +229,30 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(ui_output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(output_dir.stat().st_mode & 0o777, 0o700)
+
+            repo = private / "checkout"
+            repo.mkdir(mode=0o700)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            private_config_in_git = repo / "profile.json"
+            shutil.copyfile(config, private_config_in_git)
+            private_config_in_git.chmod(0o600)
+            safe_outputs = private / "separate-output" / "generated"
+            got_wifi = safe_outputs / "wifi.h"
+            got_ui = safe_outputs / "ui.h"
+            for selected, wifi_header, ui_header in (
+                (config, repo / "generated" / "wifi.h", got_ui),
+                (config, got_wifi, repo / "generated" / "ui.h"),
+                (private_config_in_git, got_wifi, got_ui),
+            ):
+                failed = subprocess.run(
+                    [sys.executable, str(TOOL), "--config", str(selected),
+                     "--output", str(wifi_header), "--ui-profile-output", str(ui_header)],
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("outside every Git worktree", failed.stderr)
+                self.assertFalse(wifi_header.exists())
+                self.assertFalse(ui_header.exists())
 
             multiline = {
                 "schema_version": 1,

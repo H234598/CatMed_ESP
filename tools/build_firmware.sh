@@ -58,33 +58,22 @@ if [[ -n "$private_profile" ]]; then
         exit 2
     fi
     if [[ "${build_root}" != /* ]]; then
-        echo 'Private security build root must be an absolute external path.' >&2
+        echo 'Private build root must be an absolute external path.' >&2
         exit 2
     fi
-    if ! python3 - "${repo_dir}" "${build_root}" "${private_profile}" <<'PY'
-import os
+    if ! python3 -B - "${repo_dir}" "${build_root}" "${private_profile}" <<'PY'
 import pathlib
-import subprocess
 import sys
-repo = pathlib.Path(sys.argv[1]).resolve()
-for argument in sys.argv[2:]:
-    path = pathlib.Path(argument)
-    lexical = pathlib.Path(os.path.abspath(path))
-    if lexical.is_relative_to(repo) or path.resolve().is_relative_to(repo):
-        raise SystemExit(1)
-root = pathlib.Path(sys.argv[2]).resolve()
-ancestor = root
-while not ancestor.exists():
-    ancestor = ancestor.parent
-inside_git = subprocess.run(
-    ["git", "-C", str(ancestor), "rev-parse", "--is-inside-work-tree"],
-    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
-)
-if inside_git.returncode == 0 and inside_git.stdout.strip() == "true":
-    raise SystemExit(2)
+sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "tools"))
+from private_wifi_defaults import ConfigError, require_external_private_paths
+
+try:
+    require_external_private_paths(*(pathlib.Path(arg) for arg in sys.argv[2:]))
+except (ConfigError, OSError) as exc:
+    print(f"Private build: {exc}", file=sys.stderr)
+    raise SystemExit(2) from None
 PY
     then
-        echo 'Private security profile and build root must be outside the repository; build root must be outside every Git worktree.' >&2
         exit 2
     fi
 fi
