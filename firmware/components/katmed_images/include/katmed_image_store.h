@@ -81,9 +81,23 @@ KatmedImageStatus katmed_image_store_seek(KatmedImageReader reader,
 KatmedImageStatus katmed_image_store_close_read(KatmedImageReader reader);
 
 KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out);
+/* The display can retry an unavailable lookup without treating the ID as invalid. */
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_remove(uint32_t id);
 KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out);
+/* Local display inventory notification and one-pass selection. Neither is
+ * used for the shared catalogue or for render-cache invalidation. */
+typedef struct {
+    uint32_t count;
+    uint32_t selected;
+    bool contains_current;
+} KatmedLocalImageInventory;
+
+uint32_t katmed_image_store_local_generation(void);
+KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
+                                                uint32_t entropy,
+                                                KatmedLocalImageInventory *out);
 /* Removes only generated uploaded-image and abandoned-upload files. Never
  * formats or touches factory-images in the same filesystem. Idempotent. */
 KatmedImageStatus katmed_image_store_clear_user_data(void);

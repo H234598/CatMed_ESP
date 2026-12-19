@@ -15,6 +15,8 @@ extern "C" {
 #define KATMED_STORE_PENDING_MAX 8u
 #define KATMED_STORE_CONFLICT_MAX 8u
 #define KATMED_STORE_BLOB_MAX 4096u
+#define KATMED_STORE_OFFLINE_KEY "offline_state"
+#define KATMED_STORE_OFFLINE_BLOB_SIZE 205u
 #define KATMED_STORE_WIFI_PROFILE_MAX 4u
 #define KATMED_STORE_USB_LINE_MAX 512u
 #define KATMED_STORE_USB_REPLY_MAX 256u
@@ -63,10 +65,11 @@ typedef struct {
     ClockSample occurred_at;
 } StoreConfirmationHistory;
 
-/* A coordinator-accepted manual deadline retained while the boot alarm takes
- * priority. It is only a durable projection of the existing Core event. */
+/* An accepted manual deadline retained while the boot alarm takes priority.
+ * offline_local binds restoration to the explicitly configured local mode. */
 typedef struct {
     bool pending;
+    bool offline_local;
     uint8_t hour, minute;
     UtcInstant regular_utc, effective_utc;
     StateRevision revision;
@@ -159,7 +162,17 @@ typedef struct {
 } StoreRecord;
 
 typedef struct {
+    SharedSettings settings;
+    StoreManualIntent manual_intent;
+    StoreConfirmationHistory last_confirmation;
+} StoreOfflineRecord;
+
+typedef struct {
     StoreBackend backend;
+    StoreBackend offline_backend;
+    StoreOfflineRecord offline;
+    StoreResult offline_status;
+    bool offline_active;
     StoreRecord record;
     StoreRecord staged;
     uint8_t scratch[KATMED_STORE_BLOB_MAX];
@@ -205,12 +218,23 @@ typedef struct {
     uint64_t device;
     ClockQuality clock_quality;
     uint8_t catalog_id[KATMED_CATALOG_BYTES];
+    bool c3_probe_present; /* Only the C3 diagnostic producer opts in. */
+    uint32_t c3_probe_word; /* c3p1: bounded snapshot, never pixels or handles. */
 } StoreUsbStatusInfo;
 
 StoreResult store_open(Store *store, StoreBackend backend, uint64_t device,
                        const uint8_t catalog_id[KATMED_CATALOG_BYTES],
                        uint32_t image_count, StoreRecovery *recovery);
-/* Firmware import accepts only the exact canonical v11 encoding. The host
+StoreResult store_open_with_offline(Store *store, StoreBackend backend, StoreBackend offline,
+    uint64_t device, const uint8_t catalog_id[KATMED_CATALOG_BYTES], uint32_t image_count,
+    StoreRecovery *recovery);
+StoreResult store_get_active_recovery(const Store *store, StoreRecovery *recovery);
+const StoreManualIntent *store_active_manual_intent(const Store *store);
+const StoreConfirmationHistory *store_active_confirmation(const Store *store);
+StoreResult store_apply_active_event(Store *store, AppState *active, const AppEvent *event,
+    const ClockSample *now, bool queue_offline, AppEffects *effects, AppResult *core_result);
+bool store_import_offline_blob_valid(const uint8_t *bytes, size_t length, uint64_t device);
+/* Firmware import accepts only the current canonical encoding. The host
  * bridge semantically migrates older Store records before staging a capsule. */
 bool store_import_blob_valid(const uint8_t *bytes, size_t length);
 bool store_import_blob_group(const uint8_t *bytes, size_t length,
@@ -223,6 +247,8 @@ StoreResult store_reserve_event_ids(Store *store, uint32_t count, EventId *first
 StoreResult store_apply_event(Store *store, AppState *active, const AppEvent *event,
                               const ClockSample *now, bool queue_offline,
                               AppEffects *effects, AppResult *core_result);
+StoreResult store_apply_offline_manual_due(Store *store, AppState *active,
+    const AppEvent *event, const ClockSample *now, AppEffects *effects, AppResult *core_result);
 StoreResult store_set_display(Store *store, const KatmedDisplaySettings *settings);
 StoreResult store_apply_night_copy(Store *store, const KatmedDisplaySettings *settings, EventId operation);
 StoreResult store_set_orientation(Store *store, LocalSettings *active,

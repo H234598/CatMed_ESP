@@ -15,8 +15,10 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+STATE_PATH = "nvs/katmed/state"
+OFFLINE_STATE_PATH = "nvs/katmed/offline_state"
 STATIC = {
-    "nvs/katmed/state", "nvs/katmed/mesh_history",
+    STATE_PATH, "nvs/katmed/mesh_history", OFFLINE_STATE_PATH,
     "nvs/katmed_web/auth", "nvs/katmed_web/identity",
     "nvs/katmed_reset/journal",
     "nvs/netif_ip_info/WIFI_AP_DEF", "nvs/netif_ip_info/WIFI_AP__check",
@@ -32,7 +34,9 @@ IMAGE = re.compile(r"(?:img-[0-9a-f]{8}|cat-[0-9a-f]{2}-[01])\.jpg\Z")
 MAX_FILES = 128
 MAX_FILE = 128 * 1024
 MAX_CONTENT = 0x40000 - 8192  # preflight only; LittleFS metadata needs a later runtime test
-MAX_STAGE_BYTES = MAX_CONTENT + 16384  # bounded NVS inventory alongside all image bytes
+MAX_NVS_RECORD = 4096
+MAX_NVS_CONTENT = 16384
+MAX_STAGE_BYTES = MAX_CONTENT + MAX_NVS_CONTENT  # bounded NVS inventory alongside all image bytes
 MAX_CAPSULE_BYTES = 0x50000
 MESH_HISTORY_SIZES = (2080, 2152)  # MESH_HISTORY_LEGACY_BLOB, MESH_HISTORY_BLOB
 DIRECTORIES = {"nvs", "nvs/katmed", "nvs/katmed_web", "nvs/katmed_reset",
@@ -104,7 +108,7 @@ def inventory(folder, package=False):
             if not allowed(rel) or rel in found or len(found) >= MAX_FILES:
                 raise Invalid()
             found[rel] = read_private(path)
-    if "nvs/katmed/state" not in found:
+    if STATE_PATH not in found:
         raise Invalid()
     declared = json.loads(read_private(folder / "source-inventory.json"))
     actual = {"nvs": sorted(name for name in found if name.startswith("nvs/")),
@@ -132,13 +136,18 @@ def compile_bridge(folder):
 
 
 def validated_state(files, bridge):
-    state = files["nvs/katmed/state"]
+    state = files[STATE_PATH]
     history = files.get("nvs/katmed/mesh_history")
     if history is not None and len(history) not in MESH_HISTORY_SIZES:
         raise Invalid()
     if history is None:
         history = b""
     request = struct.pack("<I", len(state)) + state + struct.pack("<I", len(history)) + history
+    offline = files.get(OFFLINE_STATE_PATH)
+    if offline is not None:
+        if not offline or len(offline) > MAX_NVS_RECORD:
+            raise Invalid()
+        request += offline
     result = subprocess.run([str(bridge), "validate"], input=request,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=5, check=False)
@@ -194,6 +203,9 @@ def validate_other(files):
         raise Invalid()
     content_bytes = sum(len(value) for name, value in files.items() if name.startswith("littlefs/"))
     if content_bytes > MAX_CONTENT:
+        raise Invalid()
+    nvs_lengths = [len(value) for name, value in files.items() if name.startswith("nvs/")]
+    if sum(nvs_lengths) > MAX_NVS_CONTENT or any(n > MAX_NVS_RECORD for n in nvs_lengths):
         raise Invalid()
     if any(len(value) > MAX_FILE for value in files.values()):
         raise Invalid()
@@ -279,7 +291,7 @@ def import_stage(package, output, bridge, max_bytes):
     canonical = validated_state(files, bridge)
     if canonical != read_private(package / "canonical-state.bin"):
         raise Invalid()
-    files["nvs/katmed/state"] = canonical
+    files[STATE_PATH] = canonical
     if sum(map(len, files.values())) > max_bytes:
         raise Invalid()
     if os.path.lexists(output) or under_repo(output.absolute()) or \

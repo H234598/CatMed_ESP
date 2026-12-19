@@ -236,6 +236,7 @@ static bool journal_run_stage(void *context,KatmedResetStage stage)
         break;
     case KATMED_RESET_KATMED_NVS:
         ok = clear_key("state") && clear_key("mesh_history") &&
+             clear_key("offline_state") &&
              clear_key("names_ctl") && clear_key("names_view");
         break;
     case KATMED_RESET_WEB_NVS:

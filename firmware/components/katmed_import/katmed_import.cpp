@@ -33,12 +33,14 @@ constexpr size_t kStageHeader = 14;
 constexpr size_t kFileHeader = 16;
 constexpr size_t kBridgeHeader = 22;
 constexpr size_t kBridgeFileHeader = 24;
+constexpr size_t kOfflineHeader = 26;
 constexpr size_t kFileDescriptor = 13;
 constexpr size_t kStageMax = kFileHeader + KATMED_STORE_BLOB_MAX +
     MESH_HISTORY_BLOB + kAuthSize + kIdentitySize + kResetSize +
-    2 * 12 + 2 + kBridgeFileHeader + kMaxFiles * kFileDescriptor;
+    2 * 12 + 2 + kOfflineHeader + KATMED_STORE_OFFLINE_BLOB_SIZE +
+    kMaxFiles * kFileDescriptor;
 enum Part { State, History, Auth, Identity, Reset,
-            ApIp, ApCheck, StaIp, StaCheck, PartCount };
+            ApIp, ApCheck, StaIp, StaCheck, Offline, PartCount };
 struct LiveKey { const char *ns; const char *key; bool u8 = false; };
 constexpr LiveKey kLiveKeys[PartCount] = {
     {kLiveNs, kLiveKey}, {kLiveNs, kHistoryKey},
@@ -47,7 +49,8 @@ constexpr LiveKey kLiveKeys[PartCount] = {
     {"netif_ip_info", "WIFI_AP_DEF"},
     {"netif_ip_info", "WIFI_AP__check", true},
     {"netif_ip_info", "WIFI_STA_DEF"},
-    {"netif_ip_info", "WIFI_STA_check", true}
+    {"netif_ip_info", "WIFI_STA_check", true},
+    {kLiveNs, "offline_state"}
 };
 struct StageView {
     size_t length[PartCount]{};
@@ -195,7 +198,7 @@ bool image_name(const char *p) {
 }
 bool known_path(const char *p, bool *file) {
     static const char *const nvs[] = {
-        "nvs/katmed/state", "nvs/katmed/mesh_history",
+        "nvs/katmed/state", "nvs/katmed/mesh_history", "nvs/katmed/offline_state",
         "nvs/katmed_web/auth", "nvs/katmed_web/identity",
         "nvs/katmed_reset/journal",
         "nvs/netif_ip_info/WIFI_AP_DEF", "nvs/netif_ip_info/WIFI_AP__check",
@@ -282,12 +285,17 @@ bool stage_view(const uint8_t *stage, size_t n, StageView *view) {
         std::memcmp(stage, "KMS4", 4) == 0;
     const bool files = n >= kFileHeader &&
         std::memcmp(stage, "KMS3", 4) == 0;
-    if (bridge || files ||
+    const bool offline = n >= kOfflineHeader &&
+        std::memcmp(stage, "KMS5", 4) == 0;
+    if (offline || bridge || files ||
         (n >= kStageHeader && std::memcmp(stage, "KMS2", 4) == 0)) {
-        header = bridge ? kBridgeFileHeader : files ? kFileHeader : kStageHeader;
-        for (unsigned i = 0; i < (bridge ? PartCount : Reset + 1); ++i)
+        header = offline ? kOfflineHeader :
+            bridge ? kBridgeFileHeader : files ? kFileHeader : kStageHeader;
+        const unsigned parts = offline ? PartCount : bridge ? StaCheck + 1 : Reset + 1;
+        for (unsigned i = 0; i < parts; ++i)
             view->length[i] = le16(stage + 4 + 2 * i);
-        if (bridge) view->file_count = le16(stage + 22);
+        if (offline) view->file_count = le16(stage + 24);
+        else if (bridge) view->file_count = le16(stage + 22);
         else if (files) view->file_count = le16(stage + 14);
     }
     if (view->length[State] < 20 ||
@@ -302,6 +310,7 @@ bool stage_view(const uint8_t *stage, size_t n, StageView *view) {
         (view->length[StaIp] && view->length[StaIp] != 12) ||
         (view->length[ApCheck] && view->length[ApCheck] != 1) ||
         (view->length[StaCheck] && view->length[StaCheck] != 1) ||
+        (offline && view->length[Offline] != KATMED_STORE_OFFLINE_BLOB_SIZE) ||
         (view->length[Auth] && !view->length[Identity]) ||
         view->file_count > kMaxFiles) return false;
     size_t at = header;
@@ -334,6 +343,9 @@ bool valid_stage(const uint8_t *stage, size_t n, uint64_t local_device,
     if (!local_device ||
         !store_import_blob_group(view.data[State], view.length[State], group) ||
         le64(view.data[State] + 12) != local_device) return false;
+    if (view.length[Offline] &&
+        !store_import_offline_blob_valid(view.data[Offline], view.length[Offline],
+                                         local_device)) return false;
     if (view.length[History]) {
         MeshHistory *history = static_cast<MeshHistory *>(std::calloc(1, sizeof(MeshHistory)));
         if (!history) return false;
@@ -383,9 +395,22 @@ bool files_final(const KatmedImportBackend *b, const uint8_t *stage, size_t n) {
     }
     return true;
 }
-bool publish_files(const KatmedImportBackend *b, const uint8_t *stage, size_t n) {
+/* With an intact stage, omission of the local sidecar requires an empty
+ * slot. A resumed import that includes it may see its own committed bytes. */
+bool offline_slot_matches(const KatmedImportBackend *b, const StageView &view,
+                          uint8_t *scratch, bool allow_unwritten) {
+    size_t length = 0;
+    const auto present = live_read(b, Offline, nullptr, &length);
+    if (!view.length[Offline]) return present == KATMED_IMPORT_READ_ABSENT;
+    if (present == KATMED_IMPORT_READ_ABSENT) return allow_unwritten;
+    return present == KATMED_IMPORT_READ_OK &&
+        same_live(b, Offline, view.data[Offline], view.length[Offline], scratch);
+}
+bool publish_files(const KatmedImportBackend *b, const uint8_t *stage, size_t n,
+                   uint8_t *scratch) {
     StageView view{};
-    if (!stage_view(stage, n, &view)) return false;
+    if (!stage_view(stage, n, &view) ||
+        !offline_slot_matches(b, view, scratch, true)) return false;
     for (size_t i = 0; i < view.file_count; ++i) {
         const KatmedImportFile f = file_at(view, i);
         if (!b->file_publish(b->context, unsigned(i), &f)) return false;
@@ -395,8 +420,9 @@ bool publish_files(const KatmedImportBackend *b, const uint8_t *stage, size_t n)
 bool live_matches(const KatmedImportBackend *b, const uint8_t *stage,
                   size_t n, uint8_t *scratch) {
     StageView view{};
-    if (!stage_view(stage, n, &view)) return false;
-    for (unsigned i = 0; i < PartCount; ++i) {
+    if (!stage_view(stage, n, &view) ||
+        !offline_slot_matches(b, view, scratch, false)) return false;
+    for (unsigned i = 0; i < Offline; ++i) {
         if (view.length[i] &&
             !same_live(b, i, view.data[i], view.length[i], scratch)) return false;
     }
@@ -407,7 +433,7 @@ bool commit_live(const KatmedImportBackend *b, const uint8_t *stage,
     StageView view{};
     if (!stage_view(stage, n, &view)) return false;
     constexpr unsigned order[] = {State, History, Identity, Auth, Reset,
-                                  ApIp, ApCheck, StaIp, StaCheck};
+                                  ApIp, ApCheck, StaIp, StaCheck, Offline};
     for (unsigned i : order) {
         if (!view.length[i]) continue;
         size_t present_length = 1;
@@ -458,7 +484,7 @@ extern "C" bool katmed_import_resume(const KatmedImportBackend *b,
                n == le16(journal + 6) &&
                crc(0, stage, n) == le32(journal + 8) &&
                valid_stage(stage, n, local_device, b) &&
-               publish_files(b, stage, n) &&
+               publish_files(b, stage, n, check) &&
                commit_live(b, stage, n, check) &&
                b->erase(b->context, kImportNs, kJournal)) {
         /* A failed final cleanup is recoverable on the next boot. */
@@ -519,6 +545,7 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
     uint8_t *auth = static_cast<uint8_t *>(std::malloc(kAuthSize));
     uint8_t *identity = static_cast<uint8_t *>(std::malloc(kIdentitySize));
     uint8_t reset[kResetSize]{};
+    uint8_t offline[KATMED_STORE_OFFLINE_BLOB_SIZE]{};
     uint8_t bridge_ip[2][12]{};
     uint8_t bridge_check[2]{};
     if (!names || !files || !state || !history || !auth || !identity) {
@@ -529,6 +556,7 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
            identity_len = 0, reset_len = 0, file_bytes = 0, file_count = 0,
            nvs_bytes = 0;
     size_t bridge_len[4]{};
+    size_t offline_len = 0;
     uint32_t overall = 0;
     bool supported = true, ok = true, have_state = false;
     uint8_t chunk[512];
@@ -571,8 +599,9 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
         const bool this_auth = std::strcmp(names[i], "nvs/katmed_web/auth") == 0;
         const bool this_identity = std::strcmp(names[i], "nvs/katmed_web/identity") == 0;
         const bool this_reset = std::strcmp(names[i], "nvs/katmed_reset/journal") == 0;
+        const bool this_offline = std::strcmp(names[i], "nvs/katmed/offline_state") == 0;
         int bridge = -1;
-        for (unsigned j = ApIp; j < PartCount; ++j) {
+        for (unsigned j = ApIp; j <= StaCheck; ++j) {
             char path[64];
             std::snprintf(path, sizeof(path), "nvs/%s/%s",
                           kLiveKeys[j].ns, kLiveKeys[j].key);
@@ -607,6 +636,9 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
         } else if (this_reset) {
             reset_len = length;
             if (length != kResetSize) { ok = false; break; }
+        } else if (this_offline) {
+            if (length != sizeof(offline)) { ok = false; break; }
+            offline_len = length;
         } else if (bridge >= 0) {
             bridge_len[bridge] = length;
             if (length != (bridge & 1 ? 1u : 12u)) { ok = false; break; }
@@ -622,6 +654,7 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
             if (this_auth) std::memcpy(auth + off, chunk, n);
             if (this_identity) std::memcpy(identity + off, chunk, n);
             if (this_reset) std::memcpy(reset + off, chunk, n);
+            if (this_offline) std::memcpy(offline + off, chunk, n);
             if (bridge >= 0) {
                 uint8_t *target = bridge & 1 ? &bridge_check[bridge >> 1] :
                     bridge_ip[bridge >> 1];
@@ -637,27 +670,30 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
         at == in->length && overall == le32(header + 12) &&
         have_state && supported;
     uint8_t *stage = static_cast<uint8_t *>(std::malloc(kStageMax));
+    size_t stage_len = 0;
     if (ok) {
         ok = stage != nullptr;
         if (ok) {
             const bool with_bridge = bridge_len[0] || bridge_len[1] ||
                 bridge_len[2] || bridge_len[3];
             const bool with_files = file_count != 0;
-            std::memcpy(stage, with_bridge ? "KMS4" :
+            std::memcpy(stage, offline_len ? "KMS5" : with_bridge ? "KMS4" :
                         with_files ? "KMS3" : "KMS2", 4);
             const size_t lengths[PartCount] = {
                 state_len, history_len, auth_len, identity_len, reset_len,
-                bridge_len[0], bridge_len[1], bridge_len[2], bridge_len[3]
+                bridge_len[0], bridge_len[1], bridge_len[2], bridge_len[3], offline_len
             };
             const uint8_t *values[PartCount] = {
                 state, history, auth, identity, reset,
-                bridge_ip[0], &bridge_check[0], bridge_ip[1], &bridge_check[1]
+                bridge_ip[0], &bridge_check[0], bridge_ip[1], &bridge_check[1], offline
             };
-            size_t packed = with_bridge ? kBridgeFileHeader :
-                with_files ? kFileHeader : kStageHeader;
-            if (with_bridge) put16(stage + 22, uint16_t(file_count));
+            size_t packed = offline_len ? kOfflineHeader :
+                with_bridge ? kBridgeFileHeader : with_files ? kFileHeader : kStageHeader;
+            if (offline_len) put16(stage + 24, uint16_t(file_count));
+            else if (with_bridge) put16(stage + 22, uint16_t(file_count));
             else if (with_files) put16(stage + 14, uint16_t(file_count));
-            for (unsigned i = 0; i < (with_bridge ? PartCount : Reset + 1); ++i) {
+            const unsigned parts = offline_len ? PartCount : with_bridge ? StaCheck + 1 : Reset + 1;
+            for (unsigned i = 0; i < parts; ++i) {
                 put16(stage + 4 + 2 * i, uint16_t(lengths[i]));
                 if (lengths[i]) std::memcpy(stage + packed, values[i], lengths[i]);
                 packed += lengths[i];
@@ -669,18 +705,12 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
                 put32(stage + packed + 9, files[i].crc);
                 packed += kFileDescriptor;
             }
-            ok = valid_stage(stage, packed, in->expected_device, b);
+            stage_len = packed;
+            ok = valid_stage(stage, stage_len, in->expected_device, b);
         }
     }
     if (ok) {
         size_t free = 0;
-        const bool with_bridge = bridge_len[0] || bridge_len[1] ||
-            bridge_len[2] || bridge_len[3];
-        const size_t stage_len = (with_bridge ? kBridgeFileHeader :
-            file_count ? kFileHeader : kStageHeader) +
-            state_len + history_len + auth_len + identity_len + reset_len +
-            bridge_len[0] + bridge_len[1] + bridge_len[2] + bridge_len[3] +
-            file_count * kFileDescriptor;
         const size_t entries = (stage_len + 31) / 32 + 4 +
             (state_len + 31) / 32 + 4 +
             (history_len ? (history_len + 31) / 32 + 4 : 0) +
@@ -690,7 +720,8 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
             (bridge_len[0] ? (bridge_len[0] + 31) / 32 + 4 : 0) +
             (bridge_len[1] ? 1 : 0) +
             (bridge_len[2] ? (bridge_len[2] + 31) / 32 + 4 : 0) +
-            (bridge_len[3] ? 1 : 0);
+            (bridge_len[3] ? 1 : 0) +
+            (offline_len ? (offline_len + 31) / 32 + 4 : 0);
         ok = b->target_empty(b->context) &&
             absent(b, kImportNs, kStage) &&
             absent(b, kImportNs, kJournal) &&
@@ -700,13 +731,6 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
     }
     if (ok) {
         uint8_t journal[16];
-        const bool with_bridge = bridge_len[0] || bridge_len[1] ||
-            bridge_len[2] || bridge_len[3];
-        const size_t stage_len = (with_bridge ? kBridgeFileHeader :
-            file_count ? kFileHeader : kStageHeader) +
-            state_len + history_len + auth_len + identity_len + reset_len +
-            bridge_len[0] + bridge_len[1] + bridge_len[2] + bridge_len[3] +
-            file_count * kFileDescriptor;
         make_journal(journal, stage_len, crc(0, stage, stage_len));
         uint8_t *check = static_cast<uint8_t *>(std::malloc(kStageMax));
         ok = check &&
@@ -729,6 +753,7 @@ extern "C" bool katmed_import_apply(const KatmedImportInput *in,
     wipe(auth, kAuthSize);
     wipe(identity, kIdentitySize);
     wipe(reset, sizeof(reset));
+    wipe(offline, sizeof(offline));
     wipe(chunk, sizeof(chunk));
     if (stage) wipe(stage, kStageMax);
     std::free(state); std::free(history); std::free(auth);

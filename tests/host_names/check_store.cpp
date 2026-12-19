@@ -24,6 +24,10 @@ extern "C" int __wrap_fsync(int fd){if(file_fault==3){file_fault=0;errno=EIO;ret
 static bool unknown_applies;
 extern "C" bool katmed_source_writer_enter(){return true;}
 extern "C" void katmed_source_writer_leave(){}
+extern "C" esp_err_t nvs_find_key(nvs_handle_t,const char *key,nvs_type_t *type){
+    if(durable.find(key)==durable.end())return ESP_ERR_NVS_NOT_FOUND;
+    *type=NVS_TYPE_BLOB;return ESP_OK;
+}
 extern "C" esp_err_t nvs_get_blob(nvs_handle_t,const char *key,void *out,size_t *n){if(read_fail&&!strcmp(key,"names_ctl")){--read_fail;return 99;}auto i=durable.find(key);if(i==durable.end())return ESP_ERR_NVS_NOT_FOUND;if(!out){*n=i->second.size();return ESP_OK;}if(*n<i->second.size())return 99;memcpy(out,i->second.data(),i->second.size());*n=i->second.size();return ESP_OK;}
 extern "C" esp_err_t nvs_set_blob(nvs_handle_t,const char *key,const void *bytes,size_t n){if(set_error){int e=set_error;set_error=0;return e;}staged[key]=std::vector<uint8_t>((const uint8_t*)bytes,(const uint8_t*)bytes+n);return ESP_OK;}
 extern "C" esp_err_t nvs_commit(nvs_handle_t){if(commit_fail){--commit_fail;if(unknown_applies)for(auto &p:staged)durable[p.first]=p.second;staged.clear();return 99;}for(auto &p:staged)durable[p.first]=p.second;staged.clear();return ESP_OK;}

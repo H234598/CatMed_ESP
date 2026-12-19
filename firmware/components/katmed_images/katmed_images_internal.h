@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define KATMED_IMAGE_COUNT 72u
+#define KATMED_IMAGE_COUNT KATMED_STANDARD_IMAGE_COUNT
 #define KATMED_IMAGE_MAX_PROFILES 2u
 #define KATMED_IMAGE_READ_CHUNK 512u
 #define KATMED_IMAGE_MAX_OPEN_FILES 4u
@@ -68,6 +68,8 @@ void katmed_images_clear_error(void);
 uint32_t katmed_images_asset_generation(void);
 void katmed_images_assets_changed(void);
 uint32_t katmed_images_open_file_count(void);
+void katmed_images_render_trace(KatmedRenderInnerPhase phase, bool begin,
+                                uint8_t outcome);
 
 #ifdef __cplusplus
 }

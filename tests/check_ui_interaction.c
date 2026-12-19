@@ -45,11 +45,13 @@ int main(int argc, char **argv)
     assert(argc == 3);
     Host host = {.width = atoi(argv[1]), .height = atoi(argv[2]), .result = UI_SUBMIT_COMMITTED};
     host.frame = calloc((size_t)host.width*host.height, 2);
-    uint16_t *buffer = calloc((size_t)host.width*16, 2);
+    size_t buffer_pixels = (size_t)(host.width == 172 ? 320 : host.width)*16u;
+    uint16_t *buffer = calloc(buffer_pixels, sizeof(*buffer));
     lv_init();
     lv_display_t *display = lv_display_create(host.width, host.height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(display, buffer, NULL, host.width*16u*2u, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_buffers(display, buffer, NULL, buffer_pixels*sizeof(*buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     lv_display_set_user_data(display, &host);
     UiServices services = {.context = &host, .submit = submit,
@@ -287,6 +289,60 @@ int main(int argc, char **argv)
     project(&state, &local, &clock, 11300);
     assert(ui_current_view() == UI_VIEW_PLACEHOLDER);
     assert(host.frame[12*host.width+host.width/2] != blue); /* exit */
+    if (host.width == 172 && host.height == 320) {
+        /* A C6 rebuild must cancel the old sender once and consume its held touch. */
+        interaction.mode = KATMED_INTERACTION_OWNER;
+        interaction.connected = interaction.synchronized = true;
+        interaction.can_request = interaction.owns_token = interaction.key_down = true;
+        interaction.grant_id = 388;
+        ui_render(&state, &local, SETTINGS, &clock);
+        click_label(lv_screen_active(), "Morsecode");
+        project(&state, &local, &clock, 11700);
+        assert(ui_current_view() == UI_VIEW_INTERACTION);
+        ui_touch_sample(false, 0, 0, true, 11710); /* consume menu opening release */
+        send = lv_obj_get_parent(find_label(lv_screen_active(), "Senden"));
+        int old_x = lv_obj_get_x(send) + lv_obj_get_width(send)/2;
+        int old_y = lv_obj_get_y(send) + lv_obj_get_height(send)/2;
+        assert(old_x > 0 && old_x < host.width && old_y > 0 && old_y < host.height);
+        before = input_count;
+        ui_touch_sample(true, old_x, old_y, true, 11800);
+        assert(input_count == before+1);
+        assert(inputs[before].kind == KATMED_INTERACTION_DOWN);
+        assert(inputs[before].contact_id != 0 && inputs[before].grant_id == 388);
+        assert(inputs[before].menu_entry == interaction.menu_entry);
+
+        /* Follow Main's C6 preparation, Board rotation and visible render path. */
+        assert(ui_prepare_display_rebuild());
+        lv_display_set_rotation(display, LV_DISPLAY_ROTATION_90);
+        local.orientation = ORIENTATION_90;
+        host.width = lv_display_get_horizontal_resolution(display);
+        host.height = lv_display_get_vertical_resolution(display);
+        assert(host.width == 320 && host.height == 172);
+        project(&state, &local, &clock, 12810);
+        assert(ui_current_view() == UI_VIEW_INTERACTION);
+        assert(input_count == before+2);
+        assert(inputs[before+1].kind == KATMED_INTERACTION_CANCEL);
+        assert(inputs[before+1].contact_id == inputs[before].contact_id);
+        assert(inputs[before+1].grant_id == inputs[before].grant_id);
+
+        send = lv_obj_get_parent(find_label(lv_screen_active(), "Senden"));
+        assert(send && !lv_obj_is_hidden(send));
+        int new_x = lv_obj_get_x(send) + lv_obj_get_width(send)/2;
+        int new_y = lv_obj_get_y(send) + lv_obj_get_height(send)/2;
+        assert(new_x > 0 && new_x < host.width && new_y > 0 && new_y < host.height);
+        ui_touch_sample(true, new_x, new_y, true, 12820);
+        ui_touch_sample(true, new_x+1, new_y+1, true, 12830);
+        assert(input_count == before+2);
+        ui_touch_sample(false, 0, 0, true, 12840);
+        assert(input_count == before+2);
+        tap(new_x, new_y, 12900);
+        assert(input_count == before+4);
+        assert(inputs[before+2].kind == KATMED_INTERACTION_DOWN);
+        assert(inputs[before+3].kind == KATMED_INTERACTION_UP);
+        assert(inputs[before+2].contact_id != inputs[before].contact_id);
+        assert(inputs[before+3].contact_id == inputs[before+2].contact_id);
+        assert(inputs[before+2].grant_id == 388 && inputs[before+3].grant_id == 388);
+    }
     lv_display_delete(display); lv_deinit(); free(buffer); free(host.frame);
     return 0;
 }

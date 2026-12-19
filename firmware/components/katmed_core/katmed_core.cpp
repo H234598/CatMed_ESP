@@ -515,8 +515,16 @@ AppResult adopt(AppState &local, const StateSnapshot &snap, const ClockSample &n
     next.last_time_sync = local.last_time_sync;
     next.last_time_sync_id = local.last_time_sync_id;
     next.clock = now;
-    next.catalog_mismatch = remote.catalog_mismatch || remote.image_count != local.image_count ||
-                           std::memcmp(remote.catalog_id, local.catalog_id, KATMED_CATALOG_BYTES) != 0;
+    const bool same_catalog = std::memcmp(remote.catalog_id, local.catalog_id,
+                                          KATMED_CATALOG_BYTES) == 0;
+    const bool legacy_count = same_catalog && !remote.catalog_mismatch && !local.catalog_mismatch &&
+                              katmed_legacy_image_count(local.image_count, remote.image_count);
+    if (legacy_count) {
+        next.image_count = local.image_count;
+        if (next.image_id >= next.image_count) next.image_id = local.image_id;
+    }
+    next.catalog_mismatch = remote.catalog_mismatch || !same_catalog ||
+                            (!legacy_count && remote.image_count != local.image_count);
     // Keep local catalog identity so a foreign image never becomes a valid index.
     if (next.catalog_mismatch) {
         next.image_count = local.image_count;

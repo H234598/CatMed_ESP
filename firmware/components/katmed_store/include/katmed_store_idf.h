@@ -16,6 +16,7 @@ typedef struct {
 /* Initializes NVS and opens only the katmed namespace. Incompatible/full NVS
  * is reported unchanged: this function never erases the partition. */
 StoreResult store_idf_open_backend(StoreIdfNvs *nvs, StoreBackend *backend);
+StoreBackend store_idf_offline_backend(StoreIdfNvs *nvs);
 StoreBackend store_idf_history_backend(StoreIdfNvs *nvs);
 void store_idf_close_backend(StoreIdfNvs *nvs);
 
