@@ -2128,6 +2128,8 @@ static void clock_move(void *obj, int32_t x)
 
 static void animate_clock(bool opening)
 {
+    /* A reversal starts where the previous animation left the clock. */
+    const int32_t start_x = ui.clock_view ? lv_obj_get_x(ui.clock_view) : -ui.width;
     if (opening && !ui.clock_view && ui.screen) {
         ui.clock_view = clock_view_create(ui.screen);
         ui.clock_initialized = false;
@@ -2140,8 +2142,7 @@ static void animate_clock(bool opening)
     lv_anim_init(&anim);
     lv_anim_set_var(&anim, ui.clock_view);
     lv_anim_set_exec_cb(&anim, clock_move);
-    lv_anim_set_values(&anim, opening ? -ui.width : lv_obj_get_x(ui.clock_view),
-                       opening ? 0 : -ui.width);
+    lv_anim_set_values(&anim, start_x, opening ? 0 : -ui.width);
     lv_anim_set_duration(&anim, 200);
     lv_anim_start(&anim);
 }

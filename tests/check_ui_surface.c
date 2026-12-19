@@ -2551,8 +2551,18 @@ int main(int argc, char **argv)
     snapshot(&host, dir, name);
     swipe(130, 60, 6300);
     assert(ui_current_view() == BACKGROUND);
+    lv_tick_inc(100);
+    lv_timer_handler();
+    lv_tick_inc(140);
+    lv_timer_handler();
+    const int32_t closing_x = lv_obj_get_x(opening_clock);
+    assert(closing_x > -host.width && closing_x < 0);
     swipe(60, 130, 6500);
     assert(ui_current_view() == CLOCK);
+    lv_obj_update_layout(opening_clock);
+    assert(lv_obj_get_x(opening_clock) == closing_x);
+    draw();
+    assert(lv_obj_get_x(opening_clock) == 0);
     ui_touch_sample(true, 90, 90, true, 6700);
     state.alarm_active = true;
     ui_render(&state, &local, CLOCK, &clock);
