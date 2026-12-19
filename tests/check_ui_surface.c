@@ -3030,7 +3030,9 @@ int main(int argc, char **argv)
     click_label(screen, "Abbrechen");
     clock.utc_ms = 1791973800000LL;
     ui_render(&state, &local, SETTINGS, &clock);
+    const int before_due_edit = host.submit_calls;
     click_label(screen, "Nächste Fälligkeit HH:MM");
+    assert(host.submit_calls == before_due_edit);
     click_label(screen, "1");
     click_label(screen, "2");
     /* The HHMM keypad inserts its separator after digit entry. */
@@ -3045,6 +3047,20 @@ int main(int argc, char **argv)
     assert(host.last_request.value.local_time.hour == 12);
     assert(host.last_request.value.local_time.minute == 30);
     assert(host.last_request.value.local_time.preview.effective_utc.valid);
+    assert(host.submit_calls == before_due_edit + 1);
+
+    /* Reproject the committed deadline, as Main does after accepting a save. */
+    state.deadline.effective_utc = host.last_request.value.local_time.preview.effective_utc;
+    ui_render(&state, &local, SETTINGS, &clock);
+    click_label(screen, "Nächste Fälligkeit HH:MM");
+    assert(find_label(screen, "12:30"));
+    assert(host.submit_calls == before_due_edit + 1);
+    click_label(screen, "Abbrechen");
+    click_label(screen, "Status");
+    assert(find_label(screen, "Nächster Alarm: 15.10.2026 12:30 CEST"));
+    assert(host.submit_calls == before_due_edit + 1);
+    click_label(screen, "Zurück");
+
     state.has_last_confirmation = true;
     state.last_confirmation.utc_valid = true;
     state.last_confirmation.utc_ms = 1791973800000LL;
