@@ -28,6 +28,7 @@ uint8_t level=0;
 struct Registered {esp_event_base_t base;int32_t id;esp_event_handler_t callback;void *arg;};
 std::vector<Registered> registered;
 std::vector<std::string> network_calls,network_logs;
+uint8_t last_router_ssid_first=0;
 bool router_setup_fail=false,disconnect_emit=false;
 esp_err_t disconnect_result=ESP_OK;
 int64_t host_clock_us=7000000;
@@ -200,7 +201,10 @@ uint8_t esp_mesh_lite_get_level(){return level;}
 esp_err_t esp_mesh_lite_disconnect(){network_calls.emplace_back("DISCONNECT");level=0;if(disconnect_emit)emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED);return disconnect_result;}
 esp_err_t esp_mesh_lite_set_argot(uint32_t){return ESP_OK;}
 esp_err_t esp_mesh_lite_set_softap_info(const char *ssid,const char *){assert(std::strlen(ssid)==23 && !std::strcmp(ssid,"Katmed_ESP_optout_nomap"));return ESP_OK;}
-esp_err_t esp_mesh_lite_set_router_config(mesh_lite_sta_config_t *){++router_configs;network_calls.emplace_back("SETUP");return router_setup_fail?ESP_FAIL:ESP_OK;}
+esp_err_t esp_mesh_lite_set_router_config(mesh_lite_sta_config_t *router){
+    ++router_configs;network_calls.emplace_back("SETUP");last_router_ssid_first=router->ssid[0];
+    return router_setup_fail?ESP_FAIL:ESP_OK;
+}
 esp_err_t esp_mesh_lite_raw_msg_action_list_register(const esp_mesh_lite_raw_msg_action_t *actions){receiver=actions[0].raw_process;return ESP_OK;}
 esp_err_t esp_mesh_lite_send_msg(int,esp_mesh_lite_msg_config_t *request){
     if(night_interleave_hook)night_interleave_hook();
@@ -400,6 +404,31 @@ int test_network_events(char **argv){
         }
         std::puts("Real registered callbacks/poll: 31 bounded event records, clocks, null reasons and unchanged calls/flags OK");
     }else std::puts("Legacy real callback/poll behavior control OK");
+
+    StoreWifiProfileUpdate profiles[2]{};
+    for(unsigned i=0;i<2;++i){
+        profiles[i].priority=i+1;
+        profiles[i].ssid_length=1;
+        profiles[i].ssid[0]=static_cast<uint8_t>('A'+i);
+        profiles[i].credential_action=STORE_WIFI_CREDENTIAL_OPEN;
+    }
+    assert(store_wifi_profiles_save_atomic(&store,profiles,2)==STORE_OK);
+    disconnect_emit=false;router_setup_fail=false;
+    network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
+    assert(last_router_ssid_first=='A');
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+    network_calls.clear();
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='B');
+
+    network_calls.clear();
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
+    katmed_mesh_poll(&now);
+    assert(network_calls.empty()&&last_router_ssid_first=='B');
+    std::puts("Real WLAN callback/poll: IP recovery cancels old disconnect state; new loss advances priority");
     return 0;
 }
 

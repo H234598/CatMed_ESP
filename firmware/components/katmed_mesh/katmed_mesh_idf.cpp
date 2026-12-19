@@ -973,6 +973,9 @@ void ip_event(void *,esp_event_base_t base,int32_t id,void *){
             if(!ctx.has_ip)
                 saturating_increment(ctx.diagnostics.ip_got_transitions);
             ctx.has_ip=true;
+            /* A usable connection ends any previous disconnect attempt. */
+            ctx.wifi_retry_pending.store(false,std::memory_order_release);
+            ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
             ESP_LOGI("katmed_net_event","schema=1 event=GOT_IP uptime_ms=%llu",
                      static_cast<unsigned long long>(esp_timer_get_time()/1000));
         }
