@@ -89,7 +89,13 @@ BoardResult board_set_brightness(uint8_t value){
     if(fail_brightness)return BOARD_IO_ERROR;
     applied_brightness=value;return BOARD_OK;
 }
-BoardResult board_set_backlight(bool awake){(void)awake;return BOARD_OK;}
+static bool backlight_enabled;
+static unsigned backlight_calls;
+BoardResult board_set_backlight(bool awake){
+    backlight_enabled=awake;
+    ++backlight_calls;
+    return BOARD_OK;
+}
 static bool fail_ui_lock;
 bool lvgl_port_lock(uint32_t timeout){(void)timeout;return !fail_ui_lock;}
 void lvgl_port_unlock(void){}
@@ -465,7 +471,7 @@ static void test_offline_exit_clock_policy(void) {
     puts("offline exit clock: missing prompts, valid local time skips");
 }
 
-static void initialize_offline_runtime(void)
+static void initialize_offline_runtime_at(const char *local_time)
 {
     committed_length=0;fail_commit=false;fake_microseconds=1000000;
     fake_mesh_coordinator=false;fake_mesh_connected=false;
@@ -476,9 +482,14 @@ static void initialize_offline_runtime(void)
     assert(submit_ui(&runtime,&images)==UI_SUBMIT_COMMITTED);
     StoreProvision offline={0};offline.configured=true;offline.network_mode=STORE_NETWORK_OFFLINE;
     assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
-    assert(accept_manual_clock(&runtime,"2026-10-23T14:25"));
+    assert(accept_manual_clock(&runtime,local_time));
     assert(runtime.utc_source==3 && !runtime.mesh_started &&
            clock_sample(runtime.boot_domain).quality==CLOCK_HOLDOVER);
+}
+
+static void initialize_offline_runtime(void)
+{
+    initialize_offline_runtime_at("2026-10-23T14:25");
 }
 
 static void test_offline_random_commits_without_mesh(void)
@@ -583,6 +594,41 @@ static void advance_to_real_due(void)
     const ClockSample now=clock_sample(runtime.boot_domain);
     assert(now.utc_valid);tick_runtime(&runtime,&now);
     assert(runtime.state.alarm_active && runtime.state.start_reason!=START_BOOT);
+}
+
+static void test_night_due_backlight(void)
+{
+    initialize_offline_runtime_at("2026-10-23T23:55");
+    UiRequest bright={.kind=UI_REQUEST_SET_BRIGHTNESS,.value.display_value=37};
+    UiRequest enable={.kind=UI_REQUEST_SET_NIGHT_ENABLED,.value.display_value=1};
+    assert(submit_ui(&runtime,&bright)==UI_SUBMIT_COMMITTED);
+    assert(submit_ui(&runtime,&enable)==UI_SUBMIT_COMMITTED);
+
+    ClockSample now=clock_sample(runtime.boot_domain);
+    UiRequest next={.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME};
+    next.value.local_time.minute=5;
+    assert(app_preview_local_time(&now,0,5,&next.value.local_time.preview)==APP_OK);
+    assert(submit_ui(&runtime,&next)==UI_SUBMIT_COMMITTED);
+
+    runtime.backlight_applied=true;
+    backlight_enabled=true;
+    const unsigned before=backlight_calls;
+    display_policy_step(&runtime,&now);
+    assert(!backlight_enabled && backlight_calls==before+1);
+
+    advance_to_real_due();
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(backlight_enabled && backlight_calls==before+2 && applied_brightness==37);
+    assert(!runtime.display_policy.wake_until_ms && !runtime.store.record.last_confirmation.valid);
+
+    const UiRequest confirm={.kind=UI_REQUEST_CONFIRM};
+    assert(submit_ui(&runtime,&confirm)==UI_SUBMIT_COMMITTED);
+    assert(!runtime.state.alarm_active && runtime.store.record.last_confirmation.valid);
+    display_policy_step(&runtime,&now);
+    assert(!backlight_enabled && backlight_calls==before+3 && !runtime.display_policy.wake_until_ms);
+    assert(runtime.store.record.display.brightness==37);
+    puts("night due backlight: scheduled alarm after midnight, confirmation, immediate darkening without touch window PASS");
 }
 
 static void test_offline_deadline_restore(void)
@@ -2163,7 +2209,17 @@ int main(int argc, char **argv)
     if(argc==2 && !strcmp(argv[1],"language_http_owner")){test_language_http_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"language_owner")){test_language_app_owner();return 0;}
     if(argc==2 && !strcmp(argv[1],"boot_identity")){test_boot_factory_identity();return 0;}
-    if(argc==2 && !strcmp(argv[1],"night_bridge")){test_display_app_loop_bridge();test_brightness_preview_bridge();test_boot_factory_identity();return 0;}
+    if(argc==2 && !strcmp(argv[1],"night_due_backlight")){
+        test_night_due_backlight();
+        return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"night_bridge")){
+        test_display_app_loop_bridge();
+        test_brightness_preview_bridge();
+        test_boot_factory_identity();
+        test_night_due_backlight();
+        return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"night")){test_local_display_settings();return 0;}
     if (argc==2 && strcmp(argv[1],"orientation")==0) {test_orientation_mode();return 0;}
     if (argc==2 && strcmp(argv[1],"offline_confirm")==0) {
