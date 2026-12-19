@@ -1836,6 +1836,20 @@ int main(int argc,char **argv){
     const auto recovery=initialize_store(argc,argv,catalog,backend);
     const bool network_case=argc==2&&(!std::strcmp(argv[1],"network_events")||!std::strcmp(argv[1],"network_events_behavior"));
     if(network_case)assert(store_save_setup(&store,&provision)==STORE_OK&&store.record.wifi_profile_count==1);
+    if(argc==2 && !std::strcmp(argv[1],"wifi_last_profile_removed")) {
+        assert(store_save_setup(&store,&provision)==STORE_OK && store.record.wifi_profile_count==1);
+        assert(store_wifi_profile_delete_atomic(&store,store.record.wifi_profiles[0].id)==STORE_OK);
+        Store reopened{};
+        StoreRecovery reopened_state{};
+        assert(store_open(&reopened,backend,11,catalog,75,&reopened_state)==STORE_OK);
+        assert(reopened.record.wifi_profile_count==0 && reopened.record.provision.ssid_length>0);
+        KatmedMeshServices services{&reopened,&state,nullptr,shared_result,utc_received,time_shareable,nullptr};
+        assert(katmed_mesh_start(&reopened.record.provision,&services)==MESH_ACCEPTED);
+        assert(mesh_starts==1 && router_configs==0);
+        assert(!katmed_mesh_schedule_reconnect());
+        std::puts("Deleting the final Wi-Fi profile survives Store reopen; Mesh starts without the old router");
+        return 0;
+    }
     const bool mesh_only=argc==2 && !std::strcmp(argv[1],"mesh_only");
     const bool offline=argc==2 && !std::strcmp(argv[1],"offline");
     configure_network_mode(mesh_only,offline);

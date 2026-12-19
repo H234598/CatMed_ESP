@@ -1108,9 +1108,13 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
         (uint32_t(provision->group[4])<<16)|(uint32_t(provision->group[5])<<8)|
         provision->group[6]);
     if(esp_mesh_lite_set_softap_info(ctx.ap_ssid,ctx.ap_password)!=ESP_OK)return MESH_UNAVAILABLE;
-    if (provision->network_mode==STORE_NETWORK_ONLINE && services->store->record.wifi_profile_count) {
+    const StoreRecord &record=services->store->record;
+    if (provision->network_mode==STORE_NETWORK_ONLINE && record.wifi_profile_count) {
         if(!set_router_profile(1))return MESH_UNAVAILABLE;
-    } else if(provision->network_mode==STORE_NETWORK_ONLINE && provision->ssid_length){
+    } else if(provision->network_mode==STORE_NETWORK_ONLINE &&
+              !record.next_wifi_profile_id && provision->ssid_length){
+        /* An allocated ID survives profile deletion. Legacy setup data must
+         * not recreate a router after the user empties the profile list. */
         mesh_lite_sta_config_t router{};
         std::memcpy(router.ssid,provision->ssid,provision->ssid_length);
         std::memcpy(router.password,provision->password,provision->password_length);

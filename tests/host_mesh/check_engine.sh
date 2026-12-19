@@ -30,6 +30,7 @@ if [[ $# -gt 0 ]]; then
 fi
 "$out"
 "$out" network_events
+"$out" wifi_last_profile_removed
 "$out" night_interleave
 "$out" night_solo
 "$out" night_copy
