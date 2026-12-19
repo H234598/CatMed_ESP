@@ -197,6 +197,16 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.exits, [type(error)])
                 self.assertEqual(len(session.calls), 2)
 
+    async def test_json_decoder_recursion_failure_maps_to_connection_failure(self):
+        response = Response(sample())
+        session = Session([Response(LOGIN, cookie='a'*64), response])
+        device = client.KatmedClient(session, '192.0.2.1', 'synthetic', object())
+        with patch.object(client.json, 'loads', side_effect=[LOGIN, RecursionError()]):
+            with self.assertRaises(client.CannotConnect):
+                await device.read()
+        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(response.exits, [client.CannotConnect])
+
     async def test_login_status_and_tls_no_medical_call(self):
         session = Session([Response(LOGIN, cookie='a'*64), Response(sample())])
         context = object()

@@ -32,7 +32,10 @@ async def _read_json(response):
             value[key] = item
         return value
 
-    return json.loads(raw, object_pairs_hook=unique_object)
+    try:
+        return json.loads(raw, object_pairs_hook=unique_object)
+    except RecursionError:
+        raise CannotConnect from None
 
 
 class KatmedClient:
