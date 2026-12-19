@@ -483,24 +483,18 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index,
     return katmed_image_store_get(CATALOG_CACHE_ID_FLAG | (index << 1u) | profile, out);
 }
 
-static KatmedImageStatus get_image(uint32_t id, KatmedUserImageInfo *out,
-                                   KatmedImageStatus not_admitted)
+KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
 {
     if (id == 0u || out == NULL) return KATMED_IMAGE_BAD_ID;
-    if (!enter_store()) return not_admitted;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     KatmedImageStatus result = file_info_locked(id, out);
     leave_store();
     return result;
 }
 
-KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
-{
-    return get_image(id, out, KATMED_IMAGE_BAD_ID);
-}
-
 KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out)
 {
-    return get_image(id, out, KATMED_IMAGE_UNAVAILABLE);
+    return katmed_image_store_get(id, out);
 }
 
 static KatmedImageStatus collect_local_ids_locked(uint32_t after, uint32_t *ids,
@@ -724,8 +718,8 @@ KatmedImageStatus katmed_image_store_open_read(uint32_t id,
                                                 KatmedImageReader *out,
                                                 KatmedUserImageInfo *info)
 {
-    if (id == 0u || out == NULL || info == NULL || !enter_store())
-        return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || out == NULL || info == NULL) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     ReaderSlot *slot = NULL;
     for (size_t i = 0; i < STORE_MAX_READERS; ++i)
         if (readers[i].stream == NULL) { slot = &readers[i]; break; }

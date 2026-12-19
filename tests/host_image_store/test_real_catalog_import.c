@@ -264,6 +264,11 @@ int main(int argc, char **argv)
     fail_mutex=true;
     assert(katmed_image_store_remove(0)==KATMED_IMAGE_BAD_ID);
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_image_store_get(0,&again)==KATMED_IMAGE_BAD_ID);
+    assert(katmed_image_store_get(uploaded.id,&again)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_image_store_get_for_display(uploaded.id,&again)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_image_store_open_read(0,&reader,&again)==KATMED_IMAGE_BAD_ID);
+    assert(katmed_image_store_open_read(uploaded.id,&reader,&again)==KATMED_IMAGE_UNAVAILABLE);
     fail_mutex=false;
     assert(katmed_image_store_local_generation()==before_lock_failure);
     assert(katmed_image_store_get(uploaded.id,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);

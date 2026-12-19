@@ -69,7 +69,7 @@ static uint32_t render_cache_user_id;
 static bool parse_user_path(const char *path, uint32_t *id);
 /* LVGL's FS open callback can only return a handle or NULL. Keep the Store
  * admission result scoped to this thread's synchronous decoder open. */
-static _Thread_local bool *decoder_open_reader_busy;
+static _Thread_local KatmedImageStatus *decoder_open_reader_status;
 #endif
 
 static void clear_render_cache(void)
@@ -411,8 +411,9 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
     KatmedImageReader reader;
     const KatmedImageStatus store_status = katmed_image_store_open_read(user_id, &reader, &info);
     if (store_status != KATMED_IMAGE_OK) {
-        if (store_status == KATMED_IMAGE_BUSY && decoder_open_reader_busy)
-            *decoder_open_reader_busy = true;
+        if ((store_status == KATMED_IMAGE_BUSY || store_status == KATMED_IMAGE_UNAVAILABLE) &&
+            decoder_open_reader_status)
+            *decoder_open_reader_status = store_status;
         return NULL;
     }
     *file = (ImageFile){.position=0u, .length=info.bytes, .reader=reader,
@@ -616,21 +617,20 @@ static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
         pool_largest = (uint32_t)memory.free_biggest_size;
     }
 #endif
-    bool reader_busy = false;
+    KatmedImageStatus reader_status = KATMED_IMAGE_IO_ERROR;
 #ifdef ESP_PLATFORM
-    bool *const previous_open = decoder_open_reader_busy;
-    decoder_open_reader_busy = &reader_busy;
+    KatmedImageStatus *const previous_open = decoder_open_reader_status;
+    decoder_open_reader_status = &reader_status;
 #endif
     const lv_result_t opened = lv_image_decoder_open(&decoder, selection->lvgl_path, NULL);
 #ifdef ESP_PLATFORM
-    decoder_open_reader_busy = previous_open;
+    decoder_open_reader_status = previous_open;
 #endif
     if(opened != LV_RESULT_OK) {
-        const KatmedImageStatus status = reader_busy ? KATMED_IMAGE_BUSY : KATMED_IMAGE_IO_ERROR;
         uint64_t end = monotonic_us();
         jpeg_decode_timing = (KatmedImageTimingSample){
             .elapsed_us = end >= start ? end - start : 0,
-            .status = status, .measured = true,
+            .status = reader_status, .measured = true,
             .sequence=jpeg_sequence, .decode_stage=KATMED_JPEG_OPEN_FAILED,
             .pool_valid=pool_valid, .pool_free=pool_free, .pool_largest=pool_largest};
         if(cache) { fclose(cache); clear_render_cache(); }
@@ -638,8 +638,8 @@ static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
         if(writer) katmed_source_writer_leave();
 #endif
         katmed_images_render_trace(KATMED_RENDER_INNER_JPEG_DECODE,false,
-                                   (uint8_t)status);
-        return status;
+                                   (uint8_t)reader_status);
+        return reader_status;
     }
     lv_area_t full = {0, 0, (lv_coord_t)selection->width - 1,
                       (lv_coord_t)selection->height - 1};

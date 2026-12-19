@@ -36,6 +36,7 @@ static struct {
     unsigned abort_count;
     unsigned import_count;
     bool import_fail;
+    bool open_unavailable;
     bool read_fail;
     bool list_fail;
     bool remove_unavailable;
@@ -245,6 +246,7 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index, uint32_t pro
 KatmedImageStatus katmed_image_store_open_read(uint32_t id, KatmedImageReader *out,
                                                 KatmedUserImageInfo *info)
 {
+    if (store.open_unavailable) return KATMED_IMAGE_UNAVAILABLE;
     for (uint32_t i = 0; i < store.image_count; ++i) {
         if (store.images[i].info.id == id) {
             out->token = id;
@@ -414,6 +416,19 @@ int main(void)
     assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
     assert(strcmp(req.response_type, "image/jpeg") == 0);
     assert(req.content_length[0] == '\0'); /* Chunked response carries no conflicting length. */
+    assert(req.response_size == 3 && memcmp(req.response, "OLD", 3) == 0);
+    assert(req.response_complete);
+
+    store.open_unavailable = true;
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_unavailable") != NULL);
+    assert(store.image_count == 2);
+    store.open_unavailable = false;
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_type, "image/jpeg") == 0);
     assert(req.response_size == 3 && memcmp(req.response, "OLD", 3) == 0);
     assert(req.response_complete);
 
