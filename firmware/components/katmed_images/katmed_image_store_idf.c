@@ -744,8 +744,9 @@ KatmedImageStatus katmed_image_store_read(KatmedImageReader reader,
                                           size_t *actual)
 {
     if (actual != NULL) *actual = 0u;
-    if (actual == NULL || (wanted != 0u && buffer == NULL) || !enter_store())
+    if (actual == NULL || (wanted != 0u && buffer == NULL))
         return KATMED_IMAGE_BAD_RANGE;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     ReaderSlot *slot = reader_slot_locked(reader);
     if (slot == NULL) { leave_store(); return KATMED_IMAGE_BAD_STATE; }
     size_t available = slot->size - slot->position;

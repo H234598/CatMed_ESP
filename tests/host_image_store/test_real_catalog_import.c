@@ -273,6 +273,16 @@ int main(int argc, char **argv)
     assert(katmed_image_store_local_generation()==before_lock_failure);
     assert(katmed_image_store_get(uploaded.id,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);
     assert(katmed_image_store_open_read(uploaded.id,&reader,&again)==KATMED_IMAGE_OK);
+    fail_mutex=true;
+    got=999;
+    assert(katmed_image_store_read(reader,NULL,sizeof(bytes),&got)==KATMED_IMAGE_BAD_RANGE);
+    assert(got==0);
+    got=999;
+    assert(katmed_image_store_read(reader,bytes,sizeof(bytes),&got)==KATMED_IMAGE_UNAVAILABLE);
+    assert(got==0);
+    fail_mutex=false;
+    assert(katmed_image_store_read(reader,bytes,sizeof(bytes),&got)==KATMED_IMAGE_OK);
+    assert(got==sizeof(bytes) && !memcmp(bytes,jpeg[1],sizeof(bytes)));
     const uint32_t reading_generation=katmed_image_store_local_generation();
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_BUSY);
     assert(katmed_image_store_local_generation()==reading_generation);

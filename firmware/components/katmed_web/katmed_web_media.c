@@ -111,25 +111,37 @@ static esp_err_t image_bytes(httpd_req_t *req, uint32_t id)
     KatmedImageStatus status = katmed_image_store_open_read(id, &reader, &info);
     if (status != KATMED_IMAGE_OK) return store_error(req, status);
 
-    httpd_resp_set_type(req, "image/jpeg");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     uint8_t buffer[MEDIA_CHUNK_BYTES];
     uint32_t remaining = info.bytes;
-    KatmedImageStatus read_status = KATMED_IMAGE_OK;
+    esp_err_t send_status = ESP_OK;
     while (remaining > 0u) {
         size_t actual = 0;
         size_t wanted = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        read_status = katmed_image_store_read(reader, buffer, wanted, &actual);
-        if (read_status != KATMED_IMAGE_OK || actual != wanted ||
-            httpd_resp_send_chunk(req, (const char *)buffer, (ssize_t)actual) != ESP_OK) {
-            if (read_status == KATMED_IMAGE_OK) read_status = KATMED_IMAGE_IO_ERROR;
+        status = katmed_image_store_read(reader, buffer, wanted, &actual);
+        if (status != KATMED_IMAGE_OK || actual != wanted) {
+            if (status == KATMED_IMAGE_OK) status = KATMED_IMAGE_IO_ERROR;
             break;
         }
+        if (remaining == info.bytes) {
+            httpd_resp_set_type(req, "image/jpeg");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+        }
+        send_status = httpd_resp_send_chunk(req, (const char *)buffer, (ssize_t)actual);
+        if (send_status != ESP_OK) break;
         remaining -= (uint32_t)actual;
     }
     KatmedImageStatus close_status = katmed_image_store_close_read(reader);
-    if (read_status != KATMED_IMAGE_OK || close_status != KATMED_IMAGE_OK) return ESP_FAIL;
+    if (send_status != ESP_OK || close_status != KATMED_IMAGE_OK) return ESP_FAIL;
+    if (status != KATMED_IMAGE_OK) {
+        /* Once JPEG chunks have started, a response body of another type
+         * would complete a corrupt download. Let the server close it. */
+        if (remaining != info.bytes) return ESP_FAIL;
+        if (status == KATMED_IMAGE_IO_ERROR)
+            return media_error(req, "507 Insufficient Storage", "storage_error",
+                               "Das Bild konnte nicht gelesen werden.");
+        return store_error(req, status);
+    }
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
