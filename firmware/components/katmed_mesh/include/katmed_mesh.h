@@ -69,6 +69,8 @@ typedef struct {
     uint32_t ip_lost_transitions;
     uint32_t authenticated_session_up;
     uint32_t authenticated_session_down;
+    /* At least one authenticated peer with a fresh HELLO at the last poll. */
+    bool authenticated_session_present;
     /* Direct STA reads, independent of Mesh role and IP event counters.
      * Interpret only when station_valid=1. DHCP: 0 INIT, 1 STARTED, 2 STOPPED.
      * IPv4 is API-nonzero; when down the SDK may return a cached address.

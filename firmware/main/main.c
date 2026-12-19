@@ -3339,7 +3339,7 @@ void app_main(void)
                     health.mesh_ip_lost=mesh_diag.ip_lost_transitions;
                     health.mesh_session_up=mesh_diag.authenticated_session_up;
                     health.mesh_session_down=mesh_diag.authenticated_session_down;
-                    health.mesh_connected=katmed_mesh_connected();
+                    health.mesh_connected=mesh_diag.authenticated_session_present;
                     health.mesh_root=katmed_mesh_is_coordinator();
                     health.mesh_root_ip=katmed_mesh_root_has_ip();
                 }

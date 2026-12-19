@@ -86,10 +86,12 @@
         KatmedMeshDiagnostics active{}, expired{}, recovered{};
         assert(katmed_mesh_diagnostics(&active));
         assert(active.authenticated_session_up==1 && active.authenticated_session_down==0);
+        assert(active.authenticated_session_present);
         advance_now(now.monotonic_ms+14999);
         katmed_mesh_poll(&now);
         assert(katmed_mesh_diagnostics(&expired));
         assert(expired.authenticated_session_down==active.authenticated_session_down);
+        assert(expired.authenticated_session_present);
         advance_now(now.monotonic_ms+1);
         katmed_mesh_poll(&now);katmed_mesh_counts(&counts);
         if(!leaf)assert(counts.current==1);else assert(!counts.current_valid);
@@ -97,10 +99,12 @@
         assert(katmed_mesh_diagnostics(&expired));
         assert(expired.observed_level_changes==active.observed_level_changes);
         assert(expired.authenticated_session_down==active.authenticated_session_down+1);
+        assert(!expired.authenticated_session_present);
         hello_at(99,23);status_at(remote,99,24,MS_PREHISTORY);katmed_mesh_counts(&counts);
         assert(katmed_mesh_diagnostics(&recovered));
         assert(recovered.authenticated_session_up==active.authenticated_session_up+1);
         assert(recovered.authenticated_session_down==expired.authenticated_session_down);
+        assert(recovered.authenticated_session_present);
         assert(counts.current==2&&counts.history_complete);
         level=leaf?ROOT:2;katmed_mesh_poll(&now);katmed_mesh_counts(&counts);
         assert(!counts.history_complete&&(counts.quality&MS_REBUILD));

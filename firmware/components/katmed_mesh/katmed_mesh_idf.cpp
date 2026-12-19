@@ -1212,7 +1212,7 @@ extern "C" bool katmed_mesh_diagnostics(KatmedMeshDiagnostics *out){
           ctx.diagnostics.ip_lost_transitions.load(std::memory_order_relaxed),
           ctx.diagnostics.authenticated_session_up.load(std::memory_order_relaxed),
           ctx.diagnostics.authenticated_session_down.load(std::memory_order_relaxed),
-          0,0,0,0};
+          ctx.diagnostic_session_live,0,0,0,0};
     esp_netif_t *station=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip{};
     esp_netif_dhcp_status_t dhcp;
