@@ -71,11 +71,17 @@ def browser():
             data["values"][code] = None  # Preserve locale order, alias source keys below.
             continue
         elif code in LOCALES:
-            data["values"][code] = [LOCALES[code]["web_static"].get(key,
-                                     LOCALES[code]["web_dynamic"].get(key)) for key in keys]
+            locale = LOCALES[code]
+            values = [locale["web_static"].get(key, locale["web_dynamic"].get(key)) for key in keys]
+            data["values"][code] = [0 if value == key else value for key, value in zip(keys, values)]
     return "/* Generated from firmware/i18n JSON. */\nwindow.KATMED_I18N = " + \
-        json.dumps(data, ensure_ascii=False, separators=(",", ":")) + \
-        ";\nwindow.KATMED_I18N.values.de = window.KATMED_I18N.keys;\n"
+        json.dumps(data, ensure_ascii=False, separators=(",", ":")) + """;
+{
+  const { keys, values } = window.KATMED_I18N;
+  for (const code of Object.keys(values))
+    values[code] = values[code] === null ? keys : values[code].map((value, i) => value === 0 ? keys[i] : value);
+}
+"""
 
 
 def main():
