@@ -28,6 +28,9 @@ typedef struct {
     lv_point_precise_t hour_points[6];
     lv_point_precise_t minute_points[6];
     lv_point_precise_t second_points[2];
+    int dial_diameter;
+    ClockStyle style;
+    bool style_applied;
 } ClockWidgets;
 
 static void cleanup(lv_event_t *event)
@@ -153,6 +156,12 @@ static void contour(lv_obj_t *hand, lv_point_precise_t points[6], int center,
     lv_line_set_points(hand, points, 6);
 }
 
+static void clock_text(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0)
+        lv_label_set_text(label, text);
+}
+
 void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *clock)
 {
     if (!view) return;
@@ -171,7 +180,7 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
     if (valid) snprintf(buffer, sizeof(buffer), stacked ? "%02u:\n%02u" : "%02u:%02u",
                         local.hour, local.minute);
     else strcpy(buffer, stacked ? "--:\n--" : "--:--");
-    lv_label_set_text(w->time, buffer);
+    clock_text(w->time, buffer);
     if (valid) katmed_i18n_format_date(buffer, sizeof(buffer), (unsigned)local.year,
                                        local.month, local.day);
     else buffer[0] = '\0';
@@ -180,20 +189,34 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
         memmove(buffer + split + 1, buffer + split, strlen(buffer + split) + 1);
         buffer[split] = '\n';
     }
-    lv_label_set_text(w->date, buffer);
-    lv_label_set_text(w->quality, !valid ? katmed_i18n_text("Uhrzeit nicht verfügbar") :
+    clock_text(w->date, buffer);
+    clock_text(w->quality, !valid ? katmed_i18n_text("Uhrzeit nicht verfügbar") :
                       clock->quality == CLOCK_HOLDOVER ? katmed_i18n_text("Zeit nicht synchronisiert") : "");
 
     bool analog_style = style == ANALOG;
     bool analog = analog_style && valid;
-    lv_obj_set_style_text_font(w->time, analog_style ? &katmed_font_26 : &katmed_font_68, 0);
-    lv_obj_set_size(w->plate, lv_pct(analog_style ? 84 : 96),
-                             lv_pct(analog_style ? 78 : 96));
-    lv_obj_set_style_bg_opa(w->plate,
-                            analog_style ? LV_OPA_TRANSP : LV_OPA_70, 0);
-    lv_obj_set_style_border_width(w->dial, analog_style ? 0 : 2, 0);
-    for (int i = 0; i < 12; ++i) {
-        lv_obj_set_hidden(w->marks[i], analog_style);
+    if (!w->style_applied || w->style != style) {
+        lv_obj_set_style_text_font(w->time, analog_style ? &katmed_font_26 : &katmed_font_68, 0);
+        lv_obj_set_size(w->plate, lv_pct(analog_style ? 84 : 96),
+                                 lv_pct(analog_style ? 78 : 96));
+        lv_obj_set_style_bg_opa(w->plate,
+                                analog_style ? LV_OPA_TRANSP : LV_OPA_70, 0);
+        lv_obj_set_style_border_width(w->dial, analog_style ? 0 : 2, 0);
+        for (int i = 0; i < 12; ++i) {
+            lv_obj_set_hidden(w->marks[i], analog_style);
+        }
+        if (analog_style) {
+            lv_obj_set_layout(w->plate, LV_LAYOUT_NONE);
+            lv_obj_align(w->time, LV_ALIGN_CENTER, 0, 0);
+            lv_obj_align(w->quality, LV_ALIGN_BOTTOM_MID, 0, -5);
+        } else {
+            lv_obj_set_flex_flow(w->plate, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(w->plate, LV_FLEX_ALIGN_CENTER,
+                                  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_row(w->plate, 2, 0);
+        }
+        w->style = style;
+        w->style_applied = true;
     }
     lv_obj_set_hidden(w->dial, !analog);
     lv_obj_set_hidden(w->time, style == ANALOG && valid);
@@ -209,12 +232,21 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
     if (analog && diameter > 0) {
         /* Scale against the full visible area, never the smaller digital plate. */
         double scale = diameter / 240.0;
-        /* Keep the narrow interior open on the smaller C6 dial as well. */
-        int outline_width = diameter < 240 ? 4 : 5;
-        lv_obj_set_style_line_width(w->hour_outline, outline_width, 0);
-        lv_obj_set_style_line_width(w->minute_outline, outline_width, 0);
-        lv_obj_set_size(w->dial, diameter, diameter);
-        lv_obj_center(w->dial);
+        if (w->dial_diameter != diameter) {
+            /* Keep the narrow interior open on the smaller C6 dial as well. */
+            int outline_width = diameter < 240 ? 4 : 5;
+            lv_obj_set_style_line_width(w->hour_outline, outline_width, 0);
+            lv_obj_set_style_line_width(w->minute_outline, outline_width, 0);
+            lv_obj_set_size(w->dial, diameter, diameter);
+            lv_obj_center(w->dial);
+            int hub_size = (int)lround(10 * scale);
+            /* Add only an outer rim; keep the transparent hub opening unchanged. */
+            lv_obj_set_size(w->hub_outline, hub_size + 2, hub_size + 2);
+            lv_obj_center(w->hub_outline);
+            lv_obj_set_size(w->hub, hub_size, hub_size);
+            lv_obj_center(w->hub);
+            w->dial_diameter = diameter;
+        }
         int c = diameter / 2;
         double turn = 2.0 * 3.14159265358979323846;
         double seconds = local.second;
@@ -228,21 +260,5 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
         hand_point(&w->second_points[1], c, scale, 97, 0, seconds * turn / 60.0);
         lv_line_set_points(w->second_outline, w->second_points, 2);
         lv_line_set_points(w->second_hand, w->second_points, 2);
-        int hub_size = (int)lround(10 * scale);
-        /* Add only an outer rim; keep the transparent hub opening unchanged. */
-        lv_obj_set_size(w->hub_outline, hub_size + 2, hub_size + 2);
-        lv_obj_center(w->hub_outline);
-        lv_obj_set_size(w->hub, hub_size, hub_size);
-        lv_obj_center(w->hub);
-    }
-    if (analog_style) {
-        lv_obj_set_layout(w->plate, LV_LAYOUT_NONE);
-        lv_obj_align(w->time, LV_ALIGN_CENTER, 0, 0);
-        lv_obj_align(w->quality, LV_ALIGN_BOTTOM_MID, 0, -5);
-    } else {
-        lv_obj_set_flex_flow(w->plate, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(w->plate, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(w->plate, 2, 0);
     }
 }

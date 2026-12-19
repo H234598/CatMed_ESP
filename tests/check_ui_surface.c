@@ -287,6 +287,12 @@ static void count_flush(lv_display_t *display, const lv_area_t *area, uint8_t *p
     lv_display_flush_ready(display);
 }
 
+static void count_display_event(lv_event_t *event)
+{
+    unsigned *count = lv_event_get_user_data(event);
+    ++*count;
+}
+
 static unsigned status_row_creations, status_row_deletions;
 static void status_row_event(lv_event_t *event)
 {
@@ -2650,6 +2656,16 @@ int main(int argc, char **argv)
            lv_color_to_u32(lv_color_hex(0xffba19)));
     assert(lv_color_to_u32(lv_obj_get_style_line_color(second_hand, 0)) ==
            lv_color_to_u32(lv_color_hex(0xbdd731)));
+    /* A tick within the same minute needs fewer transfers than the full dial. */
+    unsigned second_flushes = 0;
+    lv_display_add_event_cb(display, count_display_event, LV_EVENT_FLUSH_START, &second_flushes);
+    clock.utc_ms += 1000;
+    ui_render(&state, &local, CLOCK, &clock);
+    draw();
+    lv_display_remove_event_cb_with_user_data(display, count_display_event, &second_flushes);
+    const unsigned dial_rows = (unsigned)lv_obj_get_height(dial);
+    assert(second_flushes > 0 && second_flushes < (dial_rows + 15u) / 16u);
+
     /* Check projected real-time tips, including seconds within the same minute.
      * This exercises ui_render's cache as well as the actual shared LVGL objects. */
     const unsigned offsets_to_check[] = {0, 15, 30, 45, 59, 60, 11730};
