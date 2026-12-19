@@ -99,6 +99,7 @@ typedef struct {
     int width, height;
     uint16_t *frame;
     int submit_calls, store_calls, network_calls;
+    unsigned flush_calls;
     UiSubmitResult result;
     UiRequest last_request;
     uint8_t display_percent, preview_percent;
@@ -274,6 +275,15 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
         memcpy(host->frame + y * host->width + area->x1,
                pixels + (y - area->y1) * length * 2, (size_t)length * 2);
     }
+    lv_display_flush_ready(display);
+}
+
+static void count_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area;
+    (void)pixels;
+    Host *host = lv_display_get_user_data(display);
+    ++host->flush_calls;
     lv_display_flush_ready(display);
 }
 
@@ -1046,6 +1056,29 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     assert(find_slider(screen) && host.submit_calls==calls);
     assert(lv_slider_get_min_value(find_slider(screen))==1 && lv_slider_get_max_value(find_slider(screen))==100);
     assert(lv_slider_get_value(find_slider(screen))==37 && find_label(screen,"37%"));
+    uint16_t panel_buffer[320 * 16];
+    lv_display_t *display = lv_display_get_default();
+    lv_display_set_user_data(display, &host);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, panel_buffer, NULL, (uint32_t)width * 16 * 2,
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, count_flush);
+    lv_obj_scroll_to_view(find_label(screen, "37%"), LV_ANIM_OFF);
+    draw();
+    const unsigned idle_flushes = host.flush_calls;
+    for (unsigned i = 0; i < 4; ++i) {
+        option_clock.monotonic_ms += 50;
+        ui_render(&option_model, &option_local, SETTINGS, &option_clock);
+        draw();
+    }
+    printf("Brightness idle settings refreshes: %u panel transfers\n", host.flush_calls - idle_flushes);
+    assert(host.flush_calls == idle_flushes);
+    host.display_percent = 38;
+    ui_render(&option_model, &option_local, SETTINGS, &option_clock);
+    draw();
+    assert(host.flush_calls > idle_flushes && find_label(screen, "38%"));
+    host.display_percent = 37;
+    ui_render(&option_model, &option_local, SETTINGS, &option_clock);
     uint16_t wanted=drag_brightness(lv_display_get_default(),&host,true);
     assert(host.display_percent==37 && find_label(screen,"Change queued"));
     assert(lv_obj_has_state(find_slider(screen),LV_STATE_DISABLED));

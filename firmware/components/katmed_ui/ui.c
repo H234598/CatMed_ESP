@@ -191,7 +191,10 @@ static void sync_brightness_slider(void)
     ui.brightness_syncing=true;
     lv_slider_set_value(ui.brightness_slider,(int32_t)value,LV_ANIM_OFF);
     ui.brightness_syncing=false;
-    lv_label_set_text_fmt(ui.brightness_percent,"%u%%",value);
+    char percent[sizeof("100%")];
+    snprintf(percent,sizeof(percent),"%u%%",value);
+    if(strcmp(lv_label_get_text(ui.brightness_percent),percent)!=0)
+        lv_label_set_text(ui.brightness_percent,percent);
 }
 static bool display_time_edit(void){return ui.edit==EDIT_NIGHT_START || ui.edit==EDIT_NIGHT_END;}
 static BlinkMetricsState blink_metrics;
