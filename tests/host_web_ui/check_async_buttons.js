@@ -139,6 +139,23 @@ async function checkImageUpload() {
   assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
   assert.equal(element("notice").classList.error, false);
   assert.equal(resets, 1);
+  const beforeRefreshFailure = calls.length;
+  replies.push({status: 201, body: {id: 2}}, {status: 503, body: {error: "storage_busy"}});
+  await submit(form.id);
+  assert.deepEqual(calls.slice(beforeRefreshFailure).map(({url, options}) => [options.method, url]),
+    [["POST", "/api/images"], ["GET", "/api/images?offset=0"]]);
+  assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
+  assert.equal(element("notice").classList.error, false);
+  assert.equal(previous.textContent, "Status unbekannt.");
+  assert.equal(resets, 2);
+  window.__testShow("private-view");
+  replies.push({status: 201, body: {id: 3}}, {status: 401, body: {error: "session_expired"}},
+    {status: 200, body: {setup_required: false, authenticated: false}});
+  await submit(form.id);
+  assert.equal(element("private-view").hidden, true);
+  assert.equal(element("login-view").hidden, false);
+  assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
+  assert.equal(resets, 3);
   assert.equal(replies.length, 0);
 }
 

@@ -1086,7 +1086,12 @@
     try {
       await api("/api/images", "POST", file);
       form.reset();
-      await loadImages();
+      try {
+        await loadImages();
+      } catch (error) {
+        $("media-usage").textContent = tr("Status unbekannt.");
+        if (error.status === 401) await handleFailure(error);
+      }
       notice(tr("Bild geprüft und gespeichert."));
     } catch (error) { await handleFailure(error); }
     finally { setBusy(form, false); }
