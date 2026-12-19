@@ -279,6 +279,11 @@ struct StoreSecretGuard {
         secure_zero(record->provision.password,sizeof(record->provision.password));
     }
 };
+uint32_t allocate_wifi_profile_id(StoreRecord &record) {
+    if (record.next_wifi_profile_id==UINT32_MAX) return 0;
+    if (!record.next_wifi_profile_id) record.next_wifi_profile_id=1;
+    return record.next_wifi_profile_id++;
+}
 bool valid_wifi_profiles(const StoreRecord &record) {
     if (record.wifi_profile_count > KATMED_STORE_WIFI_PROFILE_MAX ||
         (record.wifi_profile_count && record.next_wifi_profile_id == 0)) return false;
@@ -1725,12 +1730,17 @@ StoreResult store_save_setup(Store *store, const StoreProvision *wanted) {
     stage_provision(store,p);
     ++store->staged.next_sequence; /* Same-record CAS invalidation for an explicit setup save. */
     if (p.network_mode==STORE_NETWORK_ONLINE && store->staged.wifi_profile_count==0) {
+        const uint32_t id=allocate_wifi_profile_id(store->staged);
+        if (!id) {
+            secure_zero(&p,sizeof(p));
+            return STORE_FULL;
+        }
         StoreWifiProfile &profile=store->staged.wifi_profiles[0];
-        profile.id=1; profile.priority=1; profile.ssid_length=p.ssid_length;
+        profile.id=id; profile.priority=1; profile.ssid_length=p.ssid_length;
         std::memcpy(profile.ssid,p.ssid,sizeof(profile.ssid));
         profile.password_length=p.password_length; profile.secured=true;
         std::memcpy(profile.password,p.password,sizeof(profile.password));
-        store->staged.wifi_profile_count=1; store->staged.next_wifi_profile_id=2;
+        store->staged.wifi_profile_count=1;
     }
     if (binding) {
         std::memcpy(store->staged.bound_group,p.group,sizeof(p.group));
@@ -1761,7 +1771,6 @@ StoreResult store_wifi_profiles_save_atomic(Store *store,
     StoreSecretGuard wipe_candidate{&candidate};
     std::memset(candidate.wifi_profiles,0,sizeof(candidate.wifi_profiles));
     candidate.wifi_profile_count=static_cast<uint8_t>(count);
-    if (count && !candidate.next_wifi_profile_id) candidate.next_wifi_profile_id=1;
     for (size_t i=0;i<count;++i) {
         const StoreWifiProfileUpdate &input=profiles[i];
         if (!input.priority || input.priority>count ||
@@ -1770,9 +1779,8 @@ StoreResult store_wifi_profiles_save_atomic(Store *store,
         StoreWifiProfile &target=candidate.wifi_profiles[i];
         target.id=input.id;
         if (!target.id) {
-            if (!candidate.next_wifi_profile_id ||
-                candidate.next_wifi_profile_id==UINT32_MAX) return STORE_FULL;
-            target.id=candidate.next_wifi_profile_id++;
+            target.id=allocate_wifi_profile_id(candidate);
+            if (!target.id) return STORE_FULL;
         }
         target.priority=input.priority;
         target.ssid_length=input.ssid_length;
@@ -1782,6 +1790,7 @@ StoreResult store_wifi_profiles_save_atomic(Store *store,
             if (store->record.wifi_profiles[j].id==target.id) {
                 previous=&store->record.wifi_profiles[j]; break;
             }
+        if (input.id && !previous) return STORE_NOT_FOUND;
         switch (input.credential_action) {
         case STORE_WIFI_CREDENTIAL_KEEP:
             if (!previous) return STORE_INVALID;

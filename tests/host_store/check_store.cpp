@@ -812,6 +812,27 @@ void test_setup_exit_intent_codec() {
     assert(store_exit_setup(&store)==STORE_OK &&
            std::memcmp(&store.record.provision,&preserved,sizeof(preserved))==0 &&
            std::memcmp(&store.record.wifi_profiles[0],&profile,sizeof(profile))==0);
+
+    assert(store_wifi_profile_delete_atomic(&store,profile.id)==STORE_OK);
+    Store reopened{};
+    assert(store_open(&reopened,backend(disk),kDevice,catalog,75,&recovery)==STORE_OK);
+    const uint32_t next_id=reopened.record.next_wifi_profile_id;
+    assert(next_id>profile.id && reopened.record.wifi_profile_count==0);
+    online.ssid[0]='N';
+    assert(store_save_setup(&reopened,&online)==STORE_OK && reopened.record.wifi_profile_count==1);
+    assert(reopened.record.wifi_profiles[0].id==next_id &&
+           reopened.record.next_wifi_profile_id==next_id+1);
+
+    StoreWifiProfileUpdate stale{};
+    stale.id=profile.id;
+    stale.priority=1;
+    stale.ssid_length=profile.ssid_length;
+    std::memcpy(stale.ssid,profile.ssid,stale.ssid_length);
+    stale.credential_action=STORE_WIFI_CREDENTIAL_OPEN;
+    const unsigned writes=disk.writes;
+    assert(store_wifi_profiles_save_atomic(&reopened,&stale,1)==STORE_NOT_FOUND);
+    assert(disk.writes==writes && reopened.record.wifi_profiles[0].id==next_id);
+    std::puts("WLAN profile IDs survive deletion, restart and re-setup; stale edits make no write");
 }
 
 void test_night_policy_contacts() {
