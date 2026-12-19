@@ -30,6 +30,8 @@ void katmed_time_init(KatmedTime *time, uint64_t domain);
  * observed_monotonic_ms is this device's receipt time, never a remote clock. */
 bool katmed_time_accept_utc(KatmedTime *time, uint64_t observed_monotonic_ms,
                             int64_t utc_ms, ClockQuality source_quality);
+/* Invalidate synchronization quality without dropping the UTC anchor. */
+void katmed_time_mark_holdover(KatmedTime *time);
 void katmed_time_set_link(KatmedTime *time, bool linked);
 ClockSample katmed_time_sample(const KatmedTime *time, uint64_t monotonic_ms);
 

@@ -79,6 +79,7 @@ static void stop_client(void)
     atomic_store_explicit(&s_running, false, memory_order_release);
     esp_netif_sntp_deinit();
     xQueueReset(s_observations);
+    katmed_time_mark_holdover(s_owner);
     s_owner = NULL;
 }
 
