@@ -33,6 +33,7 @@ fi
 [[ -z ${KATMED_MESH_TEST_SOURCE:-} ]] || exit 0
 "$out" network_events
 "$out" wifi_last_profile_removed
+"$out" wifi_router_configuration_fallback
 "$out" night_interleave
 "$out" night_solo
 "$out" night_copy

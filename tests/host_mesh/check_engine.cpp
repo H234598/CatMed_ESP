@@ -30,6 +30,7 @@ struct Registered {esp_event_base_t base;int32_t id;esp_event_handler_t callback
 std::vector<Registered> registered;
 std::vector<std::string> network_calls,network_logs;
 uint8_t last_router_ssid_first=0;
+uint8_t rejected_router_ssid_first=0;
 bool router_setup_fail=false,disconnect_emit=false;
 esp_err_t disconnect_result=ESP_OK;
 int64_t host_clock_us=7000000;
@@ -211,7 +212,9 @@ esp_err_t esp_mesh_lite_set_argot(uint32_t){return ESP_OK;}
 esp_err_t esp_mesh_lite_set_softap_info(const char *ssid,const char *){assert(std::strlen(ssid)==23 && !std::strcmp(ssid,"Katmed_ESP_optout_nomap"));return ESP_OK;}
 esp_err_t esp_mesh_lite_set_router_config(mesh_lite_sta_config_t *router){
     ++router_configs;network_calls.emplace_back("SETUP");last_router_ssid_first=router->ssid[0];
-    return router_setup_fail?ESP_FAIL:ESP_OK;
+    const bool rejected=rejected_router_ssid_first!=0 &&
+        rejected_router_ssid_first==last_router_ssid_first;
+    return router_setup_fail||rejected ? ESP_FAIL : ESP_OK;
 }
 esp_err_t esp_mesh_lite_raw_msg_action_list_register(const esp_mesh_lite_raw_msg_action_t *actions){receiver=actions[0].raw_process;return ESP_OK;}
 esp_err_t esp_mesh_lite_send_msg(int,esp_mesh_lite_msg_config_t *request){
@@ -512,6 +515,39 @@ int test_network_events(char **argv){
     assert(network_calls==std::vector<std::string>({"SETUP","CONNECT"}));
     assert(last_router_ssid_first=='A');
     std::puts("Real WLAN callback/poll: no-AP and auth failures advance before DHCP; recovery, reorder and deletion preserve priority");
+    return 0;
+}
+
+int test_router_configuration_fallback()
+{
+    assert(store_save_setup(&store,&provision)==STORE_OK);
+    StoreWifiProfileUpdate profiles[3]{};
+    for (unsigned i=0;i<3;++i) {
+        profiles[i].priority=i+1;
+        profiles[i].ssid_length=1;
+        profiles[i].ssid[0]=static_cast<uint8_t>('A'+i);
+        profiles[i].credential_action=STORE_WIFI_CREDENTIAL_OPEN;
+    }
+    assert(store_wifi_profiles_save_atomic(&store,profiles,3)==STORE_OK);
+    rejected_router_ssid_first='A';
+    KatmedMeshServices services{&store,&state,nullptr,shared_result,utc_received,time_shareable,nullptr};
+    assert(katmed_mesh_start(&store.record.provision,&services)==MESH_ACCEPTED);
+    assert(router_configs==2 && last_router_ssid_first=='B' && mesh_starts==1);
+
+    rejected_router_ssid_first='C';
+    network_calls.clear();
+    wifi_event_sta_disconnected_t failure{WIFI_REASON_NO_AP_FOUND};
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&failure);
+    katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='A');
+
+    network_calls.clear();
+    router_setup_fail=true;
+    emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&failure);
+    katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"SETUP","SETUP","SETUP"}));
+    std::puts("Wi-Fi skips rejected profiles in priority order, with at most one pass per disconnect");
     return 0;
 }
 
@@ -1877,6 +1913,8 @@ int main(int argc,char **argv){
     const auto &catalog=fixture.catalog;
     const auto backend=fixture.backend;
     const auto recovery=initialize_store(argc,argv,catalog,backend);
+    if(argc==2 && !std::strcmp(argv[1],"wifi_router_configuration_fallback"))
+        return test_router_configuration_fallback();
     const bool network_case=argc==2&&(!std::strcmp(argv[1],"network_events")||!std::strcmp(argv[1],"network_events_behavior"));
     if(network_case)assert(store_save_setup(&store,&provision)==STORE_OK&&store.record.wifi_profile_count==1);
     if(argc==2 && !std::strcmp(argv[1],"wifi_last_profile_removed")) {

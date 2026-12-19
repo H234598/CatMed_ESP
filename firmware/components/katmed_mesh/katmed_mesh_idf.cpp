@@ -181,7 +181,14 @@ bool set_router_profile(uint32_t priority) {
     ctx.wifi_profile_id=profile->id;
     return true;
 }
-bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
+bool try_router_profiles(uint8_t priority, uint8_t count) {
+    for (uint8_t attempts=0;attempts<count;++attempts) {
+        if (set_router_profile(priority)) return true;
+        priority=katmed_wifi_profile_reselect(true,false,priority,count);
+    }
+    return false;
+}
+bool reconnect_router_profile(uint8_t priority, uint8_t count, bool disconnect_first) {
     /* Mesh-Lite's connect API owns STA reconnect and parent selection. */
     bool suspended=false;
     if (disconnect_first) {
@@ -193,7 +200,8 @@ bool reconnect_router_profile(uint32_t priority, bool disconnect_first) {
         ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECT_RESULT uptime_ms=%llu result=%d",
                  static_cast<unsigned long long>(esp_timer_get_time()/1000),static_cast<int>(result));
     }
-    const bool setup=set_router_profile(priority);
+    const bool setup=disconnect_first ? set_router_profile(priority) :
+        try_router_profiles(priority,count);
     ESP_LOGI("katmed_net_event","schema=1 event=PROFILE_SETUP uptime_ms=%llu ok=%d",
              static_cast<unsigned long long>(esp_timer_get_time()/1000),setup);
     /* A successful disconnect pauses SDK retries, even if setting the next profile fails. */
@@ -1138,7 +1146,7 @@ extern "C" KatmedMeshResult katmed_mesh_start(const StoreProvision *provision,
     if(esp_mesh_lite_set_softap_info(ctx.ap_ssid,ctx.ap_password)!=ESP_OK)return MESH_UNAVAILABLE;
     const StoreRecord &record=services->store->record;
     if (provision->network_mode==STORE_NETWORK_ONLINE && record.wifi_profile_count) {
-        if(!set_router_profile(1))return MESH_UNAVAILABLE;
+        if(!try_router_profiles(1,record.wifi_profile_count))return MESH_UNAVAILABLE;
     } else if(provision->network_mode==STORE_NETWORK_ONLINE &&
               !record.next_wifi_profile_id && provision->ssid_length){
         /* An allocated ID survives profile deletion. Legacy setup data must
@@ -1303,7 +1311,7 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
                  static_cast<unsigned long long>(esp_timer_get_time()/1000),
                  explicit_reconnect,disconnected,next_priority!=0);
     if (ctx.provision.network_mode==STORE_NETWORK_ONLINE && next_priority)
-        (void)reconnect_router_profile(next_priority,explicit_reconnect);
+        (void)reconnect_router_profile(next_priority,profile_count,explicit_reconnect);
     if(!ctx.status.clock_valid){ctx.status.clock_valid=true;ctx.status.started_ms=now->monotonic_ms;}
     ctx.status.now_ms=now->monotonic_ms;
     const uint32_t drops=ctx.diagnostics.rx_queue_drops.load(std::memory_order_relaxed);
