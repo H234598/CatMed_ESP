@@ -2760,6 +2760,10 @@ int main(int argc, char **argv)
     assert(web_reset_status(&runtime)==KATMED_WEB_RESET_PREPARING);
     assert(katmed_runtime_reset_arm(&runtime,true) && reset_marker);
     assert(web_reset_status(&runtime)==KATMED_WEB_RESET_PREPARED);
+    const uint64_t armed_at=runtime.reset_prepared_at_ms;
+    assert(!reset_expired_locked(&runtime,armed_at-1)); /* Main sampled before the display armed. */
+    assert(!reset_expired_locked(&runtime,armed_at+90000));
+    assert(reset_expired_locked(&runtime,armed_at+90001));
     assert(katmed_runtime_reset_confirm(&runtime,"stale",5)==1 && !runtime.reset_requested);
     assert(katmed_runtime_reset_cancel(&runtime) && !reset_marker);
     assert(katmed_reset_idf_take_preparation(&runtime.reset_warning_ready) &&
@@ -2777,6 +2781,20 @@ int main(int argc, char **argv)
     assert(reset_reason_allows_warning(ESP_RST_POWERON));
     assert(katmed_runtime_reset_prepare(&runtime,reset_token,sizeof(reset_token),&reset_length));
     assert(reset_length==32 && !runtime.reset_requested);
+    const uint64_t warning_expires=runtime.reset_confirmation.expires_ms;
+    assert(!reset_expired_locked(&runtime,warning_expires));
+    fake_microseconds=warning_expires*1000u+1000u;
+    assert(katmed_runtime_reset_confirm(&runtime,reset_token,reset_length)==1);
+    assert(reset_expired_locked(&runtime,monotonic_ms()));
+    assert(reset_cancel_locked(&runtime) && !reset_marker);
+    assert(web_reset_status(&runtime)==KATMED_WEB_RESET_IDLE);
+    assert(!runtime.reset_requested && !runtime.reset_active);
+    assert(!katmed_runtime_reset_prepare(&runtime,reset_token,sizeof(reset_token),&reset_length));
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    memset(&runtime,0,sizeof(runtime));
+    assert(katmed_reset_idf_take_preparation(&runtime.reset_warning_ready) &&
+           runtime.reset_warning_ready && !reset_marker);
+    assert(katmed_runtime_reset_prepare(&runtime,reset_token,sizeof(reset_token),&reset_length));
     assert(katmed_runtime_reset_confirm(&runtime,"stale",5)==1 && !runtime.reset_requested);
     assert(katmed_runtime_reset_confirm(&runtime,reset_token,reset_length)==0 &&
            runtime.reset_requested && !runtime.reset_warning_ready);

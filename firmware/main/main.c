@@ -219,6 +219,17 @@ static bool reset_cancel_locked(Runtime *rt)
     return ok;
 }
 
+static const uint64_t reset_confirmation_lifetime_ms=90000u;
+
+static bool reset_expired_locked(const Runtime *rt,uint64_t now_ms)
+{
+    if (rt->reset_prepared)
+        return now_ms>=rt->reset_prepared_at_ms &&
+            now_ms-rt->reset_prepared_at_ms>reset_confirmation_lifetime_ms;
+    return rt->reset_warning_ready && rt->reset_confirmation.valid &&
+        now_ms>rt->reset_confirmation.expires_ms;
+}
+
 static bool boot_pin_high(void *context)
 {
     (void)context;
@@ -292,7 +303,7 @@ bool katmed_runtime_reset_prepare(void *context,char *out,size_t capacity,size_t
         katmed_reset_idf_maintenance_status(NULL) == KATMED_APPMAINT_ABSENT &&
 #endif
         katmed_reset_confirmation_prepare(&rt->reset_confirmation,reset_random_bytes,NULL,
-            monotonic_ms(),90000u,out,capacity,length);
+            monotonic_ms(),reset_confirmation_lifetime_ms,out,capacity,length);
     xSemaphoreGive(reset_mutex);
     return ok;
 }
@@ -3239,8 +3250,7 @@ void app_main(void)
             reset_offer_epoch=runtime.reset_web_offer_epoch;
             reset_close=runtime.reset_web_close;
             reset_close_generation=runtime.reset_web_close_generation;
-            reset_expired=runtime.reset_prepared &&
-                now.monotonic_ms-runtime.reset_prepared_at_ms>90000u;
+            reset_expired=reset_expired_locked(&runtime,now.monotonic_ms);
             reset_expired_generation=runtime.reset_generation;
             runtime.reset_web_close=false;
             xSemaphoreGive(reset_mutex);
@@ -3257,7 +3267,7 @@ void app_main(void)
                 }
                 if (reset_expired && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
                     const bool current=runtime.reset_generation==reset_expired_generation &&
-                        runtime.reset_prepared;
+                        reset_expired_locked(&runtime,monotonic_ms());
                     const bool cancelled=current && reset_cancel_locked(&runtime);
                     xSemaphoreGive(reset_mutex);
                     if (cancelled)

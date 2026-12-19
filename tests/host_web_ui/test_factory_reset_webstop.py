@@ -113,7 +113,9 @@ class FactoryResetWebStop(unittest.TestCase):
         prefix = prefix.replace(
             "static void *tls_session_callback,*katmed_web_plain_uri_match,*redirect_get;", ""
         )
-        text = ('#include "katmed_reset_journal.h"\n' + prefix + status_enum + '\n' +
+        lifetime = next(line for line in main.splitlines()
+                        if line.startswith("static const uint64_t reset_confirmation_lifetime_ms="))
+        text = ('#include "katmed_reset_journal.h"\n' + prefix + status_enum + '\n' + lifetime + '\n' +
                 EDGES.split('static void setup_web(void)')[0] +
                 function(main, "static KatmedResetJournalBackend reset_backend(void)") + '\n' +
                 function(main, "bool katmed_runtime_reset_prepare(") + '\n' +
