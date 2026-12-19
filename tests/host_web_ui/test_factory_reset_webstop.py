@@ -29,10 +29,13 @@ typedef struct {
 static void *reset_mutex=(void *)1;
 static KatmedResetJournal journal;
 static int journal_saves,erase_stages,restarts,mesh_stops,names_closes,store_closes;
+static int failed_journal_saves;
 static bool acme_ready=true,service_ready=true;
 static bool journal_load(void *ctx,KatmedResetJournal *out){(void)ctx;*out=journal;return true;}
 static bool journal_save(void *ctx,const KatmedResetJournal *next){
- (void)ctx;journal=*next;++journal_saves;return true;
+ (void)ctx;
+ if(failed_journal_saves>0){--failed_journal_saves;return false;}
+ journal=*next;++journal_saves;return true;
 }
 static bool journal_run_stage(void *ctx,KatmedResetStage stage){
  (void)ctx;(void)stage;++erase_stages;return true;
@@ -74,8 +77,18 @@ static int exercise(const char *mode){
  if(!strcmp(mode,"https_failure"))https_stop_fails=true;
  if(!strcmp(mode,"acme_failure"))acme_ready=false;
  if(!strcmp(mode,"second_barrier_failure"))service_ready=false;
+ if(!strcmp(mode,"journal_failure"))failed_journal_saves=1;
  CHECK(reset_runtime_step(&rt,1000));
- if(strcmp(mode,"success")){
+ if(!strcmp(mode,"journal_failure")){
+  CHECK(failed_journal_saves==0 && !journal.pending && erase_stages==0);
+  CHECK(reset_runtime_step(&rt,1125));
+  CHECK(reset_runtime_step(&rt,5999));
+  CHECK(rt.reset_requested && !rt.reset_active);
+  CHECK(web_reset_status(&rt)==KATMED_WEB_RESET_STOP_PENDING);
+  CHECK(journal_saves==0 && erase_stages==0 && restarts==0);
+  CHECK(mesh_stops==0 && names_closes==0 && store_closes==0);
+  CHECK(reset_runtime_step(&rt,6000));
+ } else if(strcmp(mode,"success")){
   CHECK(journal_saves==0 && !journal.pending && erase_stages==0);
   CHECK(restarts==0 && mesh_stops==0 && names_closes==0 && store_closes==0);
   CHECK(web.https && web.tls_key_id==7 && key_destroys==0);
@@ -113,9 +126,11 @@ class FactoryResetWebStop(unittest.TestCase):
         prefix = prefix.replace(
             "static void *tls_session_callback,*katmed_web_plain_uri_match,*redirect_get;", ""
         )
-        lifetime = next(line for line in main.splitlines()
-                        if line.startswith("static const uint64_t reset_confirmation_lifetime_ms="))
-        text = ('#include "katmed_reset_journal.h"\n' + prefix + status_enum + '\n' + lifetime + '\n' +
+        timing = '\n'.join(line for line in main.splitlines() if line.startswith((
+            "static const uint64_t reset_confirmation_lifetime_ms=",
+            "static const uint64_t reset_retry_interval_ms=",
+        )))
+        text = ('#include "katmed_reset_journal.h"\n' + prefix + status_enum + '\n' + timing + '\n' +
                 EDGES.split('static void setup_web(void)')[0] +
                 function(main, "static KatmedResetJournalBackend reset_backend(void)") + '\n' +
                 function(main, "bool katmed_runtime_reset_prepare(") + '\n' +
@@ -149,6 +164,9 @@ class FactoryResetWebStop(unittest.TestCase):
 
     def test_successful_stop_keeps_physical_confirmation_and_erases(self):
         self.run_case("success")
+
+    def test_failed_intent_write_delays_retry_and_preserves_user_data(self):
+        self.run_case("journal_failure")
 
     def run_case(self, mode):
         result = subprocess.run([str(self.exe), mode], capture_output=True, text=True)

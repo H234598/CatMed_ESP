@@ -220,6 +220,7 @@ static bool reset_cancel_locked(Runtime *rt)
 }
 
 static const uint64_t reset_confirmation_lifetime_ms=90000u;
+static const uint64_t reset_retry_interval_ms=5000u;
 
 static bool reset_expired_locked(const Runtime *rt,uint64_t now_ms)
 {
@@ -342,13 +343,15 @@ static bool reset_runtime_step(Runtime *rt,uint64_t now_ms)
     const bool requested=rt->reset_requested;
     const bool active=rt->reset_active;
     xSemaphoreGive(reset_mutex);
+    if ((requested || active) && now_ms<rt->reset_retry_due_ms) return true;
     if (requested && !active) {
         /* A persisted intent resumes before Web on the next boot. Stop the
          * HTTPS listener and its borrowed PSA key before writing that intent. */
         if (!web_prepare_listener_stop(rt) || !katmed_web_stop()) return true;
         KatmedResetJournalBackend backend=reset_backend();
         if (!katmed_reset_begin(backend)) {
-            ESP_LOGE("katmed_reset","could not commit reset intent; user data is unchanged");
+            rt->reset_retry_due_ms=now_ms+reset_retry_interval_ms;
+            ESP_LOGE("katmed_reset","could not confirm reset intent; recovery will retry");
             return true;
         }
         if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))!=pdTRUE) return true;
@@ -362,13 +365,12 @@ static bool reset_runtime_step(Runtime *rt,uint64_t now_ms)
         rt->reset_retry_due_ms=0;
     }
     if (!rt->reset_active) return false;
-    if (now_ms<rt->reset_retry_due_ms) return true;
     bool pending=true;
     if (katmed_reset_resume(reset_backend(),&pending) && !pending) {
         ESP_LOGI("katmed_reset","journaled user-data reset complete; restarting");
         esp_restart();
     }
-    rt->reset_retry_due_ms=now_ms+5000u;
+    rt->reset_retry_due_ms=now_ms+reset_retry_interval_ms;
     ESP_LOGE("katmed_reset","reset stage remains pending; recovery will retry");
     return true;
 }
