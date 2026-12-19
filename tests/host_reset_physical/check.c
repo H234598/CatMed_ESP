@@ -12,6 +12,7 @@ static uint8_t journal[2], staged_journal[2];
 static bool fail_commit;
 static unsigned image_clears, acme_clears, names_clears, namespace_clears;
 static bool fail_acme;
+static bool mounted, fail_mount;
 
 esp_err_t katmed_nvs_init(void) { return ESP_OK; }
 bool katmed_source_writer_enter(void) { return true; }
@@ -76,8 +77,15 @@ esp_err_t nvs_commit(nvs_handle_t h)
     return ESP_OK;
 }
 void nvs_close(nvs_handle_t h) { (void)h; }
+KatmedImageStatus katmed_image_store_mount(void)
+{
+    if (fail_mount) return KATMED_IMAGE_IO_ERROR;
+    mounted = true;
+    return KATMED_IMAGE_OK;
+}
 KatmedImageStatus katmed_image_store_clear_user_data(void)
 {
+    assert(mounted);
     ++image_clears;
     return KATMED_IMAGE_OK;
 }
@@ -116,6 +124,11 @@ int main(void)
     assert(katmed_reset_begin(backend));
     assert(journal_exists && journal[0] == 1 && image_clears == 0 && acme_clears == 0);
     bool pending = false;
+    fail_mount = true;
+    assert(!katmed_reset_resume(backend, &pending) && pending);
+    assert(journal[1] == KATMED_RESET_FILES);
+    assert(image_clears == 0 && acme_clears == 0 && namespace_clears == 0);
+    fail_mount = false;
     fail_acme = true;
     assert(!katmed_reset_resume(backend, &pending));
     assert(journal[0] == 1 && journal[1] == KATMED_RESET_FILES);

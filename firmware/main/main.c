@@ -383,16 +383,12 @@ static bool resume_reset_at_startup(void)
     if (!journal.pending) return true;
     ESP_LOGW("katmed_reset","resuming durable reset journal before normal startup");
     for (;;) {
-        if (katmed_image_store_mount()!=KATMED_IMAGE_OK) {
-            vTaskDelay(pdMS_TO_TICKS(5000));
-            continue;
-        }
         bool pending=true;
         if (katmed_reset_resume(backend,&pending) && !pending) {
             esp_restart();
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(reset_retry_interval_ms));
     }
 }
 /* LVGL callbacks enqueue bounded transient inputs. Only the application loop
@@ -2952,6 +2948,11 @@ void app_main(void)
     runtime.reset_warning_ready=katmed_reset_warning_after_boot(
         runtime.reset_warning_ready,reset_reason_allows_warning(reset_reason));
 
+    if (!resume_reset_at_startup()) {
+        ESP_LOGE(tag,"reset journal unavailable; normal startup is held");
+        return;
+    }
+
     if (!boot_identity(&runtime.boot)) {
         ESP_LOGE(tag, "read-only device identity unavailable");
         return;
@@ -2985,10 +2986,6 @@ void app_main(void)
         return;
     }
 #endif
-    if (!resume_reset_at_startup()) {
-        ESP_LOGE(tag,"reset journal unavailable; normal startup is held");
-        return;
-    }
     /* Import replay, reset replay and mount cleanup have completed. No Store,
      * Mesh, Web, image upload or ACME service has started. Close this one-shot
      * window before opening the live Store backend. */

@@ -49,6 +49,10 @@ static void katmed_mesh_stop(void){++mesh_stops;}
 static void names_idf_close(int *nvs){(void)nvs;++names_closes;}
 static void store_idf_close_backend(int *nvs){(void)nvs;++store_closes;}
 static void esp_restart(void){++restarts;}
+static void vTaskDelay(unsigned ticks){(void)ticks;abort();}
+enum { KATMED_IMAGE_OK };
+static unsigned startup_mounts;
+static int katmed_image_store_mount(void){++startup_mounts;return KATMED_IMAGE_OK;}
 static void esp_fill_random(void *out,size_t length){
  unsigned char *p=out;for(size_t i=0;i<length;i++)p[i]=(unsigned char)(i+1);
 }
@@ -105,7 +109,14 @@ static int exercise(const char *mode){
  return 0;
 }
 int main(int argc,char **argv){
- CHECK(argc==2);return exercise(argv[1]);
+ CHECK(argc==2);
+ if(!strcmp(argv[1],"resume_after_files")){
+  journal=(KatmedResetJournal){true,KATMED_RESET_KATMED_NVS};
+  CHECK(!resume_reset_at_startup());
+  CHECK(startup_mounts==0 && !journal.pending && restarts==1);
+  return 0;
+ }
+ return exercise(argv[1]);
 }
 '''
 
@@ -140,6 +151,7 @@ class FactoryResetWebStop(unittest.TestCase):
                 function(web, "static bool stop_listeners(void)") + '\n' +
                 function(web, stop_sig) + '\n' +
                 function(main, "static bool reset_runtime_step(") + '\n' +
+                function(main, "static bool resume_reset_at_startup(") + '\n' +
                 'static void setup_web(void)' + EDGES.split('static void setup_web(void)', 1)[1])
         source = Path(cls.temp.name) / "fixture.c"
         source.write_text(text)
@@ -167,6 +179,16 @@ class FactoryResetWebStop(unittest.TestCase):
 
     def test_failed_intent_write_delays_retry_and_preserves_user_data(self):
         self.run_case("journal_failure")
+
+    def test_completed_file_stage_resumes_without_mounting_images(self):
+        self.run_case("resume_after_files")
+
+    def test_boot_replays_reset_before_opening_board_and_images(self):
+        startup = function(MAIN.read_text(), "void app_main(void)")
+        resume = startup.index("if (!resume_reset_at_startup())")
+        self.assertLess(startup.index("katmed_reset_idf_take_preparation("), resume)
+        self.assertLess(resume, startup.index("board_init("))
+        self.assertLess(resume, startup.index("katmed_image_store_mount()"))
 
     def run_case(self, mode):
         result = subprocess.run([str(self.exe), mode], capture_output=True, text=True)

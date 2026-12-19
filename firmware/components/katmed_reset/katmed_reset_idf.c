@@ -304,7 +304,8 @@ static bool journal_run_stage(void *context,KatmedResetStage stage)
     bool ok = false;
     switch (stage) {
     case KATMED_RESET_FILES:
-        ok = katmed_image_store_clear_user_data()==KATMED_IMAGE_OK &&
+        ok = katmed_image_store_mount()==KATMED_IMAGE_OK &&
+             katmed_image_store_clear_user_data()==KATMED_IMAGE_OK &&
              katmed_reset_acme_files() && names_idf_clear_files();
         break;
     case KATMED_RESET_KATMED_NVS:
