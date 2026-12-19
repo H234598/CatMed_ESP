@@ -34,6 +34,8 @@ _Static_assert(KATMED_C3_TOUCH_SDA == 4 && KATMED_C3_TOUCH_SCL == 5 &&
  * without retaining another allocation or another requested byte. */
 static struct { void *pointer; size_t bytes; } surface_allocations[4096];
 static unsigned surface_allocation_failures;
+static unsigned surface_malloc_calls;
+static bool surface_fail_next_malloc;
 void *__real_lv_malloc_core(size_t bytes);
 void *__real_lv_realloc_core(void *pointer, size_t bytes);
 void __real_lv_free_core(void *pointer);
@@ -63,6 +65,11 @@ static void surface_forget(void *pointer)
 }
 void *__wrap_lv_malloc_core(size_t bytes)
 {
+    ++surface_malloc_calls;
+    if (surface_fail_next_malloc) {
+        surface_fail_next_malloc = false;
+        return NULL;
+    }
     void *pointer = __real_lv_malloc_core(bytes);
     if (bytes && !pointer) ++surface_allocation_failures;
     surface_remember(pointer, bytes);
@@ -2257,6 +2264,39 @@ static int check_local_image_retry(void)
     return recovered ? 0 : 1;
 }
 
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+static void check_clock_text_update(void)
+{
+    const uint8_t original_language = katmed_i18n_selected();
+    katmed_i18n_select(KATMED_LANG_AR);
+    lv_obj_t *view = clock_view_create(lv_screen_active());
+    assert(view);
+    ClockSample clock = {
+        .utc_ms = 1791973800000LL, .utc_valid = true, .quality = CLOCK_HOLDOVER
+    };
+    clock_view_update(view, ANALOG, &clock);
+    lv_obj_t *plate = lv_obj_get_child(view, 0);
+    lv_obj_t *time = lv_obj_get_child(plate, 0);
+    lv_obj_t *quality = lv_obj_get_child(plate, 2);
+    const char *shown = lv_label_get_text(quality);
+    assert(shown && *shown);
+    assert(strcmp(shown, katmed_i18n_text("Zeit nicht synchronisiert")) != 0);
+    const unsigned before_second = surface_malloc_calls;
+    clock.utc_ms += 1000;
+    clock_view_update(view, ANALOG, &clock);
+    assert(surface_malloc_calls == before_second);
+
+    surface_fail_next_malloc = true;
+    lv_label_set_text(time, "failed allocation");
+    assert(!surface_fail_next_malloc && !lv_label_get_text(time));
+    clock_view_update(view, ANALOG, &clock);
+    assert(lv_label_get_text(time));
+
+    lv_obj_delete(view);
+    katmed_i18n_select(original_language);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "local-image-retry") == 0)
@@ -2321,6 +2361,9 @@ int main(int argc, char **argv)
     lv_display_set_flush_cb(display, flush);
     lv_display_set_user_data(display, &host);
     report_memory("display");
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    check_clock_text_update();
+#endif
 
     UiServices services = {.context = &host, .submit = submit, .connected = connected,
                            .network_status = network_status};

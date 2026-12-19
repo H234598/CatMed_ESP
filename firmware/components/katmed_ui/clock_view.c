@@ -28,6 +28,7 @@ typedef struct {
     lv_point_precise_t hour_points[6];
     lv_point_precise_t minute_points[6];
     lv_point_precise_t second_points[2];
+    const char *quality_text;
     int dial_diameter;
     ClockStyle style;
     bool style_applied;
@@ -158,7 +159,8 @@ static void contour(lv_obj_t *hand, lv_point_precise_t points[6], int center,
 
 static void clock_text(lv_obj_t *label, const char *text)
 {
-    if (strcmp(lv_label_get_text(label), text) != 0)
+    const char *shown = lv_label_get_text(label);
+    if (!shown || strcmp(shown, text) != 0)
         lv_label_set_text(label, text);
 }
 
@@ -190,8 +192,13 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
         buffer[split] = '\n';
     }
     clock_text(w->date, buffer);
-    clock_text(w->quality, !valid ? katmed_i18n_text("Uhrzeit nicht verfügbar") :
-                      clock->quality == CLOCK_HOLDOVER ? katmed_i18n_text("Zeit nicht synchronisiert") : "");
+    /* LVGL stores shaped glyphs, so compare the original translated text. */
+    const char *quality_text = !valid ? katmed_i18n_text("Uhrzeit nicht verfügbar") :
+        clock->quality == CLOCK_HOLDOVER ? katmed_i18n_text("Zeit nicht synchronisiert") : "";
+    if (w->quality_text != quality_text) {
+        lv_label_set_text(w->quality, quality_text);
+        w->quality_text = lv_label_get_text(w->quality) ? quality_text : NULL;
+    }
 
     bool analog_style = style == ANALOG;
     bool analog = analog_style && valid;
