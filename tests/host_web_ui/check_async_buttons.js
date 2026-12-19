@@ -195,6 +195,38 @@ async function checkImageWriteRefresh() {
   console.log("Confirmed image delete and import survive list refresh failure without repeating the write: OK");
 }
 
+async function checkConcurrentImageRefresh() {
+  const remove = (imageId) => element("image-list").listeners.click({
+    target: {closest: () => ({dataset: {imageId}, closest: () => null})}
+  });
+  const image = (id) => ({id, bytes: 42, width: 3, height: 4});
+  const page = (id, count, next_offset) => ({
+    images: id ? [image(id)] : [], used_bytes: count * 42, free_bytes: 420 - count * 42,
+    image_count: count, next_offset
+  });
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const before = calls.length;
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  replies.push({status: 200, body: {removed: true}}, {status: 200, body: page(2, 4, true), hold});
+  const old = remove("1");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.slice(before).map(({url}) => url), ["/api/images?id=1", "/api/images?offset=0"]);
+  replies.push({status: 200, body: {removed: true}}, {status: 200, body: page(4, 3, true)},
+    {status: 200, body: page(3, 3, false)}, {status: 200, body: page(5, 3, false)});
+  const current = remove("2");
+  release();
+  await Promise.all([old, current]);
+  assert.deepEqual(calls.slice(before).map(({url}) => url), [
+    "/api/images?id=1", "/api/images?offset=0", "/api/images?id=2",
+    "/api/images?offset=1", "/api/images?offset=0"
+  ], "obsolete image list must not request another page once a new list starts");
+  assert.equal(element("media-usage").textContent, "3 Bilder · 126 von 420 Byte belegt");
+  assert.equal(replies.length, 1);
+  replies.pop();
+  console.log("New image list stops pagination from an older refresh: OK");
+}
+
 const keptWifi = {id: 1, ssid: "fixture-kept", priority: 1, secured: true};
 const editedWifi = {id: 2, ssid: "fixture-edited", priority: 2, secured: false};
 
@@ -366,6 +398,7 @@ async function checkRuntimeSetupActions(first) {
   if (process.argv[2] === "image_upload") {
     await checkImageUpload();
     await checkImageWriteRefresh();
+    await checkConcurrentImageRefresh();
     console.log("image upload errors, request body and successful retry PASS");
     return;
   }
@@ -851,6 +884,7 @@ async function checkRuntimeSetupActions(first) {
   await checkRuntimeSetupActions("exit");
   await checkImageUpload();
   await checkImageWriteRefresh();
+  await checkConcurrentImageRefresh();
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
   console.log("async buttons, Advanced scroll restore and physical reset web flow: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -451,17 +451,21 @@
     }
   }
 
+  let imageListLoad = 0;
   async function loadImages() {
+    const load = ++imageListLoad;
     let offset = 0;
-    let append = false;
     let page;
-    do {
-      page = await api("/api/images?offset=" + offset);
-      renderImages(page, append);
-      append = true;
-      offset += page.images.length;
-      if (page.images.length === 0) break;
-    } while (page.next_offset);
+    try {
+      do {
+        page = await api("/api/images?offset=" + offset);
+        if (load !== imageListLoad) return;
+        renderImages(page, offset > 0);
+        offset += page.images.length;
+      } while (page.next_offset && page.images.length);
+    } catch (error) {
+      if (load === imageListLoad) throw error;
+    }
   }
 
   async function refreshImagesAfterWrite() {
