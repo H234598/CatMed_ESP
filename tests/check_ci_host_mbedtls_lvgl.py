@@ -91,6 +91,14 @@ require('export KATMED_HOST_CONFIG_DIR="${repo}/firmware/build-c3/config"' in ci
         "CI must bind the prepared LVGL and generated config paths")
 require("bash tests/host_board_cache_review/check_c3_touch_health.sh" in ci,
         "CI host checks must execute the C3 touch health test")
+_, root_host_command, root_host_body = ci.partition('cmake -S . -B "$host_build" -G Ninja')
+root_host_configure = root_host_body.partition('cmake --build "$host_build"')[0]
+require(
+    bool(root_host_command)
+    and '-DKATMED_HOST_LVGL_SOURCE="$KATMED_HOST_LVGL_SOURCE"' in root_host_configure
+    and '-DKATMED_HOST_CONFIG_DIR="$KATMED_HOST_CONFIG_DIR"' in root_host_configure,
+    "CI must pass both prepared paths to root CMake cache variables",
+)
 
 
 for name, content in host_configurations:

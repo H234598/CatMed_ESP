@@ -131,6 +131,8 @@ elif [[ "$mode" == host ]]; then
     python3 tools/build_i18n_assets.py display --check
     cmake -S . -B "$host_build" -G Ninja \
         -DKATMED_MBEDTLS_SOURCE="${mbedtls_source}" \
+        -DKATMED_HOST_LVGL_SOURCE="$KATMED_HOST_LVGL_SOURCE" \
+        -DKATMED_HOST_CONFIG_DIR="$KATMED_HOST_CONFIG_DIR" \
         -DKATMED_LAYOUT_PYTHON="$(command -v python)"
     cmake --build "$host_build" -j 4
     ctest --test-dir "$host_build" --output-on-failure
