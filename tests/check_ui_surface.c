@@ -2294,6 +2294,44 @@ static int check_local_image_retry(void)
         ui_render(&state, &local, BACKGROUND, &clock);
         assert(standard_image_attempts == attempts + 4);
         puts("UI retry: invalid standard image is not retried PASS");
+
+        selected = KATMED_DISPLAY_LOCAL_IMAGE | 46;
+        local_image_failure = KATMED_IMAGE_NOT_FOUND;
+        standard_image_failure = KATMED_IMAGE_UNAVAILABLE;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 9 && standard_image_attempts == attempts + 5);
+        clock.monotonic_ms += 999;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 9 && standard_image_attempts == attempts + 5);
+        standard_image_failure = KATMED_IMAGE_BUSY;
+        ++clock.monotonic_ms;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 9 && standard_image_attempts == attempts + 6);
+        standard_image_failure = KATMED_IMAGE_OK;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 9 && standard_image_attempts == attempts + 7);
+        assert(last_presented_image == state.image_id);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 9 && standard_image_attempts == attempts + 7);
+        puts("UI retry: temporary standard fallback outage recovered without retrying a missing upload PASS");
+
+        selected++;
+        local_image_failure = KATMED_IMAGE_BUSY;
+        standard_image_failure = KATMED_IMAGE_UNAVAILABLE;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 10 && standard_image_attempts == attempts + 8);
+        state.alarm_active = false;
+        state.settings.rotation = ROTATION_NAME_ORDER;
+        local_image_failure = KATMED_IMAGE_OK;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(last_presented_image == selected && local_image_attempts == 11);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == 11 && standard_image_attempts == attempts + 8);
+        puts("UI retry: recovered upload cancels the pending standard fallback PASS");
     }
     lv_display_delete(display);
     lv_deinit();

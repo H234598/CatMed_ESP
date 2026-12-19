@@ -84,7 +84,7 @@ typedef struct {
     bool brightness_dragging, brightness_pending, brightness_syncing, slider_contact, lv_slider_contact;
     lv_obj_t *style_dialog, *style_title, *style_options[3];
     uint32_t image_target;
-    uint64_t image_retry_ms;
+    uint64_t image_retry_ms, fallback_image_retry_ms;
     bool image_requested;
     ImageRefreshRetry image_refresh_retry;
     Orientation image_orientation;
@@ -2909,6 +2909,11 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     lv_obj_set_hidden(ui.alarm_text, !state->alarm_active);
 }
 
+static bool image_storage_unavailable(KatmedImageStatus status)
+{
+    return status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY;
+}
+
 void ui_render(const AppState *state, const LocalSettings *local,
                UiView view, const ClockSample *clock)
 {
@@ -3052,22 +3057,30 @@ void ui_render(const AppState *state, const LocalSettings *local,
     const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
                            (!local_image ||
                             (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
+    bool show_standard_fallback = ui.fallback_image_retry_ms &&
+                                 clock->monotonic_ms >= ui.fallback_image_retry_ms;
     if (new_target || retry_due) {
         ui.image_retry_ms = 0;
+        ui.fallback_image_retry_ms = 0;
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
                                                          local->orientation);
         if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
             ui.image_refresh_retry = IMAGE_REFRESH_ARMED;
-        if (status != KATMED_IMAGE_OK && local_image)
-            katmed_images_present(ui.background, ui.fallback, state->image_id, local->orientation);
+        show_standard_fallback = status != KATMED_IMAGE_OK && local_image;
         /* Explicit storage outages can recover. Ambiguous local I/O errors
          * get one retry per selection because the upload could be corrupt. */
-        if (status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY ||
+        if (image_storage_unavailable(status) ||
             (local_image && new_target && status == KATMED_IMAGE_IO_ERROR))
             ui.image_retry_ms = clock->monotonic_ms + 1000;
         ui.image_target = image_id;
         ui.image_requested = true;
         ui.image_orientation = local->orientation;
+    }
+    if (show_standard_fallback) {
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, state->image_id,
+                                                         local->orientation);
+        ui.fallback_image_retry_ms = image_storage_unavailable(status)
+            ? clock->monotonic_ms + 1000 : 0;
     }
     UiNetworkStatus policy={0};
     if(ui.services.network_status)ui.services.network_status(ui.services.context,&policy);
