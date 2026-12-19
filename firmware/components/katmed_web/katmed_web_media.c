@@ -310,7 +310,8 @@ static esp_err_t image_upload(httpd_req_t *req)
     status = katmed_image_store_upload_commit(upload, &info);
     if (status != KATMED_IMAGE_OK) {
         (void)katmed_image_store_upload_abort(upload);
-        return store_error(req, status);
+        return store_error(req, status == KATMED_IMAGE_BAD_CATALOG
+                                ? KATMED_IMAGE_BAD_RANGE : status);
     }
     char body[128];
     (void)snprintf(body, sizeof(body), "{\"id\":%" PRIu32 ",\"bytes\":%" PRIu32

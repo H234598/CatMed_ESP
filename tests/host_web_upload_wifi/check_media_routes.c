@@ -186,9 +186,10 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
 {
     (void)upload;
     store.commit_count++;
-    if (!store.pending || store.pending_size != store.expected ||
-        store.pending_size < 2 || memcmp(store.pending_bytes, "OK", 2) != 0)
+    if (!store.pending || store.pending_size != store.expected)
         return KATMED_IMAGE_BAD_RANGE;
+    if (store.pending_size < 2 || memcmp(store.pending_bytes, "OK", 2) != 0)
+        return KATMED_IMAGE_BAD_CATALOG;
     if (store.image_count >= IMAGE_CAPACITY) return KATMED_IMAGE_NO_SPACE;
     FakeImage *image = &store.images[store.image_count++];
     image->info = (KatmedUserImageInfo){.id = ++store.next_id,
@@ -370,6 +371,7 @@ int main(void)
     req = request(HTTP_POST, "image/jpeg", NULL, "NO-new", SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "422 Unprocessable Content") == 0);
+    assert(strstr(req.response, "\"error\":\"invalid_image\""));
     assert(store.abort_count == 3);
     assert_old_image_preserved(&server);
 
