@@ -3039,20 +3039,21 @@ void ui_render(const AppState *state, const LocalSettings *local,
         : state->image_id;
     const bool new_target = !ui.image_requested || ui.image_target != image_id ||
                             ui.image_orientation != local->orientation;
+    const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
     const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
-                           !state->alarm_active && state->settings.rotation != ROTATION_OFF;
+                           (!local_image ||
+                            (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
     if (new_target || retry_due) {
         ui.image_retry_ms = 0;
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
                                                          local->orientation);
-        if (status != KATMED_IMAGE_OK && (image_id & KATMED_DISPLAY_LOCAL_IMAGE)) {
+        if (status != KATMED_IMAGE_OK && local_image)
             katmed_images_present(ui.background, ui.fallback, state->image_id, local->orientation);
-            /* An unavailable decoder open and a corrupt image can both
-             * report IO_ERROR. Retry that ambiguous status only once. */
-            if (status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY ||
-                (new_target && status == KATMED_IMAGE_IO_ERROR))
-                ui.image_retry_ms = clock->monotonic_ms + 1000;
-        }
+        /* Explicit storage outages can recover. Ambiguous local I/O errors
+         * get one retry per selection because the upload could be corrupt. */
+        if (status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY ||
+            (local_image && new_target && status == KATMED_IMAGE_IO_ERROR))
+            ui.image_retry_ms = clock->monotonic_ms + 1000;
         ui.image_target = image_id;
         ui.image_requested = true;
         ui.image_orientation = local->orientation;

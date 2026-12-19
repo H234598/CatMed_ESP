@@ -187,12 +187,17 @@ static unsigned image_orientations_seen;
 static unsigned local_image_attempts;
 static uint32_t last_presented_image;
 static KatmedImageStatus local_image_failure;
+static KatmedImageStatus standard_image_failure;
+static unsigned standard_image_attempts;
 KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback,
                                         uint32_t image_id, Orientation orientation)
 {
     if (image_id & KATMED_DISPLAY_LOCAL_IMAGE) {
         ++local_image_attempts;
         if (local_image_failure != KATMED_IMAGE_OK) return local_image_failure;
+    } else {
+        ++standard_image_attempts;
+        if (standard_image_failure != KATMED_IMAGE_OK) return standard_image_failure;
     }
     last_presented_image = image_id;
     assert(orientation >= ORIENTATION_0 && orientation <= ORIENTATION_270);
@@ -2258,6 +2263,37 @@ static int check_local_image_retry(void)
         ui_render(&state, &local, BACKGROUND, &clock);
         assert(last_presented_image == selected && local_image_attempts == 8);
         puts("UI retry: clear transient condition retried at cadence and paused by rotation off or alarm PASS");
+        selected = state.image_id;
+        state.alarm_active = true;
+        state.settings.rotation = ROTATION_OFF;
+        const unsigned attempts = standard_image_attempts;
+        standard_image_failure = KATMED_IMAGE_UNAVAILABLE;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 1);
+        standard_image_failure = KATMED_IMAGE_BUSY;
+        clock.monotonic_ms += 999;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 1);
+        ++clock.monotonic_ms;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 2);
+        standard_image_failure = KATMED_IMAGE_OK;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 3 && last_presented_image == selected);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 3);
+        puts("UI retry: standard background recovered during alarm with rotation off and stopped retrying PASS");
+
+        selected++;
+        standard_image_failure = KATMED_IMAGE_BAD_HASH;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 4);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(standard_image_attempts == attempts + 4);
+        puts("UI retry: invalid standard image is not retried PASS");
     }
     lv_display_delete(display);
     lv_deinit();
