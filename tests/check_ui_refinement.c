@@ -372,11 +372,18 @@ int UI_REFINEMENT_ENTRYPOINT(int argc,char **argv)
         lv_obj_t *send=lv_obj_get_parent(find_label(screen,"Senden"));
         lv_obj_update_layout(send);
         interaction_model.owns_token=true;interaction_model.grant_id=11;
-        refresh();
+        refresh();draw();
+        const unsigned idle_flushes=host.flush_calls;
+        refresh();draw();
+        assert(host.flush_calls==idle_flushes && "idle Morse screen must not flush again");
         ui_touch_sample(true,lv_obj_get_x(send)+lv_obj_get_width(send)/2,
                         lv_obj_get_y(send)+lv_obj_get_height(send)/2,true,700100);
         refresh();draw();
         assert(interaction_model.key_down&&host.frame[100*240+10]==0x867f);
+        const unsigned held_flushes=host.flush_calls;
+        refresh();draw();
+        assert(host.flush_calls==held_flushes && "held Morse transmission must not flush again");
+        puts("Morse display: idle and held transmission had zero redundant transfers");
         ui_touch_sample(false,0,0,false,700200); /* Cancel an interrupted held signal. */
         assert(interaction_inputs[interaction_input_count-1].kind==KATMED_INTERACTION_CANCEL);
         refresh();draw();assert(host.frame[100*240+10]!=0x867f);

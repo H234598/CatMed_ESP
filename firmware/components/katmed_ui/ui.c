@@ -2506,7 +2506,9 @@ static void update_interaction(uint64_t now)
         bool sending = ui.send_contact && ui.touch_down && ui.interaction.owns_token &&
             ui.interaction.key_down && ui.interaction.connected && ui.interaction.synchronized &&
             ui.interaction.menu_entry == ui.menu_entry && !ui.state.alarm_active && !kind;
-        lv_obj_set_style_bg_color(ui.page, lv_color_hex(sending ? 0x87cefa : 0x101c27), 0);
+        const lv_color_t color = lv_color_hex(sending ? 0x87cefa : 0x101c27);
+        if (!lv_color_eq(lv_obj_get_style_bg_color(ui.page, LV_PART_MAIN), color))
+            lv_obj_set_style_bg_color(ui.page, color, LV_PART_MAIN);
     }
     if (ui.notice) lv_obj_move_foreground(ui.notice);
     bool white = !ui.state.alarm_active && !ui.interaction.owns_token &&
