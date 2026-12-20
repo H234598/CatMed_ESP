@@ -1827,12 +1827,15 @@ void ui_appmaint_show_status(unsigned status)
 #endif
 
 /* Stable status rows avoid deleting/reallocating every label each second. */
-static lv_obj_t *status_label(uint32_t *next, const char *text, int width)
+static void status_label(uint32_t *next, const char *text, int width)
 {
     lv_obj_t *item = lv_obj_get_child(ui.status, (int32_t)(*next)++);
-    if (!item) return label(ui.status, text, width);
-    refresh_label_text(item, text);
-    return item;
+    if (item) {
+        refresh_label_text(item, text);
+        return;
+    }
+    item = label(ui.status, text, width);
+    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
 }
 
 static void update_status(void)
@@ -1843,8 +1846,7 @@ static void update_status(void)
     char date[64], line[128];
     if (ui.pairing_code[0]) {
         snprintf(line, sizeof(line), T("Web-Code: %s"), ui.pairing_code);
-        lv_obj_t *code = status_label(&next, line, text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(code, &katmed_font_12, 0);
+        status_label(&next, line, text_w);
     }
     ClockSample last = ui.state.last_confirmation;
     bool has_last = ui.state.has_last_confirmation;
@@ -1855,40 +1857,33 @@ static void update_status(void)
     else if (has_last) snprintf(date, sizeof(date), "%s", T("bestätigt, Uhrzeit unbekannt"));
     else snprintf(date, sizeof(date), "%s", T("nicht bekannt"));
     snprintf(line, sizeof(line), T("Letzte Gabe: %s"), date);
-    lv_obj_t *item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     char hours[32];
     format_hours(hours, sizeof(hours), ui.state.settings.image_seconds);
     snprintf(line, sizeof(line), T("Bilderabstand: %s Stunden"), hours);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     format_local(date, sizeof(date), ui.state.deadline.effective_utc);
     snprintf(line, sizeof(line), T("Nächster Alarm: %s"), date);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
-    item = status_label(&next, ui.clock.quality == CLOCK_SYNCHRONIZED ? T("Uhr: synchronisiert") :
+    status_label(&next, line, text_w);
+    status_label(&next, ui.clock.quality == CLOCK_SYNCHRONIZED ? T("Uhr: synchronisiert") :
           ui.clock.quality == CLOCK_HOLDOVER ? T("Uhr: Zeit nicht synchronisiert") :
                                                T("Uhrzeit nicht verfügbar"), text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     UiNetworkStatus network = {0};
     if (ui.services.network_status)
         ui.services.network_status(ui.services.context, &network);
-    item = status_label(&next, !ui.services.network_status ? T("WLAN: unbekannt") :
+    status_label(&next, !ui.services.network_status ? T("WLAN: unbekannt") :
                  !network.configured ? T("WLAN: nicht konfiguriert") :
                  network.connected ? T("WLAN: verbunden") : T("WLAN: getrennt"), text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     snprintf(line, sizeof(line), T("Gerätename: %s%s"),
              network.device_name[0] ? network.device_name : "KatmedESP",
              network.device_name_uncertain ? T(" (Zuweisung unbestätigt)") : "");
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     if (!ui.services.network_status) snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: unbekannt"));
     else if (!network.mesh_active) snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: inaktiv"));
     else if (network.mesh_channel >= 1 && network.mesh_channel <= 14)
         snprintf(line, sizeof(line), T("Mesh-Funkkanal: %u"), network.mesh_channel);
     else snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     const char *mesh_reason = (network.mesh_quality & 2u) ? T("Speicherfehler") :
         (network.mesh_quality & 1u) ? T("Speicher voll") :
         (network.mesh_quality & 8u) ? T("unvollständig") : T("Abgleich");
@@ -1898,64 +1893,52 @@ static void update_status(void)
         snprintf(line, sizeof(line), T("Mesh aktuell (inkl. Gerät): mindestens %u (%s)"),
                  network.mesh_current_count, (network.mesh_quality & 8u) ? T("unvollständig") : T("Wiederaufbau"));
     else snprintf(line, sizeof(line), T("Mesh aktuell (inkl. Gerät): %u"), network.mesh_current_count);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     if (!network.mesh_active) snprintf(line, sizeof(line), "%s", T("Mesh bisher erfasst (ab Einführung): inaktiv"));
     else if (!network.mesh_history_complete)
         snprintf(line, sizeof(line), T("Mesh bisher erfasst (ab Einführung): mindestens %u (%s)"),
                  network.mesh_history_count, mesh_reason);
     else snprintf(line, sizeof(line), T("Mesh bisher erfasst (ab Einführung): %u"), network.mesh_history_count);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "IP: %s", network.configured && network.connected && network.station_ip[0]
              ? network.station_ip : T("nicht verfügbar"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "Gateway: %s", network.configured && network.connected && network.gateway[0]
              ? network.gateway : T("nicht verfügbar"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "DNS-IP: %s", network.configured && network.connected && network.dns_ip[0]
              ? network.dns_ip : T("unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), T("Zeitserver-IP (letzter lokaler Sync): %s"),
              network.configured && network.connected && network.sync_server_ip[0]
              ? network.sync_server_ip : T("unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     if (network.configured && network.ap_ip[0]) {
         snprintf(line, sizeof(line), "AP-IP: %s", network.ap_ip);
-        item = status_label(&next, line, text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, line, text_w);
     }
     const uint8_t pending = ui.services.pending_count
         ? ui.services.pending_count(ui.services.context) : 0;
     if (ui.state.confirmation_pending_sync || pending != 0) {
-        item = status_label(&next, T("Bestätigung noch nicht synchronisiert"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Bestätigung noch nicht synchronisiert"), text_w);
     }
     if (ui.shared_pending) {
-        item = status_label(&next, T("Gemeinsame Änderung wird geprüft"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Gemeinsame Änderung wird geprüft"), text_w);
     }
     if (ui.shared_result_status != 0) {
-        item = status_label(&next, ui.shared_result_status > 0 ?
+        status_label(&next, ui.shared_result_status > 0 ?
                      T("Letzte gemeinsame Änderung übernommen") :
                      ui.shared_result_status == -2 ?
                      T("Letzte gemeinsame Änderung unbestätigt") :
                      T("Letzte gemeinsame Änderung abgelehnt"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     }
     if (ui.services.storage_ready && !ui.services.storage_ready(ui.services.context)) {
-        item = status_label(&next, T("Speicher: nicht verfügbar"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Speicher: nicht verfügbar"), text_w);
     }
     const bool divergent = ui.state.divergent ||
         (ui.services.durable_divergence && ui.services.durable_divergence(ui.services.context));
     if (divergent) {
-        item = status_label(&next, T("Gruppenzustand weicht ab"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Gruppenzustand weicht ab"), text_w);
     }
     const uint8_t conflicts = ui.services.conflict_count
         ? ui.services.conflict_count(ui.services.context) : 0;
@@ -1968,8 +1951,7 @@ static void update_status(void)
                  (unsigned long long)conflict.round.ordinal,
                  (unsigned long long)conflict.id.device,
                  (unsigned long long)conflict.id.sequence);
-        item=status_label(&next,line,text_w);
-        if (ui.height<200) lv_obj_set_style_text_font(item,&katmed_font_12,0);
+        status_label(&next,line,text_w);
         if (conflict.occurred_at.utc_valid) {
             format_local(date,sizeof(date),(UtcInstant){true,conflict.occurred_at.utc_ms});
             snprintf(line,sizeof(line),T("Ereigniszeit: %s (%s)"),date,
@@ -1980,8 +1962,7 @@ static void update_status(void)
                      (unsigned long long)conflict.occurred_at.domain,
                      (unsigned long long)conflict.occurred_at.monotonic_ms);
         }
-        item=status_label(&next,line,text_w);
-        if (ui.height<200) lv_obj_set_style_text_font(item,&katmed_font_12,0);
+        status_label(&next,line,text_w);
     }
     while (lv_obj_get_child_count(ui.status) > next)
         lv_obj_delete(lv_obj_get_child(ui.status, next));

@@ -282,6 +282,7 @@ static void network_status(void *context, UiNetworkStatus *status)
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     Host *host = lv_display_get_user_data(display);
+    ++host->flush_calls;
     int length = area->x2 - area->x1 + 1;
     for (int y = area->y1; y <= area->y2; ++y) {
         memcpy(host->frame + y * host->width + area->x1,
@@ -3396,9 +3397,14 @@ int main(int argc, char **argv)
     int32_t scroll_before = lv_obj_get_scroll_y(status_panel);
     const char *server_text = lv_label_get_text(server_label);
     uint32_t rows_before = lv_obj_get_child_count(status_panel);
+    const unsigned status_flushes = host.flush_calls;
     clock.monotonic_ms += 1000;
     ui_render(&state, &local, ui_current_view(), &clock);
     lv_obj_update_layout(screen);
+    lv_refr_now(display);
+    printf("Status idle refresh: %u panel transfers\n", host.flush_calls - status_flushes);
+    fflush(stdout);
+    assert(host.flush_calls == status_flushes && "unchanged status must not flush");
     assert(find_label(screen, "Zeitserver-IP (letzter lokaler Sync): 203.0.113.1") == server_label);
     assert(lv_label_get_text(server_label) == server_text);
     assert(lv_obj_get_child_count(status_panel) == rows_before);
@@ -3417,6 +3423,8 @@ int main(int argc, char **argv)
     assert(!find_label(screen, "Zeitserver-IP (letzter lokaler Sync): 203.0.113.1"));
     assert(find_label(screen, "DNS-IP: unbekannt"));
     assert(find_label(screen, "Zeitserver-IP (letzter lokaler Sync): unbekannt"));
+    lv_refr_now(display);
+    assert(host.flush_calls > status_flushes);
     host.network.mesh_channel = 0;
     clock.monotonic_ms += 1000;
     ui_render(&state, &local, ui_current_view(), &clock);
