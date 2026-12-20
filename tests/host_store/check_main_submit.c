@@ -1802,6 +1802,9 @@ static void test_owner_domain_completion(void)
     committed_length=0;start_offline_due_test();advance_to_real_due();
     UiRequest confirm={.kind=UI_REQUEST_CONFIRM,.guard_model=true,.expected_round=runtime.state.round,.expected_revision=runtime.state.revision};
     assert(execute_physical(confirm)==UI_SUBMIT_COMMITTED && !runtime.state.alarm_active && runtime.store.record.last_confirmation.valid && runtime.store.record.pending_count==0);
+    ClockSample confirmation;
+    assert(historical_confirmation(&runtime,&confirmation) &&
+           confirmation.utc_ms==store_active_confirmation(&runtime.store)->occurred_at.utc_ms);
     assert(execute_physical(confirm)==UI_SUBMIT_STALE);
     committed_length=0;initialize_offline_runtime();
     StoreProvision mesh={.configured=true,.network_mode=STORE_NETWORK_MESH_ONLY};
@@ -1836,6 +1839,12 @@ static void test_owner_snapshot(void)
 {
     committed_length=0;initialize_runtime();publish_ui_owner(&runtime);
     AppState state;LocalSettings local;ClockSample clock;
+    KatmedWebWifiRenderSnapshot wifi={0};
+    assert(!web_wifi_render_snapshot(&runtime,&wifi));
+    publish_render_owner(&runtime);
+    assert(web_wifi_render_snapshot(&runtime,&wifi) && wifi.recovery);
+    finish_render_owner();
+    assert(!web_wifi_render_snapshot(&runtime,&wifi));
     assert(read_ui_model(&runtime,&state,&local,&clock) && storage_ready(&runtime));
     const ClockStyle old=local.clock_style;
     LocalSettings wanted=runtime.local;wanted.clock_style=ANALOG;
@@ -1850,6 +1859,9 @@ static void test_owner_snapshot(void)
     fake_mesh_connected=false;fake_mesh_peer_recent=false;
     runtime.store.uncertain=true;
     assert(storage_ready(&runtime));publish_ui_owner(&runtime);assert(!storage_ready(&runtime));
+    publish_render_owner(&runtime);
+    assert(!web_wifi_render_snapshot(&runtime,&wifi));
+    finish_render_owner();
 #ifndef KATMED_TEST_PRE_COHERENCE
     printf("Published owner POD snapshots PASS; sizeof UI snapshot=%zu request=%zu response=%zu intent=%zu\n",sizeof(ui_owner_snapshot),sizeof(KatmedConfigRequest),sizeof(KatmedConfigResponse),sizeof(UiRequest));
 #endif

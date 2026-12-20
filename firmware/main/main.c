@@ -835,15 +835,14 @@ typedef struct {
     ClockSample clock, confirmation;
     UiConflict conflict[KATMED_STORE_CONFLICT_MAX];
     char setup_ssid[33], setup_password[17];
-    KatmedWebWifiRenderSnapshot wifi_render;
-    bool wifi_render_valid;
 } UiOwnerSnapshot;
 static UiOwnerSnapshot ui_owner_snapshot;
 static UiCertificateStatus ui_certificate_owner_snapshot;
+static KatmedWebWifiRenderSnapshot wifi_render_snapshot;
 static bool wifi_render_active;
 _Static_assert(KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES==KATMED_STORE_WIFI_PROFILE_MAX,
                "render WiFi view must match Store profile capacity");
-static void publish_ui_owner_state(Runtime *rt, bool entering_render)
+static bool publish_ui_owner(Runtime *rt)
 {
     UiOwnerSnapshot next={0};
     next.valid=rt!=NULL;
@@ -860,39 +859,16 @@ static void publish_ui_owner_state(Runtime *rt, bool entering_render)
                 next.pending=0;
                 next.ready=next.ready && rt->store.offline_status==STORE_OK;
             } else next.divergent=store_durable_divergent(&rt->store);
-            StoreRecovery recovery;
-            if(store_get_active_recovery(&rt->store,&recovery)==STORE_OK && recovery.has_last_confirmation){
-                next.has_confirmation=true;next.confirmation=recovery.last_confirmation;
+            if (next.ready) {
+                const StoreConfirmationHistory *last=store_active_confirmation(&rt->store);
+                next.has_confirmation=last->valid;
+                if (last->valid) next.confirmation=last->occurred_at;
             }
             uint8_t count=0;
             if(!rt->store.offline_active && store_conflict_count(&rt->store,&count)==STORE_OK) for(size_t i=0;i<count && i<KATMED_STORE_CONFLICT_MAX;++i){
                 StorePendingConfirm entry;
                 if(store_conflict_at(&rt->store,i,&entry)!=STORE_OK)break;
                 next.conflict[next.conflicts++]=(UiConflict){entry.id,entry.round,entry.occurred_at};
-            }
-            if (next.ready) {
-                KatmedWebWifiRenderSnapshot *wifi=&next.wifi_render;
-                wifi->configured=rt->store.record.provision.configured;
-                wifi->recovery=!rt->store.uncertain;
-                wifi->limit=store_wifi_profile_limit();
-                wifi->count=rt->store.record.wifi_profile_count;
-                next.wifi_render_valid=wifi->limit==KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES &&
-                    wifi->count<=wifi->limit;
-                for (size_t i=0;next.wifi_render_valid && i<wifi->count;++i) {
-                    const StoreWifiProfile *source=&rt->store.record.wifi_profiles[i];
-                    KatmedWebWifiProfileView *view=&wifi->profiles[i];
-                    if (!source->id || !source->priority || source->ssid_length==0 ||
-                        source->ssid_length>sizeof(source->ssid)) {
-                        next.wifi_render_valid=false;
-                        break;
-                    }
-                    view->id=source->id;
-                    view->priority=source->priority;
-                    view->secured=source->secured;
-                    memcpy(view->ssid,source->ssid,source->ssid_length);
-                }
-                if (!next.wifi_render_valid)
-                    next.wifi_render=(KatmedWebWifiRenderSnapshot){0};
             }
         }
         if(next.mesh_started){
@@ -903,11 +879,39 @@ static void publish_ui_owner_state(Runtime *rt, bool entering_render)
     }
     DISPLAY_MB_LOCK(&display_mailbox);
     ui_owner_snapshot=next;
-    if (entering_render) wifi_render_active=true;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    return next.ready;
+}
+
+static void publish_render_owner(Runtime *rt)
+{
+    bool valid=publish_ui_owner(rt);
+    KatmedWebWifiRenderSnapshot wifi={0};
+    if (valid) {
+        wifi.configured=rt->store.record.provision.configured;
+        wifi.recovery=true;
+        wifi.limit=store_wifi_profile_limit();
+        wifi.count=rt->store.record.wifi_profile_count;
+        valid=wifi.limit==KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES && wifi.count<=wifi.limit;
+        for (size_t i=0;valid && i<wifi.count;++i) {
+            const StoreWifiProfile *source=&rt->store.record.wifi_profiles[i];
+            KatmedWebWifiProfileView *view=&wifi.profiles[i];
+            if (!source->id || !source->priority || source->ssid_length==0 ||
+                source->ssid_length>sizeof(source->ssid)) {
+                valid=false;
+                break;
+            }
+            view->id=source->id;
+            view->priority=source->priority;
+            view->secured=source->secured;
+            memcpy(view->ssid,source->ssid,source->ssid_length);
+        }
+    }
+    DISPLAY_MB_LOCK(&display_mailbox);
+    if (valid) wifi_render_snapshot=wifi;
+    wifi_render_active=valid;
     DISPLAY_MB_UNLOCK(&display_mailbox);
 }
-static void publish_ui_owner(Runtime *rt) { publish_ui_owner_state(rt,false); }
-static void publish_render_owner(Runtime *rt) { publish_ui_owner_state(rt,true); }
 static void finish_render_owner(void)
 {
     DISPLAY_MB_LOCK(&display_mailbox);
@@ -2017,8 +2021,8 @@ static bool web_wifi_render_snapshot(void *context,
 {
     if (!context || !out) return false;
     DISPLAY_MB_LOCK(&display_mailbox);
-    const bool valid=wifi_render_active && ui_owner_snapshot.wifi_render_valid;
-    if (valid) *out=ui_owner_snapshot.wifi_render;
+    const bool valid=wifi_render_active;
+    if (valid) *out=wifi_render_snapshot;
     DISPLAY_MB_UNLOCK(&display_mailbox);
     return valid;
 }

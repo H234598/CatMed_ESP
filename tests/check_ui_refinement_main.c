@@ -7,6 +7,7 @@ void refinement_init(const uint8_t *catalog, uint32_t count)
 {
     committed_length=0; fail_commit=false; writes=0; fake_microseconds=1000000;
     memset(&runtime,0,sizeof(runtime));
+    runtime.backlight_applied=true;
     StoreRecovery recovery={0};
     StoreBackend backend={NULL,test_read,test_write};
     assert(store_open(&runtime.store,backend,UINT64_C(0xAC276E46BC2C),catalog,count,&recovery)==STORE_OK);
