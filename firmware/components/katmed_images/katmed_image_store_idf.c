@@ -645,6 +645,15 @@ KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
     return status;
 }
 
+uint32_t katmed_image_store_free_bytes(void)
+{
+    if (!enter_store()) return 0u;
+    KatmedImageStoreStats stats;
+    KatmedImageStatus status = storage_totals_locked(&stats);
+    leave_store();
+    return status == KATMED_IMAGE_OK ? stats.free_bytes : 0u;
+}
+
 KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
                                          size_t capacity, size_t *count,
                                          KatmedImageStoreStats *stats)

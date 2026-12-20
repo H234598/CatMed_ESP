@@ -119,9 +119,7 @@ static FILE *begin_render_cache(const KatmedImageSelection *selection)
         return NULL;
     render_cache_bytes = sizeof(lv_image_header_t) + (uint32_t)selection->width * selection->height * 3u;
 #ifdef ESP_PLATFORM
-    KatmedImageStoreStats stats;
-    if(katmed_image_store_stats(&stats) != KATMED_IMAGE_OK ||
-       stats.free_bytes < render_cache_bytes + 8192u) return NULL;
+    if(katmed_image_store_free_bytes() < render_cache_bytes + 8192u) return NULL;
     strcpy(render_cache_file, "/katmed/.render-cache.bin");
     FILE *file = fopen(render_cache_file, "wb+");
 #else

@@ -204,7 +204,12 @@ static void check_paged_inventory(void)
     KatmedUserImageInfo items[KATMED_IMAGE_STORE_PAGE_MAX];
     KatmedImageStoreStats stats;
     size_t count = 1;
+    directory_reads = 0;
     fail_directory_close = true;
+    assert(katmed_image_store_free_bytes()==total_bytes-used_bytes);
+    assert(directory_reads==0);
+    assert(fail_directory_close);
+    puts("Render-cache space check opens no directory with 34 uploaded images");
     assert(katmed_image_store_page(0, items, KATMED_IMAGE_STORE_PAGE_MAX,
                                    &count, &stats)==KATMED_IMAGE_IO_ERROR);
     assert(!fail_directory_close && count==0);
@@ -316,6 +321,7 @@ int main(int argc, char **argv)
     assert(katmed_image_store_list(1,&again)==KATMED_IMAGE_NOT_FOUND);
     const uint32_t before_lock_failure=katmed_image_store_local_generation();
     fail_mutex=true;
+    assert(katmed_image_store_free_bytes()==0);
     assert(katmed_image_store_remove(0)==KATMED_IMAGE_BAD_ID);
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_UNAVAILABLE);
     assert(katmed_image_store_get(0,&again)==KATMED_IMAGE_BAD_ID);
