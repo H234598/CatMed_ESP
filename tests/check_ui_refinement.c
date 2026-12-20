@@ -249,8 +249,12 @@ int UI_REFINEMENT_ENTRYPOINT(int argc,char **argv)
          * layout-dependent allocation slack in LVGL's retained source string.
          * Keep both live-count and payload checks strict across the following
          * 150 callbacks / 50 decodes. */
-        assert(refinement_image((150u/3u)%katmed_images_count())==APP_OK);refresh();draw();
+        assert(refinement_image((150u/3u)%katmed_images_count())==APP_OK);
+        now=refinement_clock();
+        ui_render(refinement_state(),refinement_local(),BACKGROUND,&now);draw();
+        ui_render(refinement_state(),refinement_local(),SETTINGS,&now);draw();
         lv_mem_monitor_t before,after;lv_mem_monitor(&before);
+        unsigned real_decodes=0;
         for(unsigned i=0;i<150;++i) {
             click_label(screen,i%3==0?"Zufall":i%3==1?"Aus":"Nach Namen");
             refresh();draw();
@@ -258,13 +262,23 @@ int UI_REFINEMENT_ENTRYPOINT(int argc,char **argv)
             assert(refinement_state()->deadline.effective_utc.ms==deadline);
             assert(!refinement_state()->alarm_active);
             if(i%3==2) {
+                const uint64_t before_selection=reads;
                 assert(refinement_image((i/3+1)%katmed_images_count())==APP_OK);
                 refresh();draw();
-                assert(katmed_images_last_error()==KATMED_IMAGE_OK);
+                assert(reads==before_selection && "opaque settings must not read the image pack");
+                now=refinement_clock();
+                ui_render(refinement_state(),refinement_local(),BACKGROUND,&now);draw();
+                const KatmedImageTimingSample timing=katmed_images_jpeg_decode_timing();
+                assert(reads>before_selection && timing.status==KATMED_IMAGE_OK &&
+                       timing.decoded_areas>0 && katmed_images_last_error()==KATMED_IMAGE_OK);
+                ++real_decodes;
+                ui_render(refinement_state(),refinement_local(),SETTINGS,&now);draw();
             }
         }
         lv_mem_monitor(&after);
-        printf("original_catalog_count=%u random_callbacks=150 real_decodes=50 free_before=%zu free_after=%zu reads=%llu\n",katmed_images_count(),before.free_size,after.free_size,(unsigned long long)reads);
+        assert(real_decodes==50);
+        printf("original_catalog_count=%u random_callbacks=150 real_decodes=%u free_before=%zu free_after=%zu reads=%llu\n",
+               katmed_images_count(),real_decodes,before.free_size,after.free_size,(unsigned long long)reads);
         printf("heap_counts before_free=%zu after_free=%zu before_used=%zu after_used=%zu\n",before.free_cnt,after.free_cnt,before.used_cnt,after.used_cnt);fflush(stdout);
         /* LVGL builtin TLSF: each free-block header consumes sizeof(size_t).
          * Equal live allocation count plus equal free payload+headers proves
