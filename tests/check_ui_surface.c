@@ -1074,6 +1074,15 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     assert(find_slider(screen) && host.submit_calls==calls);
     assert(lv_slider_get_min_value(find_slider(screen))==1 && lv_slider_get_max_value(find_slider(screen))==100);
     assert(lv_slider_get_value(find_slider(screen))==37 && find_label(screen,"37%"));
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    lv_obj_t *brightness_text = find_label(screen, "37%");
+    surface_fail_next_malloc = true;
+    lv_label_set_text(brightness_text, "failed allocation");
+    assert(!surface_fail_next_malloc && !lv_label_get_text(brightness_text));
+    ui_render(&option_model, &option_local, SETTINGS, &option_clock);
+    assert(find_label(screen, "37%") == brightness_text);
+    puts("Brightness label recovered after temporary LVGL allocation failure");
+#endif
     uint16_t panel_buffer[320 * 16];
     lv_display_t *display = lv_display_get_default();
     lv_display_set_user_data(display, &host);
@@ -1133,6 +1142,14 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     host.night_copy = (KatmedNightCopyStatus){.local_saved=true, .finished=true};
     ui_render(&option_model,&option_local,SETTINGS,&option_clock);
     assert(find_label(screen,"Mesh result still unknown"));
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    lv_obj_t *night_text = find_label(screen, "Mesh result still unknown");
+    surface_fail_next_malloc = true;
+    lv_label_set_text(night_text, "failed allocation");
+    assert(!surface_fail_next_malloc && !lv_label_get_text(night_text));
+    ui_render(&option_model, &option_local, SETTINGS, &option_clock);
+    assert(find_label(screen, "Mesh result still unknown") == night_text);
+#endif
     click_label(screen,"Night starts HH:MM");calls=host.submit_calls;
     host.display_percent=(uint8_t)queued.value.display_value;ui_deferred_result(&queued,UI_SUBMIT_COMMITTED);
     assert(find_label(screen,"Night time HH:MM") && host.submit_calls==calls);

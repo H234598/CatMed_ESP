@@ -186,6 +186,15 @@ static void cancel_brightness_preview(void)
     if(ui.services.brightness_preview)ui.services.brightness_preview(ui.services.context,0);
     ui.brightness_dragging=false;
 }
+
+static void refresh_label_text(lv_obj_t *label, const char *text)
+{
+    if (!label) return;
+    const char *shown = lv_label_get_text(label);
+    if (!shown || strcmp(shown, text) != 0)
+        lv_label_set_text(label, text);
+}
+
 static void sync_brightness_slider(void)
 {
     if(!ui.brightness_slider || ui.brightness_dragging || ui.brightness_pending)return;
@@ -195,8 +204,7 @@ static void sync_brightness_slider(void)
     ui.brightness_syncing=false;
     char percent[sizeof("100%")];
     snprintf(percent,sizeof(percent),"%u%%",value);
-    if(strcmp(lv_label_get_text(ui.brightness_percent),percent)!=0)
-        lv_label_set_text(ui.brightness_percent,percent);
+    refresh_label_text(ui.brightness_percent, percent);
 }
 static bool display_time_edit(void){return ui.edit==EDIT_NIGHT_START || ui.edit==EDIT_NIGHT_END;}
 static BlinkMetricsState blink_metrics;
@@ -1375,7 +1383,7 @@ static void update_night_status(void)
     if(ui.night_toggle){const KatmedDisplaySettings d=display_values();
         const char *text=d.night_enabled?T("Nachtmodus ausschalten"):T("Nachtmodus einschalten");
         lv_obj_t *label=lv_obj_get_child(ui.night_toggle,0);
-        if(label && strcmp(lv_label_get_text(label),text)!=0)lv_label_set_text(label,text);
+        refresh_label_text(label, text);
     }
     KatmedNightCopyStatus status={0};
     if(ui.services.night_copy_status)ui.services.night_copy_status(ui.services.context,&status);
@@ -1387,7 +1395,7 @@ static void update_night_status(void)
         T("Mesh: %u/%u bestätigt, %u abgelehnt, %u offen"),
         status.acknowledged,status.expected,status.rejected,
         status.expected-status.acknowledged-status.rejected);
-    if(strcmp(lv_label_get_text(ui.night_status),text)!=0)lv_label_set_text(ui.night_status,text);
+    refresh_label_text(ui.night_status, text);
 }
 
 static const lv_font_t *reset_caption_font(bool small)
@@ -1823,8 +1831,7 @@ static lv_obj_t *status_label(uint32_t *next, const char *text, int width)
 {
     lv_obj_t *item = lv_obj_get_child(ui.status, (int32_t)(*next)++);
     if (!item) return label(ui.status, text, width);
-    if (strcmp(lv_label_get_text(item), text) != 0)
-        lv_label_set_text(item, text);
+    refresh_label_text(item, text);
     return item;
 }
 
@@ -2352,8 +2359,7 @@ static void update_interaction(uint64_t now)
             ui.interaction.mode == KATMED_INTERACTION_REQUESTING ? T("Anfrage läuft") :
             ui.interaction.sender_finished ? T("Absender ist fertig") :
             ui.interaction.can_request ? T("Bereit zum Senden") : T("Anderes Gerät sendet");
-        if (strcmp(lv_label_get_text(ui.interaction_title), text))
-            lv_label_set_text(ui.interaction_title, text);
+        refresh_label_text(ui.interaction_title, text);
     }
     if (ui.rx_authority != ui.interaction.authority_id ||
         ui.rx_generation != ui.interaction.authority_generation) {
