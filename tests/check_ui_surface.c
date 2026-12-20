@@ -1075,8 +1075,10 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     for(unsigned angle=0;angle<4;++angle){
         option_local.orientation=(Orientation)angle;
         ui_render(&option_model,&option_local,SETTINGS,&option_clock);
+        ui_render(&option_model,&option_local,BACKGROUND,&option_clock);
     }
     assert(image_orientations_seen==15u);
+    ui_render(&option_model,&option_local,SETTINGS,&option_clock);
     settings_parent();click_label(screen,"Languages");
     char arabic_name[80];lv_text_ap_proc("العربية",arabic_name);
     assert(find_label(screen,arabic_name)); // native shaping is required even under English UI
@@ -2364,6 +2366,24 @@ static int check_local_image_retry(void)
         ui_render(&state, &local, BACKGROUND, &clock);
         assert(local_image_attempts == 11 && standard_image_attempts == attempts + 8);
         puts("UI retry: recovered upload cancels the pending standard fallback PASS");
+
+        ++selected;
+        ui_render(&state, &local, SETTINGS, &clock);
+        assert(local_image_attempts == 11 && "opaque settings must not load a background");
+        ++selected;
+        ui_render(&state, &local, UI_VIEW_STATUS, &clock);
+        assert(local_image_attempts == 11);
+        ui_render(&state, &local, UI_VIEW_PLACEHOLDER, &clock);
+        assert(local_image_attempts == 12 && last_presented_image == selected);
+        ui_render(&state, &local, SETTINGS, &clock);
+        ++selected;
+        ui_render(&state, &local, SETTINGS, &clock);
+        assert(local_image_attempts == 12);
+        state.alarm_active = true;
+        ui_render(&state, &local, SETTINGS, &clock);
+        assert(ui_current_view() == ALARM && local_image_attempts == 13 &&
+               last_presented_image == selected);
+        puts("UI background: opaque menus skip loads, emergency tile and alarm paint the latest image PASS");
     }
     lv_display_delete(display);
     lv_deinit();

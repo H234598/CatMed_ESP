@@ -2920,6 +2920,52 @@ static bool image_storage_unavailable(KatmedImageStatus status)
     return status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY;
 }
 
+static void update_background_image(const AppState *state, const LocalSettings *local,
+                                    const ClockSample *clock)
+{
+    const uint32_t image_id = ui.services.display_image
+        ? ui.services.display_image(ui.services.context, state->image_id)
+        : state->image_id;
+    const bool new_target = !ui.image_requested || ui.image_target != image_id ||
+                            ui.image_orientation != local->orientation;
+    const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
+    if (new_target) ui.image_refresh_retry = IMAGE_REFRESH_UNARMED;
+    else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED && lv_obj_is_hidden(ui.background)) {
+        /* After a successful presentation, only a decoder refresh failure
+         * hides this object. Try rebuilding the source once for this selection. */
+        ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
+        ui.image_retry_ms = clock->monotonic_ms + 1000;
+    }
+    const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
+                           (!local_image ||
+                            (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
+    bool show_standard_fallback = ui.fallback_image_retry_ms &&
+                                 clock->monotonic_ms >= ui.fallback_image_retry_ms;
+    if (new_target || retry_due) {
+        ui.image_retry_ms = 0;
+        ui.fallback_image_retry_ms = 0;
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
+                                                         local->orientation);
+        if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
+            ui.image_refresh_retry = IMAGE_REFRESH_ARMED;
+        show_standard_fallback = status != KATMED_IMAGE_OK && local_image;
+        /* Explicit storage outages can recover. Ambiguous local I/O errors
+         * get one retry per selection because the upload could be corrupt. */
+        if (image_storage_unavailable(status) ||
+            (local_image && new_target && status == KATMED_IMAGE_IO_ERROR))
+            ui.image_retry_ms = clock->monotonic_ms + 1000;
+        ui.image_target = image_id;
+        ui.image_requested = true;
+        ui.image_orientation = local->orientation;
+    }
+    if (show_standard_fallback) {
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, state->image_id,
+                                                         local->orientation);
+        ui.fallback_image_retry_ms = image_storage_unavailable(status)
+            ? clock->monotonic_ms + 1000 : 0;
+    }
+}
+
 void ui_render(const AppState *state, const LocalSettings *local,
                UiView view, const ClockSample *clock)
 {
@@ -3047,47 +3093,6 @@ void ui_render(const AppState *state, const LocalSettings *local,
         build_settings();
     sync_settings_options();
     update_night_status();
-    const uint32_t image_id = ui.services.display_image
-        ? ui.services.display_image(ui.services.context, state->image_id)
-        : state->image_id;
-    const bool new_target = !ui.image_requested || ui.image_target != image_id ||
-                            ui.image_orientation != local->orientation;
-    const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
-    if (new_target) ui.image_refresh_retry = IMAGE_REFRESH_UNARMED;
-    else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED && lv_obj_is_hidden(ui.background)) {
-        /* After a successful presentation, only a decoder refresh failure
-         * hides this object. Try rebuilding the source once for this selection. */
-        ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
-        ui.image_retry_ms = clock->monotonic_ms + 1000;
-    }
-    const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
-                           (!local_image ||
-                            (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
-    bool show_standard_fallback = ui.fallback_image_retry_ms &&
-                                 clock->monotonic_ms >= ui.fallback_image_retry_ms;
-    if (new_target || retry_due) {
-        ui.image_retry_ms = 0;
-        ui.fallback_image_retry_ms = 0;
-        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
-                                                         local->orientation);
-        if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
-            ui.image_refresh_retry = IMAGE_REFRESH_ARMED;
-        show_standard_fallback = status != KATMED_IMAGE_OK && local_image;
-        /* Explicit storage outages can recover. Ambiguous local I/O errors
-         * get one retry per selection because the upload could be corrupt. */
-        if (image_storage_unavailable(status) ||
-            (local_image && new_target && status == KATMED_IMAGE_IO_ERROR))
-            ui.image_retry_ms = clock->monotonic_ms + 1000;
-        ui.image_target = image_id;
-        ui.image_requested = true;
-        ui.image_orientation = local->orientation;
-    }
-    if (show_standard_fallback) {
-        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, state->image_id,
-                                                         local->orientation);
-        ui.fallback_image_retry_ms = image_storage_unavailable(status)
-            ? clock->monotonic_ms + 1000 : 0;
-    }
     if(!ui.manual_clock_prompted && !state->alarm_active && !ui.keypad &&
        ui.services.manual_clock_required && ui.services.manual_clock_required(ui.services.context)) {
         ui.manual_clock_prompted = true;
@@ -3097,6 +3102,12 @@ void ui_render(const AppState *state, const LocalSettings *local,
         ui.grid = (UiGrid){1, 2};
         open_edit(EDIT_SYSTEM_TIME);
     }
+    const bool background_covered =
+        (ui.view == SETTINGS && (ui.settings || ui.keypad || ui.reset_dialog)) ||
+        (ui.view == UI_VIEW_STATUS && ui.status) ||
+        (ui.view == UI_VIEW_INTERACTION && ui.page) ||
+        (ui.view == MORSE && ui.morse_layer && ui.morse.active);
+    if (!background_covered) update_background_image(state, local, clock);
     if (ui.clock_view) {
         /* Analog seconds need a real UTC second update; digital labels remain minute based. */
         int64_t clock_tick = clock->utc_valid ? clock->utc_ms /
