@@ -6,6 +6,11 @@ bool board_orientation_update(BoardOrientationPolicy *s, bool ok,
     int16_t x, int16_t y, int16_t z, uint64_t now)
 {
     if (!s) return false;
+    if (now < s->last_sample_ms || now - s->last_sample_ms > BOARD_ORIENTATION_MAX_GAP_MS) {
+        s->pending=false;
+        s->valid=false;
+    }
+    s->last_sample_ms=now;
     const int32_t ax=magnitude(x), ay=magnitude(y), az=magnitude(z);
     const int32_t major=ax>ay ? ax : ay, minor=ax>ay ? ay : ax;
     /* Require a near-upright device, a decisive axis and plausible gravity.
@@ -24,7 +29,7 @@ bool board_orientation_update(BoardOrientationPolicy *s, bool ok,
     const Orientation pose=ay>ax ? (y>0 ? ORIENTATION_180 : ORIENTATION_0) :
                                   (x>0 ? ORIENTATION_270 : ORIENTATION_90);
     if (s->valid && pose==s->accepted) { s->pending=false; return false; }
-    if (!s->pending || pose!=s->candidate || now<s->since_ms) {
+    if (!s->pending || pose!=s->candidate) {
         s->candidate=pose; s->since_ms=now; s->pending=true; return false;
     }
     if (now-s->since_ms<400) return false;

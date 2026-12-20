@@ -20,6 +20,10 @@ static unsigned imu_fault, imu_writes, imu_removed;
 static int64_t fake_time=100000;
 static int16_t imu_x,imu_y=8192,imu_z;
 int64_t esp_timer_get_time(void) {return fake_time;}
+static void sample_orientation_at(uint64_t ms) {
+ fake_time=(int64_t)ms*1000;
+ poll_orientation(ms);
+}
 int i2c_new_master_bus(const i2c_master_bus_config_t *c,i2c_master_bus_handle_t *out)
 {assert(c->sda_io_num==18 && c->scl_io_num==19);*out=(void*)1;return init_fault==1?-2:ESP_OK;}
 int i2c_master_bus_add_device(i2c_master_bus_handle_t b,const i2c_device_config_t *c,i2c_master_dev_handle_t *out)
@@ -57,17 +61,22 @@ int main(void) {
  for(imu_fault=1;imu_fault<=4;++imu_fault){init_orientation();assert(!imu_dev);Orientation pose;assert(!board_auto_orientation(&pose));}
  imu_fault=0;imu_writes=0;init_orientation();assert(imu_dev && imu_writes==4);
  Orientation pose=ORIENTATION_270;assert(!board_auto_orientation(&pose));
- for(unsigned i=1;i<=5;++i)poll_orientation(i*100);
+ for(unsigned i=1;i<=5;++i)sample_orientation_at(i*100);
  assert(board_auto_orientation(&pose) && pose==ORIENTATION_180);
  imu_x=-8192;imu_y=0;
- poll_orientation(600);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_180);
- for(unsigned i=7;i<=10;++i)poll_orientation(i*100);
+ sample_orientation_at(600);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_180);
+ for(unsigned i=7;i<=10;++i)sample_orientation_at(i*100);
  assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
- imu_fault=1;poll_orientation(1100);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
- imu_fault=0;imu_x=0;imu_z=8192;poll_orientation(1200);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ imu_fault=1;sample_orientation_at(1100);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ imu_fault=0;imu_x=0;imu_z=8192;sample_orientation_at(1200);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
  imu_z=0;imu_x=-8192;
- for(unsigned i=13;i<=16;++i){poll_orientation(i*100);assert(!board_auto_orientation(&pose));}
- poll_orientation(1700);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ for(unsigned i=13;i<=16;++i){sample_orientation_at(i*100);assert(!board_auto_orientation(&pose));}
+ sample_orientation_at(1700);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ fake_time=1950000;assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ fake_time=1951000;assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ for(unsigned i=20;i<=23;++i){sample_orientation_at(i*100);assert(!board_auto_orientation(&pose));}
+ sample_orientation_at(2400);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ fake_time=100000;
 
  BoardTouchDiagnostics s=board_touch_diagnostics();assert(!s.init && !s.probe && !s.sequence && !s.transfer && !s.sample);
  for(init_fault=1;init_fault<=4;++init_fault) {
