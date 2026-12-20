@@ -8,6 +8,9 @@
 #include "katmed_i18n.h"
 #include "katmed_images.h"
 #include "katmed_morse.h"
+#if LV_USE_ARABIC_PERSIAN_CHARS
+#include "src/misc/lv_text_ap.h"
+#endif
 #define T(source) katmed_i18n_text(source)
 #ifdef ESP_PLATFORM
 #include "katmed_private_ui_profile.h"
@@ -191,8 +194,18 @@ static void refresh_label_text(lv_obj_t *label, const char *text)
 {
     if (!label) return;
     const char *shown = lv_label_get_text(label);
-    if (!shown || strcmp(shown, text) != 0)
-        lv_label_set_text(label, text);
+    if (shown && strcmp(shown, text) == 0) return;
+#if LV_USE_ARABIC_PERSIAN_CHARS
+    if (shown && shown[0] && katmed_i18n_selected() == KATMED_LANG_AR) {
+        /* Compare against the same shaped text LVGL stores in its label. */
+        char shaped[272];
+        if (lv_text_ap_strlen(text) < sizeof(shaped)) {
+            lv_text_ap_proc(text, shaped);
+            if (strcmp(shown, shaped) == 0) return;
+        }
+    }
+#endif
+    lv_label_set_text(label, text);
 }
 
 static void sync_brightness_slider(void)

@@ -3655,6 +3655,17 @@ int main(int argc, char **argv)
         lv_refr_now(display);
         snprintf(name, sizeof(name), "%s-i18n-%s", prefix, suffix[i]);
         snapshot(&host, dir, name);
+        if (languages[i] == KATMED_LANG_AR) {
+            ui_render(&state, &local, UI_VIEW_STATUS, &clock);
+            lv_refr_now(display);
+            const unsigned idle_flushes = host.flush_calls;
+            clock.monotonic_ms += 1000;
+            ui_render(&state, &local, UI_VIEW_STATUS, &clock);
+            lv_refr_now(display);
+            printf("Arabic status idle refresh: %u panel transfers\n", host.flush_calls - idle_flushes);
+            fflush(stdout);
+            assert(host.flush_calls == idle_flushes && "unchanged Arabic status must not flush");
+        }
     }
     katmed_i18n_select(KATMED_LANG_EN);
     clock.monotonic_ms+=1000;ui_render(&state,&local,SETTINGS,&clock);
