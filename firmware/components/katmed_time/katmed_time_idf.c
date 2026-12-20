@@ -22,21 +22,26 @@ static QueueHandle_t s_observations;
 static KatmedTime *s_owner;
 static atomic_bool s_running;
 static char s_server[64];
-static uint32_t s_ip_generation;
+static atomic_uint_least32_t s_ip_generation;
 static esp_err_t s_start_error;
 static int64_t s_start_failed_at_us;
 static atomic_uint_least32_t s_sync_server_ipv4;
 
-uint32_t katmed_time_idf_sync_server_ipv4(void)
+uint32_t katmed_time_idf_sync_server_ipv4(uint32_t ip_generation)
 {
-    return atomic_load_explicit(&s_running, memory_order_acquire)
-        ? atomic_load_explicit(&s_sync_server_ipv4, memory_order_relaxed) : 0;
+    if (!ip_generation || !atomic_load_explicit(&s_running, memory_order_acquire) ||
+        atomic_load_explicit(&s_ip_generation, memory_order_acquire) != ip_generation)
+        return 0;
+    const uint32_t address = atomic_load_explicit(&s_sync_server_ipv4, memory_order_acquire);
+    /* A newer source publication also makes its generation visible here. */
+    return atomic_load_explicit(&s_ip_generation, memory_order_relaxed) == ip_generation &&
+        atomic_load_explicit(&s_running, memory_order_acquire) ? address : 0;
 }
 
 void katmed_time_idf_commit_sync_source(uint32_t server_ipv4)
 {
     if (atomic_load_explicit(&s_running, memory_order_acquire))
-        atomic_store_explicit(&s_sync_server_ipv4, server_ipv4, memory_order_relaxed);
+        atomic_store_explicit(&s_sync_server_ipv4, server_ipv4, memory_order_release);
 }
 
 static void on_sntp_sync(struct timeval *tv)
@@ -106,7 +111,7 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_g
     }
     if (!valid_server(ntp_server, length)) return ESP_ERR_INVALID_ARG;
     const bool running = atomic_load_explicit(&s_running, memory_order_acquire);
-    const bool same_config = s_ip_generation == ip_generation &&
+    const bool same_config = atomic_load_explicit(&s_ip_generation, memory_order_relaxed) == ip_generation &&
         strlen(s_server) == length && memcmp(s_server, ntp_server, length) == 0;
     if (same_config && running) return ESP_OK;
     if (same_config && s_start_error != ESP_OK) {
@@ -117,14 +122,14 @@ esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_g
     }
     if (running) stop_client();
 
-    s_ip_generation = ip_generation;
+    atomic_store_explicit(&s_sync_server_ipv4, 0, memory_order_relaxed);
+    atomic_store_explicit(&s_ip_generation, ip_generation, memory_order_release);
     memcpy(s_server, ntp_server, length);
     s_server[length] = 0;
     if (!s_observations) {
         s_observations = xQueueCreate(1, sizeof(SntpObservation));
         if (!s_observations) return remember_start_failure(ESP_ERR_NO_MEM);
     }
-    atomic_store_explicit(&s_sync_server_ipv4, 0, memory_order_relaxed);
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(s_server);
     config.start = false;
     config.wait_for_sync = false;

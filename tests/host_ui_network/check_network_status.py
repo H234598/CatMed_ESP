@@ -32,6 +32,8 @@ static void katmed_mesh_device_name(char *out,size_t cap,bool *assigned,bool *un
     ++name_reads;snprintf(out,cap,"%s",confirmed_name);*assigned=strcmp(confirmed_name,"KatmedESP")!=0;*uncertain=name_uncertain;
 }
 static bool fail_dns, unknown_dns, ipv6_dns, disconnect_dns;
+static bool reconnect_on_dns;
+static uint32_t station_generation=1, server_generation=1;
 static unsigned sync_server=0x017100CB;
 typedef struct {unsigned short current,history; unsigned char quality; bool active,current_valid,history_complete;} KatmedMeshCounts;
 /* Real publisher/Store execution is covered by the Main harness. This boundary
@@ -39,7 +41,10 @@ typedef struct {unsigned short current,history; unsigned char quality; bool acti
 #define DISPLAY_MB_LOCK(m) ((void)0)
 #define DISPLAY_MB_UNLOCK(m) ((void)0)
 static struct {bool valid,configured,setup_open,setup_dismissed,manual_clock_required,mesh_started,mesh_active;uint8_t mesh_channel;KatmedMeshCounts mesh_counts;struct {bool utc_valid;} clock;char setup_ssid[33],setup_password[17];} ui_owner_snapshot;
-static unsigned katmed_time_idf_sync_server_ipv4(void) {return sync_server;}
+static uint32_t katmed_mesh_sta_ip_generation(void) {return station_generation;}
+static unsigned katmed_time_idf_sync_server_ipv4(uint32_t generation) {
+    return generation == server_generation ? sync_server : 0;
+}
 static int esp_netif_get_dns_info(void *netif, int kind, esp_netif_dns_info_t *out);
 typedef struct {Address ip, gw;} esp_netif_ip_info_t;
 typedef struct {bool up;} esp_netif_t;
@@ -76,6 +81,7 @@ static int esp_netif_get_dns_info(void *netif, int kind, esp_netif_dns_info_t *o
     if(disconnect_dns) associated=false;
     if(roam_on_dns) ++bssid_suffix;
     if(renew_on_dns) station_gateway=0xFE0200C0;
+    if(reconnect_on_dns) station_generation+=2;
     return fail_dns ? -1 : ESP_OK;
 }
 '''
@@ -116,6 +122,15 @@ int main(void) {
     assert(out.connected && !strcmp(out.gateway,"192.0.2.254"));
     assert(!strcmp(out.station_ip,"192.0.2.10") && !strcmp(out.dns_ip,"192.0.2.53") &&
            !strcmp(out.sync_server_ip,"203.0.113.1"));
+    reconnect_on_dns=true;
+    network_status(&rt,&out);
+    assert(!out.connected && !out.station_ip[0] && !out.sync_server_ip[0]);
+    reconnect_on_dns=false;
+    network_status(&rt,&out);
+    assert(out.connected && !out.sync_server_ip[0]);
+    server_generation=station_generation;
+    network_status(&rt,&out);
+    assert(out.connected && !strcmp(out.sync_server_ip,"203.0.113.1"));
     fail_dns=true; sync_server=0;
     network_status(&rt,&out);
     assert(out.connected && !out.dns_ip[0] && !out.sync_server_ip[0]);

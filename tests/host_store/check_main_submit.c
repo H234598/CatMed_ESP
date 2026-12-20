@@ -296,7 +296,8 @@ void katmed_mesh_device_name(char *out,size_t capacity,bool *assigned,bool *unce
 }
 bool katmed_mesh_radio_channel(uint8_t *channel) {*channel=0;return false;}
 void katmed_mesh_counts(KatmedMeshCounts *out) {*out=(KatmedMeshCounts){0};}
-uint32_t katmed_time_idf_sync_server_ipv4(void) {return 0;}
+uint32_t katmed_mesh_sta_ip_generation(void) {return 0;}
+uint32_t katmed_time_idf_sync_server_ipv4(uint32_t generation) {(void)generation;return 0;}
 void katmed_mesh_notify_local_commit(void) { ++fake_mesh_notifications; }
 KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,
                                             const ClockSample *now,

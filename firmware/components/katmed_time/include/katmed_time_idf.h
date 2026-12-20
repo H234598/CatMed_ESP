@@ -16,9 +16,9 @@ extern "C" {
 esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t ip_generation,
                                    const uint8_t *ntp_server, size_t length);
 
-/* IPv4 (network byte order) of the last accepted local SNTP observation.
- * Returns zero before acceptance, after stop, or if IPv4 is unavailable. */
-uint32_t katmed_time_idf_sync_server_ipv4(void);
+/* IPv4 (network byte order) of the last accepted local SNTP observation
+ * on the caller's STA generation. Returns zero when that source is unknown. */
+uint32_t katmed_time_idf_sync_server_ipv4(uint32_t ip_generation);
 
 /* Nonblocking. Returns a sample and its server IPv4 on success. */
 bool katmed_time_idf_poll(KatmedTime *time, ClockSample *new_sync, uint32_t *server_ipv4);

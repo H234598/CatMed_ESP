@@ -61,6 +61,9 @@ bool katmed_mesh_peer_recent(void);
  * Reads the current shared Wi-Fi/ESP-NOW radio channel, never configuration. */
 bool katmed_mesh_radio_channel(uint8_t *channel);
 bool katmed_mesh_is_coordinator(void);
+/* The current STA IPv4 generation, or zero without a usable address.
+ * Safe for status readers outside the application task. */
+uint32_t katmed_mesh_sta_ip_generation(void);
 /* Zero without a usable root STA address. A new IPv4 link after disconnect
  * has a different generation even if DHCP assigns the same address. */
 uint32_t katmed_mesh_root_ip_generation(void);

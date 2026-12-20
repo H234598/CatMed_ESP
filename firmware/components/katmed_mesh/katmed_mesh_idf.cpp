@@ -1227,10 +1227,12 @@ extern "C" void katmed_mesh_counts(KatmedMeshCounts *out){
 extern "C" bool katmed_mesh_connected(void){return linked()&&session_live();}
 extern "C" bool katmed_mesh_peer_recent(void){return linked()&&ctx.diagnostic_session_live;}
 extern "C" bool katmed_mesh_is_coordinator(void){return current_group()&&root();}
-extern "C" uint32_t katmed_mesh_root_ip_generation(void){
-    if(!current_group()||!root())return 0;
+extern "C" uint32_t katmed_mesh_sta_ip_generation(void){
     const uint32_t generation=ctx.sta_ip_generation.load(std::memory_order_acquire);
     return generation&1u ? generation : 0;
+}
+extern "C" uint32_t katmed_mesh_root_ip_generation(void){
+    return current_group()&&root() ? katmed_mesh_sta_ip_generation() : 0;
 }
 extern "C" bool katmed_mesh_root_has_ip(void){return katmed_mesh_root_ip_generation()!=0;}
 extern "C" bool katmed_mesh_diagnostics(KatmedMeshDiagnostics *out){
