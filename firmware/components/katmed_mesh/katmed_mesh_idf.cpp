@@ -988,21 +988,25 @@ esp_err_t raw_received(uint8_t *data,uint32_t len,uint8_t **out_data,
         saturating_increment(ctx.diagnostics.rx_queue_drops);
     return ESP_OK;
 }
-/* Odd generations have a usable STA address. Advancing on disconnect and
- * address acquisition also distinguishes two leases seen in one main tick. */
-void set_sta_ip_ready(bool ready){
+/* Odd generations have a usable STA address. Advance on address changes
+ * even if DHCP renews the IPv4 configuration without a Wi-Fi disconnect. */
+void set_sta_ip_ready(bool ready, bool changed=false){
     uint32_t generation=ctx.sta_ip_generation.load(std::memory_order_relaxed);
-    while(bool(generation&1u)!=ready &&
-          !ctx.sta_ip_generation.compare_exchange_weak(generation,generation+1u,
-              std::memory_order_release,std::memory_order_relaxed)){}
+    for(;;){
+        const bool was_ready=bool(generation&1u);
+        const uint32_t step=was_ready!=ready ? 1u : (ready&&changed ? 2u : 0u);
+        if(!step||ctx.sta_ip_generation.compare_exchange_weak(generation,generation+step,
+              std::memory_order_release,std::memory_order_relaxed))return;
+    }
 }
 
-void ip_event(void *,esp_event_base_t base,int32_t id,void *){
+void ip_event(void *,esp_event_base_t base,int32_t id,void *data){
     if(base==IP_EVENT){
         if(id==IP_EVENT_STA_GOT_IP){
             if(!ctx.ip_event_up.exchange(true,std::memory_order_relaxed))
                 saturating_increment(ctx.diagnostics.ip_got_transitions);
-            set_sta_ip_ready(true);
+            const auto *event=static_cast<const ip_event_got_ip_t *>(data);
+            set_sta_ip_ready(true,event&&event->ip_changed);
             /* A usable connection ends any previous disconnect attempt. */
             ctx.wifi_retry_pending.store(false,std::memory_order_release);
             ctx.wifi_switch_disconnect.store(false,std::memory_order_release);

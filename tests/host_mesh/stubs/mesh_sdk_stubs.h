@@ -20,6 +20,7 @@ esp_err_t esp_event_handler_register(esp_event_base_t,int32_t,esp_event_handler_
 esp_err_t esp_netif_init();
 struct esp_netif_t { char hostname[32]{}; };
 struct esp_netif_ip_info_t { struct { uint32_t addr; } ip; };
+struct ip_event_got_ip_t { esp_netif_t *esp_netif; esp_netif_ip_info_t ip_info; bool ip_changed; };
 enum esp_netif_dhcp_status_t { ESP_NETIF_DHCP_INIT, ESP_NETIF_DHCP_STARTED, ESP_NETIF_DHCP_STOPPED };
 inline esp_netif_t host_station;
 inline esp_netif_t host_replacement,host_ap;

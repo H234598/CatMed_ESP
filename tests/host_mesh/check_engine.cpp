@@ -463,6 +463,14 @@ int test_network_events(char **argv){
     assert(first_ip_generation && katmed_mesh_root_has_ip());
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
     assert(katmed_mesh_root_ip_generation()==first_ip_generation);
+    ip_event_got_ip_t renewed{};
+    renewed.ip_changed=true;
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP,&renewed);
+    const uint32_t renewed_ip_generation=katmed_mesh_root_ip_generation();
+    assert(renewed_ip_generation && renewed_ip_generation!=first_ip_generation);
+    renewed.ip_changed=false;
+    emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP,&renewed);
+    assert(katmed_mesh_root_ip_generation()==renewed_ip_generation);
     network_calls.clear();
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
     assert(!katmed_mesh_root_has_ip()); // STA loss precedes the DHCP timeout event.
@@ -476,7 +484,7 @@ int test_network_events(char **argv){
     assert(katmed_mesh_root_ip_generation()==0);
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
     const uint32_t next_ip_generation=katmed_mesh_root_ip_generation();
-    assert(next_ip_generation && next_ip_generation!=first_ip_generation);
+    assert(next_ip_generation && next_ip_generation!=renewed_ip_generation);
     katmed_mesh_poll(&now);
     assert(network_calls.empty()&&last_router_ssid_first=='B');
     StoreWifiProfile saved[2]{};
