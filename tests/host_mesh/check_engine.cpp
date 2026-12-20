@@ -1339,7 +1339,7 @@ int test_leaf_ack2(char **argv,const uint8_t *catalog,StoreBackend backend){
     return 0;
 }
 
-int test_leaf_time(){
+int test_leaf_time(const uint8_t *catalog){
     auto time=peer_frame(MESH_TIME_SYNC,2);
     const uint64_t value=uint64_t(now.utc_ms+5000);
     for(unsigned i=0;i<8;++i)
@@ -1357,7 +1357,18 @@ int test_leaf_time(){
     time.session_counter=4;time.payload[8]=CLOCK_UNAVAILABLE;
     inject(time);katmed_mesh_poll(&now);
     assert(utc_calls==2);
-    std::puts("mesh authenticated TIME_SYNC quality and replay OK");
+    advance_now(now.monotonic_ms+16000);katmed_mesh_poll(&now);
+    assert(!katmed_mesh_peer_recent());
+    time.session_counter=5;time.payload[8]=CLOCK_SYNCHRONIZED;
+    inject(time);katmed_mesh_poll(&now);
+    assert(utc_calls==2);
+    auto hello=peer_frame(MESH_HELLO,6);
+    assert(katmed_mesh_encode_hello(current_local_nonce,catalog,"d941fae",0,
+        hello.payload,sizeof(hello.payload),&hello.payload_length));
+    time.session_counter=7;
+    inject(hello);inject(time);katmed_mesh_poll(&now);
+    assert(katmed_mesh_peer_recent()&&utc_calls==3&&last_quality==CLOCK_SYNCHRONIZED);
+    std::puts("mesh authenticated TIME_SYNC quality, replay and HELLO freshness OK");
     return 0;
 }
 
@@ -1490,7 +1501,7 @@ int run_leaf_scenario(char **argv,const uint8_t *catalog,StoreBackend backend){
     if(night_late_unknown || night_late_known)return test_leaf_late_report(night_late_known,reply);
     if(!std::strcmp(argv[1],"night_leaf"))return test_leaf_night();
     if(!std::strcmp(argv[1],"leaf_ack2") || !std::strcmp(argv[1],"leaf_ack2_fail"))return test_leaf_ack2(argv,catalog,backend);
-    if(!std::strcmp(argv[1],"time"))return test_leaf_time();
+    if(!std::strcmp(argv[1],"time"))return test_leaf_time(catalog);
     if(!std::strcmp(argv[1],"leaf_distinct"))return test_leaf_distinct(catalog);
     return test_leaf_shared(argv,catalog,backend);
 }

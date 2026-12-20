@@ -743,6 +743,8 @@ static void mesh_utc_received(void *context, uint64_t observed_mono_ms,
     const KatmedTime previous = rt->time;
     if (!katmed_time_accept_utc(&rt->time, observed_mono_ms, utc_ms, quality))
         return;
+    /* A fresh coordinator HELLO may have arrived in this same Mesh poll. */
+    katmed_time_set_link(&rt->time, true);
     const ClockSample sample = katmed_time_sample(&rt->time, observed_mono_ms);
     if (!apply_time_sample(rt, &sample)) rt->time = previous;
     else {rt->utc_source=2;manual_clock_marker=0;}

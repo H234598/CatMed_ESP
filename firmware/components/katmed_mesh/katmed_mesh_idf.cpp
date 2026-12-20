@@ -905,9 +905,11 @@ void receive(const KatmedMeshFrame &f,const ClockSample *now){
         return;
     }
     if(f.kind==MESH_TIME_SYNC){
+        const int peer=status_peer(f.sender);
         if(root()||f.sender!=ctx.coordinator_device||f.payload_length!=9||
            f.payload[8]<CLOCK_HOLDOVER||
-           f.payload[8]>CLOCK_SYNCHRONIZED||!ctx.services.utc_received)return;
+           f.payload[8]>CLOCK_SYNCHRONIZED||!ctx.services.utc_received||
+           peer<0||!fresh_hello(unsigned(peer)))return;
         uint64_t bits=u64(f.payload);int64_t utc;std::memcpy(&utc,&bits,8);
         ctx.services.utc_received(ctx.services.context,now->monotonic_ms,utc,
                                   ClockQuality(f.payload[8]));

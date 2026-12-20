@@ -30,6 +30,7 @@ typedef struct {
     AppState *state;
     void *context;
     void (*shared_result)(void *context, EventId id, KatmedMeshSharedOutcome outcome);
+    /* A time sample from the current coordinator with a fresh HELLO. */
     void (*utc_received)(void *context, uint64_t observed_mono_ms,
                          int64_t utc_ms, ClockQuality source_quality);
     bool (*time_shareable)(void *context); /* False for a merely manual local anchor. */

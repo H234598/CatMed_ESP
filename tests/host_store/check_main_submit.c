@@ -2384,6 +2384,12 @@ int main(int argc, char **argv)
     fake_microseconds=1000000;
     initialize_runtime();
     assert(runtime.state.alarm_active && !runtime.state.has_last_confirmation);
+    katmed_time_init(&runtime.time,runtime.boot_domain);
+    mesh_utc_received(&runtime,monotonic_ms(),INT64_C(1792400400000),CLOCK_SYNCHRONIZED);
+    assert(runtime.state.has_time_sync &&
+           runtime.state.last_time_sync.quality==CLOCK_SYNCHRONIZED &&
+           !runtime.state.has_last_confirmation);
+    initialize_runtime();
     const unsigned before=writes;
     UiRequest shared = {.kind=UI_REQUEST_SET_MEDICATION_SECONDS};
     shared.value.seconds=3600;
