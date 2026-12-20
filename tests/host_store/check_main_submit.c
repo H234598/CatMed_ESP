@@ -69,6 +69,8 @@ static pthread_t language_owner_thread;
 static unsigned display_write_probes;
 static int64_t fake_microseconds;
 static Orientation board_orientation;
+static Orientation failed_orientation;
+static unsigned orientation_failures;
 static Orientation sensed_orientation;
 static bool sensed_valid;
 static bool fake_mesh_connected;
@@ -224,7 +226,15 @@ static StoreResult test_write(void *context, const uint8_t *data, size_t length)
     return STORE_OK;
 }
 int64_t esp_timer_get_time(void) { return fake_microseconds; }
-BoardResult board_set_orientation(Orientation o) { board_orientation=o; return BOARD_OK; }
+BoardResult board_set_orientation(Orientation o)
+{
+    if (orientation_failures && o==failed_orientation) {
+        --orientation_failures;
+        return BOARD_IO_ERROR;
+    }
+    board_orientation=o;
+    return BOARD_OK;
+}
 bool board_auto_orientation(Orientation *o) {*o=sensed_orientation;return sensed_valid;}
 KatmedMeshResult katmed_mesh_copy_night(uint64_t now) {(void)now;return MESH_UNAVAILABLE;}
 void katmed_mesh_night_status(KatmedNightCopyStatus *out) {*out=(KatmedNightCopyStatus){0};}
@@ -1259,13 +1269,13 @@ static void test_orientation_mode(void)
         const Orientation applied=board_orientation;
         sensed_orientation=(Orientation)((initial+1)%4);
         veto_display_rebuild=true;
-        poll_auto_orientation(&runtime);
+        poll_display_orientation(&runtime);
         assert(runtime.local.orientation==initial && board_orientation==applied);
         veto_display_rebuild=false;
-        poll_auto_orientation(&runtime);
+        poll_display_orientation(&runtime);
         assert(runtime.local.orientation==sensed_orientation && board_orientation==sensed_orientation);
     }
-    for(unsigned i=0;i<10;++i){sensed_orientation=(Orientation)(i%4);poll_auto_orientation(&runtime);}
+    for(unsigned i=0;i<10;++i){sensed_orientation=(Orientation)(i%4);poll_display_orientation(&runtime);}
     assert(writes==before && memcmp(&state,&runtime.state,sizeof(state))==0);
     if(c6)assert(runtime.local.orientation==ORIENTATION_90);
     sensed_valid=false;
@@ -1274,7 +1284,7 @@ static void test_orientation_mode(void)
     assert(submit_ui(&runtime,&manual)==UI_SUBMIT_COMMITTED);
     assert(writes==before+(c6 ? 1u : 0u));
     assert(!orientation_auto_for(&runtime));
-    sensed_valid=true;sensed_orientation=ORIENTATION_180;poll_auto_orientation(&runtime);
+    sensed_valid=true;sensed_orientation=ORIENTATION_180;poll_display_orientation(&runtime);
     assert(runtime.local.orientation==manual.value.orientation);
     const unsigned selected=writes;
     assert(submit_ui(&runtime,&manual)==UI_SUBMIT_COMMITTED && writes==selected);
@@ -1315,7 +1325,7 @@ static void test_orientation_mode(void)
     assert(done.kind==manual.kind && done.value.orientation==manual.value.orientation &&
            completion==UI_SUBMIT_COMMITTED);
     sensed_valid=true;sensed_orientation=(Orientation)((manual.value.orientation+1)%4);
-    poll_auto_orientation(&runtime);
+    poll_display_orientation(&runtime);
     assert(runtime.local.orientation==manual.value.orientation);
     // UI getters read only the last published mode, not live owner state.
     runtime.store.record.orientation_manual=false;
@@ -1334,7 +1344,30 @@ static void test_orientation_mode(void)
     assert(display_mb_result(&display_mailbox,&done,&completion));
     assert(done.kind==automatic.kind && completion==(c6 ? UI_SUBMIT_COMMITTED : UI_SUBMIT_REJECTED));
     assert(orientation_automatic(&runtime)==c6);
-    printf("orientation main C%d: same-angle persistence, reboot, auto and Web capability PASS\n",c6 ? 6 : 3);
+
+    /* A transient board failure can prevent the immediate Store rollback. */
+    sensed_valid=false;
+    manual.value.orientation=ORIENTATION_0;
+    assert(submit_ui(&runtime,&manual)==UI_SUBMIT_COMMITTED);
+    assert(board_orientation==ORIENTATION_0 && runtime.local.orientation==ORIENTATION_0);
+    failed_orientation=ORIENTATION_0;
+    orientation_failures=2;
+    manual.value.orientation=ORIENTATION_90;
+    fail_commit=true;
+    assert(submit_ui(&runtime,&manual)==UI_SUBMIT_UNAVAILABLE);
+    fail_commit=false;
+    assert(runtime.local.orientation==ORIENTATION_0 && board_orientation==ORIENTATION_90);
+    const unsigned failed_writes=writes;
+    fail_ui_lock=true;
+    poll_display_orientation(&runtime);
+    fail_ui_lock=false;
+    assert(board_orientation==ORIENTATION_90 && orientation_failures==1);
+    poll_display_orientation(&runtime);
+    assert(board_orientation==ORIENTATION_90);
+    poll_display_orientation(&runtime);
+    assert(board_orientation==ORIENTATION_0 && runtime.local.orientation==ORIENTATION_0 &&
+           !orientation_failures && writes==failed_writes);
+    printf("orientation main C%d: persistence, reboot, Web, automatic mode and rollback retry PASS\n",c6 ? 6 : 3);
 }
 
 static void test_boot_factory_identity(void)

@@ -106,6 +106,7 @@ typedef struct {
     uint64_t backlight_visible_since_ms;
     uint8_t brightness_applied;
     uint8_t brightness_preview; /* app-loop owned; zero means no transient override */
+    bool orientation_restore_pending;
     EventId boot;
     uint64_t boot_domain; /* Distinguishes independent monotonic clocks. */
     KatmedTime time;
@@ -803,15 +804,20 @@ static BoardResult rotate_live_display(Orientation orientation)
 #endif
 }
 
-static void poll_auto_orientation(Runtime *rt)
+static void poll_display_orientation(Runtime *rt)
 {
+    if (rt->orientation_restore_pending) {
+        if (lvgl_port_lock(10)) {
+            rt->orientation_restore_pending = board_set_orientation(rt->local.orientation)!=BOARD_OK;
+            lvgl_port_unlock();
+        }
+        return;
+    }
 #if CONFIG_IDF_TARGET_ESP32C6
     Orientation sensed;
     if (orientation_auto_for(rt) && board_auto_orientation(&sensed) &&
         sensed!=rt->local.orientation && rotate_live_display(sensed)==BOARD_OK)
         rt->local.orientation=sensed; /* no Store, shared event or clock mutation */
-#else
-    (void)rt;
 #endif
 }
 
@@ -1074,13 +1080,15 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
     if (request->kind == UI_REQUEST_SET_ORIENTATION) {
         if (request->value.orientation > ORIENTATION_270) return UI_SUBMIT_REJECTED;
         const Orientation previous=rt->local.orientation;
-        if (request->value.orientation!=previous &&
+        if ((request->value.orientation!=previous || rt->orientation_restore_pending) &&
             rotate_live_display(request->value.orientation)!=BOARD_OK)
             return UI_SUBMIT_UNAVAILABLE;
+        rt->orientation_restore_pending=false;
         const StoreResult result=store_set_orientation(&rt->store,&rt->local,
             request->value.orientation,orientation_auto_supported());
         if (result!=STORE_OK && result!=STORE_DUPLICATE) {
-            if (request->value.orientation!=previous) (void)board_set_orientation(previous);
+            if (request->value.orientation!=previous)
+                rt->orientation_restore_pending=board_set_orientation(previous)!=BOARD_OK;
             return UI_SUBMIT_UNAVAILABLE;
         }
         return UI_SUBMIT_COMMITTED;
@@ -3259,7 +3267,7 @@ void app_main(void)
         now = clock_sample(runtime.boot_domain);
         tick_runtime(&runtime, &now);
         display_policy_step(&runtime,&now);
-        poll_auto_orientation(&runtime);
+        poll_display_orientation(&runtime);
         process_usb(&runtime, &now);
         now = clock_sample(runtime.boot_domain);
         restore_manual_if_ready(&runtime,&now);
