@@ -954,7 +954,8 @@ static void display_policy_step(Runtime *rt,const ClockSample *now)
     const uint16_t minute=valid ? (uint16_t)(local.hour*60+local.minute) : 0;
     const bool awake=katmed_display_evaluate(&rt->display_policy,settings,valid,minute,
                                             rt->state.alarm_active,now->monotonic_ms);
-    if(!rt->store_ready || rt->reboot_required || store_get_status(&rt->store,NULL,NULL,NULL)!=STORE_OK)
+    if(!awake || !rt->store_ready || rt->reboot_required ||
+       store_get_status(&rt->store,NULL,NULL,NULL)!=STORE_OK)
         rt->brightness_preview=0;
     const uint8_t brightness=rt->brightness_preview ? rt->brightness_preview : settings.brightness;
     if(rt->brightness_applied!=brightness){

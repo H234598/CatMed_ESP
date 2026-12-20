@@ -314,7 +314,14 @@ static void check_brightness_release(lv_obj_t *slider, int y, unsigned target)
 static void check_brightness_abort(lv_obj_t *slider, int y, const char *mode)
 {
     drag_brightness(slider, y, 40);
-    if (strcmp(mode, "press-lost") == 0) {
+    if (strcmp(mode, "night-sleep") == 0) {
+        runtime.backlight_applied = false;
+        ui_set_display_awake(false);
+        assert(preview_brightness_value == 0 && lv_slider_get_value(slider) == stored_brightness);
+        step(true, brightness_x(slider, 40), y, false, false, true);
+        runtime.backlight_applied = true;
+        ui_set_display_awake(true);
+    } else if (strcmp(mode, "press-lost") == 0) {
         /* Ask LVGL to abandon this contact when it next sees physical Up. */
         lv_indev_wait_release(lv_touch);
         step(false, 0, 0, false, false, true);
@@ -390,6 +397,7 @@ int main(int argc, char **argv)
     lv_display_set_buffers(lv_display, draw_buffer, NULL, sizeof(draw_buffer),
         LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(lv_display, flush);
+    runtime.backlight_applied = true;
     i2c_dev = (void *)1;
     lv_touch = lv_indev_create();
     assert(lv_touch);
@@ -420,7 +428,8 @@ int main(int argc, char **argv)
             check_brightness_release(slider, y, 40);
         } else if (strcmp(argv[2], "stored-minimum") == 0) {
             check_brightness_release(slider, y, 50);
-        } else if (strcmp(argv[2], "press-lost") == 0 || strcmp(argv[2], "stale-reset") == 0 ||
+        } else if (strcmp(argv[2], "night-sleep") == 0 ||
+                   strcmp(argv[2], "press-lost") == 0 || strcmp(argv[2], "stale-reset") == 0 ||
                    strcmp(argv[2], "io-reset-main-first") == 0 ||
                    strcmp(argv[2], "io-reset-lvgl-first") == 0) {
             check_brightness_abort(slider, y, argv[2]);

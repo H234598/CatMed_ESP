@@ -686,9 +686,12 @@ static void test_night_due_backlight(void)
     UiRequest bright={.kind=UI_REQUEST_SET_BRIGHTNESS,.value.display_value=37};
     UiRequest enable={.kind=UI_REQUEST_SET_NIGHT_ENABLED,.value.display_value=1};
     assert(submit_ui(&runtime,&bright)==UI_SUBMIT_COMMITTED);
+    ClockSample now=clock_sample(runtime.boot_domain);
+    assert(brightness_preview(&runtime,1));
+    display_ui_poll(&runtime);display_policy_step(&runtime,&now);
+    assert(applied_brightness==1 && runtime.brightness_preview==1);
     assert(submit_ui(&runtime,&enable)==UI_SUBMIT_COMMITTED);
 
-    ClockSample now=clock_sample(runtime.boot_domain);
     UiRequest next={.kind=UI_REQUEST_SET_NEXT_LOCAL_TIME};
     next.value.local_time.minute=5;
     assert(app_preview_local_time(&now,0,5,&next.value.local_time.preview)==APP_OK);
@@ -699,6 +702,7 @@ static void test_night_due_backlight(void)
     const unsigned before=backlight_calls;
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && backlight_calls==before+1);
+    assert(!runtime.brightness_preview && applied_brightness==37);
 
     advance_to_real_due();
     now=clock_sample(runtime.boot_domain);

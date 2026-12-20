@@ -78,7 +78,7 @@ for target in 3 6; do
         done
     fi
 done
-for scenario in 1 37 40 50 100 factory stored-minimum press-lost stale-reset \
+for scenario in 1 37 40 50 100 factory stored-minimum press-lost stale-reset night-sleep \
     io-reset-main-first io-reset-lvgl-first; do
     timeout 20s "${build}/review_c3" brightness "${scenario}"
     timeout 20s "${build}/review_c6" brightness "${scenario}"

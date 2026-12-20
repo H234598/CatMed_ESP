@@ -158,6 +158,8 @@ typedef struct {
     bool rendering;
 } BlinkMetricsState;
 static bool display_sleeping, wake_quarantine;
+static void cancel_brightness_preview(void);
+static void sync_brightness_slider(void);
 static void close_certificate_status(bool restore_status);
 void ui_set_display_awake(bool awake)
 {
@@ -165,6 +167,10 @@ void ui_set_display_awake(bool awake)
     display_sleeping=!awake;
     if (!awake) {
         wake_quarantine=true;
+        if (ui.brightness_dragging) {
+            cancel_brightness_preview();
+            sync_brightness_slider();
+        }
         close_certificate_status(false);
     }
     lv_display_t *display=lv_display_get_default();if(!display)return;
