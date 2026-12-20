@@ -421,7 +421,7 @@ static void test_runtime_setup_and_emergency(void) {
     assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !fake_web_enabled &&
            setup_config_calls==offline_ap && fake_mesh_start_calls==offline_mesh);
     publish_ui_owner(&runtime);UiNetworkStatus offline_status={0};network_status(&runtime,&offline_status);
-    assert(offline_status.offline_setup_exited && offline_status.manual_clock_required &&
+    assert(offline_status.offline_setup_exited && manual_clock_prompt_required(&runtime) &&
            !offline_status.configured && !offline_status.mesh_active);
     assert(store_request_setup(&runtime.store)==STORE_OK &&
            runtime.store.record.setup_requested && !runtime.store.record.setup_dismissed);
@@ -535,14 +535,14 @@ static void test_offline_exit_clock_policy(void) {
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
     assert(store_exit_setup(&runtime.store)==STORE_OK);
     publish_ui_owner(&runtime);UiNetworkStatus status={0};network_status(&runtime,&status);
-    assert(status.offline_setup_exited && status.manual_clock_required);
+    assert(status.offline_setup_exited && manual_clock_prompt_required(&runtime));
     const UiRequest dismiss={.kind=UI_REQUEST_DISMISS_BOOT};
     assert(submit_ui(&runtime,&dismiss)==UI_SUBMIT_DISMISSED);
     UiRequest set_time={.kind=UI_REQUEST_SET_SYSTEM_TIME};
     snprintf(set_time.value.local_datetime,sizeof(set_time.value.local_datetime),"2026-10-23T14:25");
     assert(submit_ui(&runtime,&set_time)==UI_SUBMIT_COMMITTED);
     publish_ui_owner(&runtime);network_status(&runtime,&status);
-    assert(status.offline_setup_exited && !status.manual_clock_required);
+    assert(status.offline_setup_exited && !manual_clock_prompt_required(&runtime));
     assert(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
     assert(!runtime.store.record.provision.configured && !runtime.store.record.last_confirmation.valid);
 
@@ -553,13 +553,13 @@ static void test_offline_exit_clock_policy(void) {
     assert(current.utc_valid && current.quality==CLOCK_HOLDOVER && runtime.utc_source==3);
     assert(current.utc_ms==(int64_t)fake_wall.tv_sec*1000);
     publish_ui_owner(&runtime);network_status(&runtime,&status);
-    assert(status.offline_setup_exited && !status.manual_clock_required);
+    assert(status.offline_setup_exited && !manual_clock_prompt_required(&runtime));
 
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
     restore_manual_clock_after_boot(&runtime,ESP_RST_POWERON);
     publish_ui_owner(&runtime);network_status(&runtime,&status);
     assert(!manual_clock_marker && !runtime.utc_source);
-    assert(status.offline_setup_exited && status.manual_clock_required);
+    assert(status.offline_setup_exited && manual_clock_prompt_required(&runtime));
     assert(!start_runtime_network(&runtime) && !runtime.setup_ap && !runtime.mesh_started &&
            !fake_web_enabled && !runtime.store.record.last_confirmation.valid);
     puts("offline exit clock: display sets once, soft reboot retains time, cold reboot prompts without setup AP");

@@ -69,7 +69,6 @@ typedef struct {
     bool configured;
     bool setup_open;
     bool offline_setup_exited; /* Explicit unconfigured Exit: AP off; no group trust claimed. */
-    bool manual_clock_required;
     char setup_ssid[33], setup_password[17]; /* Display only, never HTTP or logs. */
     bool connected;
     char device_name[KATMED_UI_DEVICE_NAME_MAX];
@@ -114,6 +113,7 @@ typedef struct {
      * Called only after durable success, under the caller's existing UI lock. */
     bool (*read_model)(void *context, AppState *state, LocalSettings *local, ClockSample *clock);
     void (*network_status)(void *context, UiNetworkStatus *status);
+    bool (*manual_clock_required)(void *context);
     void (*certificate_status)(void *context, UiCertificateStatus *status);
     bool (*connected)(void *context); /* Optional; absent means unknown/offline. */
     bool (*last_confirmation)(void *context, ClockSample *historical);

@@ -3088,9 +3088,8 @@ void ui_render(const AppState *state, const LocalSettings *local,
         ui.fallback_image_retry_ms = image_storage_unavailable(status)
             ? clock->monotonic_ms + 1000 : 0;
     }
-    UiNetworkStatus policy={0};
-    if(ui.services.network_status)ui.services.network_status(ui.services.context,&policy);
-    if(policy.manual_clock_required && !ui.manual_clock_prompted && !state->alarm_active && !ui.keypad) {
+    if(!ui.manual_clock_prompted && !state->alarm_active && !ui.keypad &&
+       ui.services.manual_clock_required && ui.services.manual_clock_required(ui.services.context)) {
         ui.manual_clock_prompted = true;
         /* The editor uses Settings input routing while covering the main view. */
         ui.clock_prompt_from_background = ui.view == BACKGROUND;

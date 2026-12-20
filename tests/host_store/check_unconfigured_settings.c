@@ -43,7 +43,8 @@ int main(int argc,char **argv)
     assert(!clock_sample(runtime.boot_domain).utc_valid);
     dismiss_start();
     lv_init();lv_display_t *display=lv_display_create(width,height);assert(display);
-    UiServices services={.context=&runtime,.submit=submit_ui,.read_model=read_ui_model,.network_status=network_status};
+    UiServices services={.context=&runtime,.submit=submit_ui,.read_model=read_ui_model,
+        .network_status=network_status,.manual_clock_required=manual_clock_prompt_required};
     ui_set_services(&services);katmed_i18n_select(KATMED_LANG_EN);
     render();
     if(!strcmp(argv[3],"manual-clock")) {
@@ -51,7 +52,7 @@ int main(int argc,char **argv)
         StoreProvision offline={.configured=true,.network_mode=STORE_NETWORK_OFFLINE};
         assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
         const bool had_dose=runtime.store.record.last_confirmation.valid;
-        render(); // actual production network_status -> automatic missing-clock prompt
+        render(); // actual production clock policy -> automatic missing-clock prompt
         expect_text("YYYYMMDDHHMM Berlin");
         const unsigned before=writes;
         keys("202603290230");click("Save");

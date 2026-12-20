@@ -113,6 +113,8 @@ typedef struct {
     unsigned preview_calls;
     KatmedNightCopyStatus night_copy;
     UiNetworkStatus network;
+    unsigned network_reads;
+    bool manual_clock_required;
     bool reset_prepared, reset_warning;
     bool reset_marker;
     KatmedResetConfirmation reset_confirmation;
@@ -276,7 +278,13 @@ static bool connected(void *context)
 
 static void network_status(void *context, UiNetworkStatus *status)
 {
-    *status = ((Host *)context)->network;
+    Host *host=context;
+    ++host->network_reads;
+    *status = host->network;
+}
+static bool manual_clock_required(void *context)
+{
+    return ((Host *)context)->manual_clock_required;
 }
 
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
@@ -583,9 +591,11 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
     AppState state = {.alarm_active = true, .start_reason = START_BOOT};
     LocalSettings local = {.clock_style = DIGITAL_LARGE};
     ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
-    host->network = (UiNetworkStatus){.offline_setup_exited = true, .manual_clock_required = true};
+    host->network = (UiNetworkStatus){.offline_setup_exited = true};
+    host->manual_clock_required = true;
     host->result = UI_SUBMIT_DISMISSED;
     ui_render(&state, &local, BACKGROUND, &clock);
+    assert(!host->network_reads && "start alarm render must not query network interfaces");
     lv_obj_t *screen = lv_screen_active();
     lv_obj_t *bar = find_alarm_bar(screen);
     assert(ui_current_view() == ALARM && bar && !lv_obj_is_hidden(bar));
@@ -597,6 +607,7 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
     state.alarm_active = false; /* Publish the accepted boot dismissal. */
     ui_render(&state, &local, ui_current_view(), &clock);
     ui_render(&state, &local, ui_current_view(), &clock);
+    assert(!host->network_reads && "time prompt must not query network interfaces");
     assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
     assert_readable_clock_label(screen, "Speichern");
     assert_readable_clock_label(screen, "Abbrechen");
@@ -624,7 +635,7 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
         assert(host->submit_calls == 2 && host->last_request.kind == UI_REQUEST_SET_SYSTEM_TIME);
         assert(strcmp(host->last_request.value.local_datetime, "2026-10-23T14:25") == 0);
         assert_readable_clock_label(screen, "Änderung vorgemerkt");
-        host->network.manual_clock_required = false;
+        host->manual_clock_required = false;
         ui_deferred_result(&host->last_request, UI_SUBMIT_COMMITTED);
         assert_readable_clock_label(screen, "Gespeichert");
     } else if (strcmp(action, "back") == 0) {
@@ -690,7 +701,8 @@ static int check_uat_controls(int width, int height, const char *clock_action)
     lv_display_set_user_data(display, &host);
     katmed_i18n_select(KATMED_LANG_DE);
     UiServices services = {.context = &host, .submit = submit,
-        .network_status = network_status, .reset_arm = reset_arm,
+        .network_status = network_status, .manual_clock_required = manual_clock_required,
+        .reset_arm = reset_arm,
         .reset_cancel = reset_cancel, .reset_prepare = reset_prepare_warning,
         .reset_confirm = reset_confirm};
     ui_set_services(&services);
@@ -1156,7 +1168,9 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     assert(find_label(screen,"Night time HH:MM") && host.submit_calls==calls);
     click_label(screen,"Cancel");
     settings_parent();
-    services.network_status=network_status;ui_set_services(&services);
+    services.network_status=network_status;
+    services.manual_clock_required=manual_clock_required;
+    ui_set_services(&services);
     host.network=(UiNetworkStatus){.configured=true,.setup_open=true};
     strcpy(host.network.setup_ssid,"synthetic-setup");
     strcpy(host.network.setup_password,"synthetic-code");
@@ -1195,10 +1209,10 @@ static int check_option_sync(int width, int height, bool hitarea_only)
     services.orientation_automatic=read_option_auto;
     ui_set_services(&services);
     check_rotation_pointer(lv_display_get_default(),&host);
-    host.network.manual_clock_required=false;
+    host.manual_clock_required=false;
     ui_render(&option_model,&option_local,CLOCK,&option_clock);
     assert(!find_label(screen,"YYYYMMDDHHMM Berlin"));
-    host.network.manual_clock_required=true;
+    host.manual_clock_required=true;
     ui_render(&option_model,&option_local,CLOCK,&option_clock);
     assert(ui_current_view()==SETTINGS && find_label(screen,"YYYYMMDDHHMM Berlin"));
     return 0;
@@ -3659,12 +3673,15 @@ int main(int argc, char **argv)
             ui_render(&state, &local, UI_VIEW_STATUS, &clock);
             lv_refr_now(display);
             const unsigned idle_flushes = host.flush_calls;
+            const unsigned idle_network_reads = host.network_reads;
             clock.monotonic_ms += 1000;
             ui_render(&state, &local, UI_VIEW_STATUS, &clock);
             lv_refr_now(display);
             printf("Arabic status idle refresh: %u panel transfers\n", host.flush_calls - idle_flushes);
             fflush(stdout);
             assert(host.flush_calls == idle_flushes && "unchanged Arabic status must not flush");
+            assert(host.network_reads == idle_network_reads + 1 &&
+                   "status refresh must read network interfaces only once");
         }
     }
     katmed_i18n_select(KATMED_LANG_EN);

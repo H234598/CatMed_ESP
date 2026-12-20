@@ -1839,6 +1839,15 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
     }
 }
 
+static bool manual_clock_prompt_required(void *context)
+{
+    if (!context) return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool required=ui_owner_snapshot.manual_clock_required && !ui_owner_snapshot.clock.utc_valid;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    return required;
+}
+
 /* Read current SDK interfaces, never stored provisioning addresses. A cached
  * netif address is not usable unless the STA is associated and up now. */
 static void network_status(void *context, UiNetworkStatus *out)
@@ -1854,7 +1863,6 @@ static void network_status(void *context, UiNetworkStatus *out)
     out->setup_open=ui_owner_snapshot.setup_open;
     out->offline_setup_exited=ui_owner_snapshot.valid && !out->configured &&
         ui_owner_snapshot.setup_dismissed && !out->setup_open;
-    out->manual_clock_required=ui_owner_snapshot.manual_clock_required && !ui_owner_snapshot.clock.utc_valid;
     const bool mesh_started=ui_owner_snapshot.mesh_started;
     out->mesh_active=ui_owner_snapshot.mesh_active;out->mesh_channel=ui_owner_snapshot.mesh_channel;
     out->mesh_current_count=ui_owner_snapshot.mesh_counts.current;out->mesh_history_count=ui_owner_snapshot.mesh_counts.history;
@@ -3122,6 +3130,7 @@ void app_main(void)
         .interaction_status = interaction_status,
         .connected = group_connected,
         .network_status = network_status,
+        .manual_clock_required = manual_clock_prompt_required,
         .certificate_status = certificate_status,
         .last_confirmation = historical_confirmation,
         .pending_count = pending_confirmations,
