@@ -183,6 +183,23 @@ int main(int argc, char **argv)
         interaction.receive_white = false;
         project(&state, &local, &clock, 5000+n*100);
     }
+    interaction.receive_white = true;
+    ui_render(&state, &local, BACKGROUND, &clock); draw();
+    const size_t top_pixel = host.width*5 + host.width/2;
+    assert(host.frame[top_pixel] == 0xffff);
+    interaction.greeting_visible = true;
+    interaction.greeting_id = 10;
+    interaction.greeting_until_ms = 7000;
+    project(&state, &local, &clock, 5350);
+    assert(host.frame[top_pixel] != 0xffff);
+    const unsigned overlapping_flushes = host.flush_calls;
+    project(&state, &local, &clock, 5380);
+    assert(host.flush_calls == overlapping_flushes &&
+           "steady reception behind a greeting must not cause another transfer");
+    tap(host.width/2, host.height/2, 5390);
+    project(&state, &local, &clock, 5500);
+    assert(!interaction.greeting_visible && host.frame[top_pixel] == 0xffff);
+    interaction.receive_white = false;
     ui_render(&state, &local, SETTINGS, &clock);
     click_label(lv_screen_active(), "Morsecode");
     project(&state, &local, &clock, 5600);

@@ -2510,7 +2510,6 @@ static void update_interaction(uint64_t now)
         if (!lv_color_eq(lv_obj_get_style_bg_color(ui.page, LV_PART_MAIN), color))
             lv_obj_set_style_bg_color(ui.page, color, LV_PART_MAIN);
     }
-    if (ui.notice) lv_obj_move_foreground(ui.notice);
     bool white = !ui.state.alarm_active && !ui.interaction.owns_token &&
         ((ui.interaction.receive_white && now < ui.interaction.receive_until_ms) || now < ui.rx_until);
     if (!white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
@@ -2530,22 +2529,23 @@ static void update_interaction(uint64_t now)
         white = false;
         ui.rx_until = 0;
     }
-    if (white && !ui.rx_layer) {
+    const bool show_rx = white && ui.view != MORSE;
+    if (show_rx && !ui.rx_layer) {
         ui.rx_layer = flat_layer();
         lv_obj_set_style_bg_color(ui.rx_layer, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(ui.rx_layer, LV_OPA_COVER, 0);
     }
-    if (ui.rx_layer) {
+    if (show_rx) {
         lv_obj_set_height(ui.rx_layer, ui.view == UI_VIEW_INTERACTION ?
             (ui.height == 240 ? 136 : ui.height == 320 ? 180 : 94) : ui.height);
-        if (white && ui.view != MORSE) {
-            lv_obj_set_hidden(ui.rx_layer, false);
-            lv_obj_move_foreground(ui.rx_layer);
-        } else lv_obj_set_hidden(ui.rx_layer, true);
     }
-    if (ui.notice) lv_obj_move_foreground(ui.notice);
+    if (ui.rx_layer) lv_obj_set_hidden(ui.rx_layer, !show_rx);
+    /* Position layers from front to back so a steady overlap stays in place. */
+    int32_t front = (int32_t)lv_obj_get_child_count(ui.screen) - 1;
     if (!ui.state.alarm_active && ui.feedback && now < ui.interaction_loss_until_ms)
-        lv_obj_move_foreground(ui.feedback);
+        lv_obj_move_to_index(ui.feedback, front--);
+    if (ui.notice) lv_obj_move_to_index(ui.notice, front--);
+    if (show_rx) lv_obj_move_to_index(ui.rx_layer, front);
 }
 
 bool ui_lvgl_touch_allowed(bool down, int16_t x, int16_t y, bool valid, uint64_t now)
