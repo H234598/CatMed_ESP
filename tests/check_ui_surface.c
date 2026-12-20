@@ -2977,7 +2977,18 @@ int main(int argc, char **argv)
 
     clock.utc_valid = false;
     clock.quality = CLOCK_UNAVAILABLE;
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    lv_obj_t *unavailable_time = lv_obj_get_child(plate, 0);
+    surface_fail_next_malloc = true;
     ui_render(&state, &local, CLOCK, &clock);
+    assert(!surface_fail_next_malloc && !lv_label_get_text(unavailable_time));
+    clock.monotonic_ms += 1000;
+#endif
+    ui_render(&state, &local, CLOCK, &clock);
+#ifdef KATMED_SURFACE_ALLOC_ACCOUNTING
+    assert(lv_label_get_text(unavailable_time) &&
+           "same unavailable clock state must retry failed text");
+#endif
     draw();
     assert(find_label(screen, "--:--") || find_label(screen,"--:\n--"));
     assert(find_label(screen, "Uhrzeit nicht verfügbar"));

@@ -3098,11 +3098,10 @@ void ui_render(const AppState *state, const LocalSettings *local,
                          (local->clock_style == ANALOG ? 1000 : 60000) : INT64_MIN;
         if (!ui.clock_initialized || ui.shown_clock_tick != clock_tick || ui.shown_quality != clock->quality ||
             ui.shown_style != local->clock_style) {
-            clock_view_update(ui.clock_view, local->clock_style, clock);
+            ui.clock_initialized = clock_view_update(ui.clock_view, local->clock_style, clock);
             ui.shown_clock_tick = clock_tick;
             ui.shown_quality = clock->quality;
             ui.shown_style = local->clock_style;
-            ui.clock_initialized = true;
         }
         if (ui.view != CLOCK && ui.view != ALARM &&
             lv_obj_get_x(ui.clock_view) <= -width)

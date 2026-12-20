@@ -164,11 +164,11 @@ static void clock_text(lv_obj_t *label, const char *text)
         lv_label_set_text(label, text);
 }
 
-void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *clock)
+bool clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *clock)
 {
-    if (!view) return;
+    if (!view) return false;
     ClockWidgets *w = lv_obj_get_user_data(view);
-    if (!w) return;
+    if (!w) return false;
     lv_obj_update_layout(view);
     if (style != DIGITAL_LARGE && style != DIGITAL_DATE && style != ANALOG)
         style = DIGITAL_LARGE;
@@ -202,6 +202,9 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
 
     bool analog_style = style == ANALOG;
     bool analog = analog_style && valid;
+    const bool date_visible = style == DIGITAL_DATE && valid;
+    const bool text_ready = w->quality_text && (analog || lv_label_get_text(w->time)) &&
+                            (!date_visible || lv_label_get_text(w->date));
     if (!w->style_applied || w->style != style) {
         lv_obj_set_style_text_font(w->time, analog_style ? &katmed_font_26 : &katmed_font_68, 0);
         lv_obj_set_size(w->plate, lv_pct(analog_style ? 84 : 96),
@@ -227,12 +230,12 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
     }
     lv_obj_set_hidden(w->dial, !analog);
     lv_obj_set_hidden(w->time, style == ANALOG && valid);
-    lv_obj_set_hidden(w->date, !(style == DIGITAL_DATE && valid));
+    lv_obj_set_hidden(w->date, !date_visible);
 
     lv_obj_update_layout(view);
     int pw = lv_obj_get_content_width(w->plate);
     int ph = lv_obj_get_content_height(w->plate);
-    if (pw <= 0 || ph <= 0) return;
+    if (pw <= 0 || ph <= 0) return text_ready;
     int vw = lv_obj_get_content_width(view);
     int vh = lv_obj_get_content_height(view);
     int diameter = vw < vh ? vw : vh;
@@ -268,4 +271,5 @@ void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *cloc
         lv_line_set_points(w->second_outline, w->second_points, 2);
         lv_line_set_points(w->second_hand, w->second_points, 2);
     }
+    return text_ready;
 }
