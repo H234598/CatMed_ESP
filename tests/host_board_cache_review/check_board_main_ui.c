@@ -143,7 +143,14 @@ static UiSubmitResult submit(void *context, const UiRequest *request)
         brightness_submits++;
         submitted_brightness = request->value.display_value;
         return UI_SUBMIT_QUEUED;
+    case UI_REQUEST_SET_ROTATION_MODE:
+        assert(request->value.rotation==ROTATION_RANDOM);
+        shared_writes++;
+        return UI_SUBMIT_UNAVAILABLE;
     case UI_REQUEST_SET_ORIENTATION:
+        assert(request->value.orientation==ORIENTATION_90);
+        local_writes++;
+        return UI_SUBMIT_COMMITTED;
     case UI_REQUEST_SET_CLOCK_STYLE:
         local_writes++;
         return UI_SUBMIT_COMMITTED;
@@ -352,6 +359,38 @@ static void check_brightness_abort(lv_obj_t *slider, int y, const char *mode)
     assert(slider_releases == 1 && brightness_submits == 1 &&
            submitted_brightness == 50 && preview_brightness_value == 0);
 }
+static lv_obj_t *find_button(lv_obj_t *parent, const char *text)
+{
+    if (lv_obj_check_type(parent, &lv_button_class)) {
+        lv_obj_t *label = lv_obj_get_child(parent, 0);
+        if (label && lv_obj_check_type(label, &lv_label_class) &&
+            strcmp(lv_label_get_text(label), text) == 0)
+            return parent;
+    }
+    for (unsigned i = 0; i < lv_obj_get_child_count(parent); ++i) {
+        lv_obj_t *found = find_button(lv_obj_get_child(parent, i), text);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static void open_settings_submenu(const char *text)
+{
+    lv_obj_t *button = find_button(lv_screen_active(), text);
+    assert(button);
+    lv_obj_scroll_to_view(button, LV_ANIM_OFF);
+    lv_obj_update_layout(lv_screen_active());
+    lv_area_t bounds;
+    lv_obj_get_coords(button, &bounds);
+    const int x = (bounds.x1 + bounds.x2) / 2;
+    const int y = (bounds.y1 + bounds.y2) / 2;
+    assert(x >= 0 && x < LCD_WIDTH && y >= 0 && y < LCD_HEIGHT);
+    step(false, x, y, false, false, true);
+    step(true, x, y, false, false, true);
+    step(false, x, y, false, false, true);
+    assert(ui_current_view() == SETTINGS);
+}
+
 static void button_center(const char *text, int *x, int *y)
 {
     uint32_t button = 0;
@@ -407,6 +446,9 @@ int main(int argc, char **argv)
     lv_indev_set_mode(lv_touch, LV_INDEV_MODE_EVENT);
     UiServices services = {.submit = submit, .brightness_preview = preview_brightness,
                            .display_settings = read_display};
+#if CONFIG_IDF_TARGET_ESP32C6
+    services.orientation_auto_available = true;
+#endif
     ui_set_services(&services);
     if (brightness) board_set_touch_filter(ui_lvgl_touch_allowed);
     katmed_i18n_select(KATMED_LANG_DE);
@@ -451,8 +493,14 @@ int main(int argc, char **argv)
         return 0;
     }
     int x = 90, y = 100;
-    if (shared) button_center("Zufall", &x, &y);
-    if (local_setting) button_center("90°", &x, &y);
+    if (shared) {
+        open_settings_submenu(katmed_i18n_text("Diashow / Abspielreienfolge"));
+        button_center("Zufall", &x, &y);
+    }
+    if (local_setting) {
+        open_settings_submenu(katmed_i18n_text("Rotation"));
+        button_center("90°", &x, &y);
+    }
 
     step(false, x, y, false, false, true); /* Arm a fresh contact. */
     step(true, x, y, false, false, true);
