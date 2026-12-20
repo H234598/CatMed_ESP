@@ -43,21 +43,27 @@ static unsigned katmed_time_idf_sync_server_ipv4(void) {return sync_server;}
 static int esp_netif_get_dns_info(void *netif, int kind, esp_netif_dns_info_t *out);
 typedef struct {Address ip, gw;} esp_netif_ip_info_t;
 typedef struct {bool up;} esp_netif_t;
-typedef struct {int unused;} wifi_ap_record_t;
+typedef struct {unsigned char bssid[6];} wifi_ap_record_t;
 typedef enum {WIFI_MODE_NULL, WIFI_MODE_STA, WIFI_MODE_AP, WIFI_MODE_APSTA} wifi_mode_t;
 #define ESP_OK 0
 #define IPSTR "%u.%u.%u.%u"
 #define IP2STR(ip) (unsigned)((unsigned char *)&(ip)->addr)[0], (unsigned)((unsigned char *)&(ip)->addr)[1], (unsigned)((unsigned char *)&(ip)->addr)[2], (unsigned)((unsigned char *)&(ip)->addr)[3]
 static esp_netif_t sta = {true}, ap = {true};
 static bool associated = true, fail_read, disconnect_mid_read, zero_ip, zero_gateway;
+static bool roam_on_dns, renew_on_dns;
+static unsigned char bssid_suffix = 1;
+static unsigned station_gateway = 0x010200C0;
 static wifi_mode_t mode = WIFI_MODE_APSTA;
 static esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key) {return !strcmp(key,"WIFI_STA_DEF") ? &sta : &ap;}
 static bool esp_netif_is_netif_up(esp_netif_t *netif) {return netif->up;}
-static int esp_wifi_sta_get_ap_info(wifi_ap_record_t *out) {(void)out; return associated ? 0 : -1;}
+static int esp_wifi_sta_get_ap_info(wifi_ap_record_t *out) {
+    *out = (wifi_ap_record_t){{2, 0, 0, 0, 0, bssid_suffix}};
+    return associated ? 0 : -1;
+}
 static int esp_wifi_get_mode(wifi_mode_t *out) {*out=mode; return 0;}
 static int esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *out) {
     out->ip = (Address){netif==&sta ? 0x0A0200C0 : 0x810200C0};
-    out->gw = (Address){0x010200C0};
+    out->gw = (Address){netif==&sta ? station_gateway : 0x010200C0};
     if (netif==&sta && zero_ip) out->ip.addr=0;
     if (zero_gateway) out->gw.addr=0;
     if (disconnect_mid_read && netif==&sta) associated=false;
@@ -68,6 +74,8 @@ static int esp_netif_get_dns_info(void *netif, int kind, esp_netif_dns_info_t *o
     out->ip.type=ipv6_dns ? 6 : ESP_IPADDR_TYPE_V4;
     out->ip.u_addr.ip4.addr=unknown_dns ? 0 : 0x350200C0;
     if(disconnect_dns) associated=false;
+    if(roam_on_dns) ++bssid_suffix;
+    if(renew_on_dns) station_gateway=0xFE0200C0;
     return fail_dns ? -1 : ESP_OK;
 }
 '''
@@ -96,6 +104,18 @@ int main(void) {
     assert(!strcmp(out.station_ip,"192.0.2.10") && !strcmp(out.gateway,"192.0.2.1"));
     assert(!strcmp(out.ap_ip,"192.0.2.129"));
     assert(!strcmp(out.dns_ip,"192.0.2.53") && !strcmp(out.sync_server_ip,"203.0.113.1"));
+    roam_on_dns=true;
+    network_status(&rt,&out);
+    assert(!out.connected && !out.station_ip[0] && !out.gateway[0] && !out.dns_ip[0] && !out.sync_server_ip[0]);
+    assert(!strcmp(out.ap_ip,"192.0.2.129"));
+    roam_on_dns=false; renew_on_dns=true;
+    network_status(&rt,&out);
+    assert(!out.connected && !out.station_ip[0] && !out.gateway[0] && !out.dns_ip[0] && !out.sync_server_ip[0]);
+    renew_on_dns=false;
+    network_status(&rt,&out);
+    assert(out.connected && !strcmp(out.gateway,"192.0.2.254"));
+    assert(!strcmp(out.station_ip,"192.0.2.10") && !strcmp(out.dns_ip,"192.0.2.53") &&
+           !strcmp(out.sync_server_ip,"203.0.113.1"));
     fail_dns=true; sync_server=0;
     network_status(&rt,&out);
     assert(out.connected && !out.dns_ip[0] && !out.sync_server_ip[0]);

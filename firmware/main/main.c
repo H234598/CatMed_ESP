@@ -1857,27 +1857,28 @@ static void network_status(void *context, UiNetworkStatus *out)
     wifi_ap_record_t access_point;
     if (station && esp_netif_is_netif_up(station) &&
         esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
-        esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr != 0 &&
-        esp_netif_is_netif_up(station) &&
-        esp_wifi_sta_get_ap_info(&access_point) == ESP_OK) {
-        out->connected = true;
-        snprintf(out->station_ip, sizeof(out->station_ip), IPSTR, IP2STR(&ip.ip));
-        if (ip.gw.addr != 0)
-            snprintf(out->gateway, sizeof(out->gateway), IPSTR, IP2STR(&ip.gw));
-    }
-    if (out->connected) {
+        esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr != 0) {
+        uint8_t bssid[sizeof(access_point.bssid)];
+        memcpy(bssid, access_point.bssid, sizeof(bssid));
         esp_netif_dns_info_t dns = {0};
-        if (esp_netif_get_dns_info(station, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
-            dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0)
-            snprintf(out->dns_ip, sizeof(out->dns_ip), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        const bool dns_valid = esp_netif_get_dns_info(station, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0;
         esp_ip4_addr_t server = {.addr = katmed_time_idf_sync_server_ipv4()};
-        if (server.addr != 0)
-            snprintf(out->sync_server_ip, sizeof(out->sync_server_ip), IPSTR, IP2STR(&server));
-        /* Suppress cached values if the station vanished during the snapshot. */
-        if (!esp_netif_is_netif_up(station) || esp_wifi_sta_get_ap_info(&access_point) != ESP_OK) {
-            out->connected = false;
-            out->station_ip[0] = out->gateway[0] = 0;
-            out->dns_ip[0] = out->sync_server_ip[0] = 0;
+        /* Discard the STA snapshot if the AP or displayed IPv4 lease changed. */
+        esp_netif_ip_info_t current;
+        if (esp_netif_is_netif_up(station) &&
+            esp_netif_get_ip_info(station, &current) == ESP_OK &&
+            current.ip.addr == ip.ip.addr && current.gw.addr == ip.gw.addr &&
+            esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
+            memcmp(bssid, access_point.bssid, sizeof(bssid)) == 0) {
+            out->connected = true;
+            snprintf(out->station_ip, sizeof(out->station_ip), IPSTR, IP2STR(&ip.ip));
+            if (ip.gw.addr != 0)
+                snprintf(out->gateway, sizeof(out->gateway), IPSTR, IP2STR(&ip.gw));
+            if (dns_valid)
+                snprintf(out->dns_ip, sizeof(out->dns_ip), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+            if (server.addr != 0)
+                snprintf(out->sync_server_ip, sizeof(out->sync_server_ip), IPSTR, IP2STR(&server));
         }
     }
     wifi_mode_t mode;
