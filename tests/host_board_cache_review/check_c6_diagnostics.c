@@ -60,10 +60,14 @@ int main(void) {
  for(unsigned i=1;i<=5;++i)poll_orientation(i*100);
  assert(board_auto_orientation(&pose) && pose==ORIENTATION_180);
  imu_x=-8192;imu_y=0;
- for(unsigned i=6;i<=10;++i)poll_orientation(i*100);
+ poll_orientation(600);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_180);
+ for(unsigned i=7;i<=10;++i)poll_orientation(i*100);
  assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
- imu_fault=1;poll_orientation(1100);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
- imu_fault=0;imu_x=0;imu_z=8192;poll_orientation(1200);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ imu_fault=1;poll_orientation(1100);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ imu_fault=0;imu_x=0;imu_z=8192;poll_orientation(1200);assert(!board_auto_orientation(&pose) && pose==ORIENTATION_90);
+ imu_z=0;imu_x=-8192;
+ for(unsigned i=13;i<=16;++i){poll_orientation(i*100);assert(!board_auto_orientation(&pose));}
+ poll_orientation(1700);assert(board_auto_orientation(&pose) && pose==ORIENTATION_90);
 
  BoardTouchDiagnostics s=board_touch_diagnostics();assert(!s.init && !s.probe && !s.sequence && !s.transfer && !s.sample);
  for(init_fault=1;init_fault<=4;++init_fault) {

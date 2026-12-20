@@ -13,6 +13,7 @@ bool board_orientation_update(BoardOrientationPolicy *s, bool ok,
     if (!ok || major<4915 || major>12288 || az>5734 ||
         major-minor<2048 || ax+ay+az>18022) {
         s->pending=false;
+        s->valid=false;
         return false;
     }
     /* C6 QMI8658A mounting frame: the complete four-pose acceptance against

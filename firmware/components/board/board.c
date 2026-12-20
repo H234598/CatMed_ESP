@@ -394,7 +394,7 @@ bool board_auto_orientation(Orientation *orientation)
 #if CONFIG_IDF_TARGET_ESP32C6
     if (!orientation) return false;
     portENTER_CRITICAL(&touch_lock);
-    const bool valid=orientation_policy.valid;
+    const bool valid=orientation_policy.valid && !orientation_policy.pending;
     if (valid) *orientation=orientation_policy.accepted;
     portEXIT_CRITICAL(&touch_lock);
     return valid;

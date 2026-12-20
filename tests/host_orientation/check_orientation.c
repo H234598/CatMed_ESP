@@ -39,9 +39,10 @@ static void mounted_frame_stability(void)
     assert(!board_orientation_update(&edge,true,8192,6145,0,700));
     assert(!board_orientation_update(&edge,true,0,8192,5735,800));
     assert(!board_orientation_update(&edge,true,8192,4097,5734,900));
-    assert(edge.valid && edge.accepted==ORIENTATION_270 && !edge.pending);
-    stable(&edge,0,8192,5734,1000,ORIENTATION_180);
-    stable(&edge,8192,6144,0,2000,ORIENTATION_270);
+    assert(!edge.valid && edge.accepted==ORIENTATION_270 && !edge.pending);
+    stable(&edge,8192,0,0,1000,ORIENTATION_270);
+    stable(&edge,0,8192,5734,2000,ORIENTATION_180);
+    stable(&edge,8192,6144,0,3000,ORIENTATION_270);
 }
 int main(void)
 {

@@ -7,8 +7,8 @@ typedef struct {
     uint64_t since_ms;
     bool pending, valid;
 } BoardOrientationPolicy;
-/* Flat, implausible, failed or interrupted samples break the dwell, retaining
- * the last plausible orientation. No allocation, clock or I/O in this policy. */
+/* Flat, implausible or failed samples withdraw the current decision. Keep
+ * the last accepted angle for reference while a new stable pose is found. */
 bool board_orientation_update(BoardOrientationPolicy *state, bool sample_ok,
     int16_t x, int16_t y, int16_t z, uint64_t now_ms);
 #endif
