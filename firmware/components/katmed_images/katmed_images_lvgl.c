@@ -695,6 +695,15 @@ static void show_fallback(lv_obj_t *image, lv_obj_t *label)
     lv_obj_set_hidden(label, false);
 }
 
+static bool set_image_source(lv_obj_t *image, const char *source)
+{
+    lv_image_set_src(image, source);
+    const void *actual_source = lv_image_get_src(image);
+    /* A failed path copy can leave the preceding LVGL source in place. */
+    return actual_source != NULL && lv_image_src_get_type(actual_source) == LV_IMAGE_SRC_FILE &&
+           strcmp((const char *)actual_source, source) == 0;
+}
+
 static void image_event(lv_event_t *event)
 {
     lv_obj_t *image = lv_event_get_target_obj(event);
@@ -783,13 +792,15 @@ KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback_labe
     katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_SELECT,false,(uint8_t)status);
     if(status == KATMED_IMAGE_OK) status = decode_check(&selection);
     if(status == KATMED_IMAGE_OK) {
-        const char *source = render_cache_ready ? render_cache_source : selection.lvgl_path;
-        lv_image_set_src(image, source);
-        const void *actual_source = lv_image_get_src(image);
-        /* LVGL can retain the previous source when copying a new path fails.
-         * A non-NULL source alone therefore does not prove this selection. */
-        if(actual_source == NULL || lv_image_src_get_type(actual_source) != LV_IMAGE_SRC_FILE ||
-           strcmp((const char *)actual_source, source) != 0)
+        bool installed = false;
+        if(render_cache_ready) {
+            installed = set_image_source(image, render_cache_source);
+            if(!installed) {
+                clear_render_cache();
+                lv_image_set_src(image, NULL);
+            }
+        }
+        if(!installed && !set_image_source(image, selection.lvgl_path))
             status = KATMED_IMAGE_IO_ERROR;
     }
     if(status == KATMED_IMAGE_OK) {

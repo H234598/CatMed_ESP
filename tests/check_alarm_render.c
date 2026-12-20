@@ -464,6 +464,13 @@ int main(int argc, char **argv)
     fail_cache_write=false;
     assert(strncmp(lv_image_get_src(bg),"K:/active-",10)!=0);
     draw();assert(katmed_images_last_error()==KATMED_IMAGE_OK);
+    /* A rejected BIN on the first open must leave the verified JPEG visible. */
+    corrupt_cache_read=true;
+    assert(katmed_images_present(bg,fallback,0,local.orientation)==KATMED_IMAGE_OK);
+    assert(!corrupt_cache_read && !lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strcmp(lv_fs_get_ext(lv_image_get_src(bg)), "jpg")==0);
+    draw();assert(katmed_images_last_error()==KATMED_IMAGE_OK);
+    puts("cache_first_open_failure_original_JPEG=1");
     assert(katmed_images_present(bg,fallback,0,local.orientation)==KATMED_IMAGE_OK);
     assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
     /* Catalog validation can fail independently of the visible image. */
