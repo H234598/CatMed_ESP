@@ -7,6 +7,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 from importlib.metadata import version
+import json
 from pathlib import Path
 import shutil
 import socket
@@ -188,6 +189,13 @@ class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
             finally:
                 await hass.async_stop(force=True)
                 sys.path.remove(directory)
+
+            stored = json.loads((Path(directory) / '.storage/core.config_entries').read_text())
+            entries = [item for item in stored['data']['entries']
+                       if item['entry_id'] == entry.entry_id]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]['data'], dict(entry.data))
+            self.assertEqual(entries[0]['unique_id'], entry.unique_id)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

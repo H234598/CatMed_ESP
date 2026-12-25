@@ -35,7 +35,7 @@ async def async_setup_entry(hass, entry):
     except BaseException as setup_error:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         try:
-            await _close_session(None if isinstance(setup_error, CancelledError) else client, session)
+            await _close_session(client, session)
         except (Exception, CancelledError) as close_error:
             setup_error.add_note(f"Session close failed during setup ({type(close_error).__name__})")
         raise

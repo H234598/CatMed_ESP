@@ -430,6 +430,27 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.session.close.assert_awaited_once()
         self.assertEqual(self.hass.data, {})
 
+    async def test_cancelled_platform_setup_releases_authenticated_session(self):
+        self.session.responses = iter([Response(LOGIN_WITH_CSRF, cookie='a'*64),
+                                       Response(sample()), Response({'authenticated': False})])
+        started = asyncio.Event()
+
+        async def forward_platforms(*_args):
+            started.set()
+            await asyncio.Future()
+
+        self.hass.config_entries.async_forward_entry_setups.side_effect = forward_platforms
+        setup = asyncio.create_task(self.integration.async_setup_entry(self.hass, self.entry))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+        finally:
+            setup.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await setup
+        self.assertEqual(self.session.calls[-1][:2], ('POST', 'https://192.0.2.1/api/logout'))
+        self.session.close.assert_awaited_once()
+        self.assertNotIn(self.entry.entry_id, self.hass.data[self.integration.DOMAIN])
+
 
 class EventEntityTests(unittest.TestCase):
     def test_actual_event_handler_emits_pressed_only_and_never_on_failure(self):
