@@ -423,13 +423,18 @@ int main(int argc, char **argv)
     assert(r.files == 0);
     assert(remove(KATMED_SOURCE_EXPORT_HOST_TEST "/acme/renewal.json.katmed-1") == 0);
 
-    assert(symlink(KATMED_SOURCE_EXPORT_HOST_TEST "/acme/account.json",
+    /* A relative host prefix must still test a link to an existing file,
+     * rather than accidentally creating a dangling relative target. */
+    char symlink_target[PATH_MAX];
+    assert(realpath(KATMED_SOURCE_EXPORT_HOST_TEST "/acme/account.json", symlink_target));
+    assert(symlink(symlink_target,
                    KATMED_SOURCE_EXPORT_HOST_TEST "/acme/renewal.json") == 0);
     r = run(false);
     assert(r.files == 0);
     assert(unlink(KATMED_SOURCE_EXPORT_HOST_TEST "/acme/renewal.json") == 0);
 
-    assert(symlink(KATMED_SOURCE_EXPORT_HOST_TEST "/user-images/img-00000001.jpg",
+    assert(realpath(KATMED_SOURCE_EXPORT_HOST_TEST "/user-images/img-00000001.jpg", symlink_target));
+    assert(symlink(symlink_target,
                    KATMED_SOURCE_EXPORT_HOST_TEST "/user-images/img-00000003.jpg") == 0);
     r = run(false);
     assert(r.files == 0);

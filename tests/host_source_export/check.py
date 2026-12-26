@@ -60,7 +60,9 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
         (logical / name).mkdir(parents=True, exist_ok=True, mode=0o700)
     command = [
         str(compiler), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", "-pthread",
-        f'-DKATMED_SOURCE_EXPORT_HOST_TEST="{root}"',
+        # Keep the device-sized filesystem prefix independent of the host's
+        # potentially long managed scratch path; the process owns cwd=base.
+        f'-DKATMED_SOURCE_EXPORT_HOST_TEST="{root.name}"',
         "-I", str(ROOT / "tests/host_source_export/stubs"),
         "-I", str(ROOT / "firmware/components/katmed_security/include"),
         str(ROOT / "tests/host_source_export/check.c"),
@@ -70,7 +72,8 @@ with tempfile.TemporaryDirectory(prefix="katmed-export-") as base:
     ]
     env = {"PATH": "/usr/bin:/bin", "TMPDIR": base}
     subprocess.run(command, check=True, cwd=base, env=env)  # nosec B603 - Verified system compiler, fixed flags, validated source path.
-    subprocess.run([str(binary), str(fixture), str(logical), str(offline)], check=True)  # nosec B603 - Private compiled fixture with three test-owned paths.
+    subprocess.run([str(binary), fixture.name, logical.name, offline.name], check=True,
+                   cwd=base)  # nosec B603 - Private compiled fixture with three test-owned paths.
     after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert before == after
     for path, data in before.items():
