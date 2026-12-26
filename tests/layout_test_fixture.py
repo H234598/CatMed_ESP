@@ -31,6 +31,21 @@ class BlockLiveImports(importlib.abc.MetaPathFinder):
 
 
 class BuildIdContractNoIO(unittest.TestCase):
+    def load_with_synthetic_idf_path(self, name, path):
+        expected = ["bash", path.with_name("idf_env.sh"), "--idf-path"]
+
+        def idf_path(*args, **kwargs):
+            if args != (expected,) or kwargs != {"text": True}:
+                return self.forbidden(*args, **kwargs)
+            return str(self.work / "synthetic-idf") + "\n"
+
+        # The override helper resolves its default SDK at import time. Supply
+        # that one value without running the script or changing the Popen guard.
+        with mock.patch.object(subprocess, "check_output", side_effect=idf_path) as request:
+            module = load_public(name, path)
+        request.assert_called_once_with(expected, text=True)
+        return module
+
     def forbidden(self, *args, **kwargs):
         self.blocked.append((args, kwargs))
         raise AssertionError('NO_IO: operation outside synthetic fixture')

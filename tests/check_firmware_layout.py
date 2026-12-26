@@ -375,7 +375,7 @@ class OldC3Development001NoIO(guard_fixture.BuildIdContractNoIO):
                                        for k, v in self.settings.items()))
 
     def test_c3_final_override_graph_checks_compiled_profile(self):
-        compat = guard_fixture.load_public("graph247", OVERRIDE_TOOL)
+        compat = self.load_with_synthetic_idf_path("graph247", OVERRIDE_TOOL)
         target = "esp32c3"
         firmware = self.root / "firmware"
         root = self.build / "katmed-overrides"
@@ -730,7 +730,9 @@ class OldC3Development001NoIO(guard_fixture.BuildIdContractNoIO):
                        lambda: socket.getaddrinfo("synthetic.invalid", 80),
                        lambda: socket.socket(),
                        lambda: socket.create_connection(("127.0.0.1", 1)),
-                       # Both process calls are replaced by the fixture's rejecting mock.
+                       # Process creation remains forbidden outside the import stub.
+                       lambda: subprocess.check_output(
+                           ["bash", OVERRIDE_TOOL.with_name("idf_env.sh"), "--idf-path"], text=True),  # nosec B603, B607
                        lambda: subprocess.Popen(["synthetic-command"]),  # nosec B603, B607
                        lambda: os.system("synthetic-command"),  # nosec B605, B607
                        lambda: serial.Serial("synthetic-port"),
