@@ -174,6 +174,7 @@ elif [[ "$mode" == host ]]; then
     bash tests/host_mesh/check_admission.sh
     python3 tests/host_mesh/check_vendor_ie_diag.py
     bash tests/host_store/check_store.sh
+    bash tests/host_names/check_store.sh
     bash tests/host_security/check.sh
     python3 tests/host_source_export/check.py
     python3 tests/host_security_migration/check.py
@@ -233,6 +234,10 @@ elif [[ "$mode" == host ]]; then
     # Lightweight adapter contracts only; the real HA Core fixture remains separate.
     python3 -m unittest discover -s tests/ha_integration -p 'test_adapter.py'
     bash tests/host_runtime_metrics/check_runtime_metrics.sh
+    KATMED_HOST_LVGL_SOURCE="$KATMED_HOST_LVGL_SOURCE" \
+        KATMED_HOST_LVGL_LIBRARY="$ui_build/lvgl/liblvgl.a" \
+        KATMED_HOST_LVGL_CONF="$repo/firmware/components/katmed_ui/host/lv_conf_34k.h" \
+        bash tests/host_runtime_metrics/check_main_runtime.sh
     bash tests/host_store/check_main_submit.sh
     KATMED_TEST_CHIP=6 bash tests/host_store/check_main_submit.sh orientation
     bash tests/host_mesh/check_engine.sh
