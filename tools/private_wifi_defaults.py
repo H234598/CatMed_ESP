@@ -5,8 +5,9 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404 - Read Git worktree metadata before accepting private paths.
 import sys
 import tempfile
 
@@ -17,6 +18,9 @@ class ConfigError(Exception):
 
 def require_external_private_paths(*paths: pathlib.Path) -> None:
     source = pathlib.Path(__file__).resolve().parents[1]
+    git = shutil.which("git", path=os.defpath)
+    if git is None:
+        raise ConfigError("could not verify the private path's Git boundary")
     env = dict(os.environ, LC_ALL="C")
     for override in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
         env.pop(override, None)
@@ -28,8 +32,9 @@ def require_external_private_paths(*paths: pathlib.Path) -> None:
         ancestor = target
         while not ancestor.is_dir():
             ancestor = ancestor.parent
-        lookup = subprocess.run(
-            ["git", "-C", str(ancestor), "rev-parse", "--is-inside-work-tree", "--is-bare-repository"],
+        # Fixed, read-only Git operation; the resolved directory is a separate argument.
+        lookup = subprocess.run(  # nosec B603
+            [git, "-C", str(ancestor), "rev-parse", "--is-inside-work-tree", "--is-bare-repository"],
             env=env, capture_output=True, text=True, check=False,
         )
         if lookup.returncode == 0:

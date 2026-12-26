@@ -732,7 +732,8 @@ class OldC3Development001NoIO(guard_fixture.BuildIdContractNoIO):
                        lambda: socket.create_connection(("127.0.0.1", 1)),
                        # Process creation remains forbidden outside the import stub.
                        lambda: subprocess.check_output(
-                           ["bash", OVERRIDE_TOOL.with_name("idf_env.sh"), "--idf-path"], text=True),  # nosec B603, B607
+                           ["/bin/bash", OVERRIDE_TOOL.with_name("idf_env.sh"), "--idf-path"],
+                           text=True),  # nosec B603 - The fixture blocks Popen.
                        lambda: subprocess.Popen(["synthetic-command"]),  # nosec B603, B607
                        lambda: os.system("synthetic-command"),  # nosec B605, B607
                        lambda: serial.Serial("synthetic-port"),

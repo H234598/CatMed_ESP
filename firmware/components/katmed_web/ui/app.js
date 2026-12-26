@@ -493,7 +493,7 @@
     let page;
     try {
       do {
-        page = await api("/api/images?offset=" + images.size);
+        page = await api(`/api/images?offset=${images.size}`);
         if (load !== imageListLoad) return;
         validateImagePage(page);
         count ??= page.image_count;
@@ -563,7 +563,7 @@
     ++catalogLoads;
     try {
       const offset = append ? state.catalogOffset : 0;
-      renderCatalog(await api("/api/catalog/images?offset=" + offset), append);
+      renderCatalog(await api(`/api/catalog/images?offset=${offset}`), append);
     } finally { button.disabled = --catalogLoads > 0; }
   }
 
@@ -913,7 +913,7 @@
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
       if (error.status === 401) await handleFailure(error);
-      else notice(tr("Einstellung gespeichert.") + " " + tr("Status unbekannt."), true);
+      else notice(`${tr("Einstellung gespeichert.")} ${tr("Status unbekannt.")}`, true);
     }
     finally { setBusy(form, false); }
   });

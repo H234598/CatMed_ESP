@@ -32,7 +32,7 @@ class BlockLiveImports(importlib.abc.MetaPathFinder):
 
 class BuildIdContractNoIO(unittest.TestCase):
     def load_with_synthetic_idf_path(self, name, path):
-        expected = ["bash", path.with_name("idf_env.sh"), "--idf-path"]
+        expected = ["/bin/bash", path.with_name("idf_env.sh"), "--idf-path"]
 
         def idf_path(*args, **kwargs):
             if args != (expected,) or kwargs != {"text": True}:

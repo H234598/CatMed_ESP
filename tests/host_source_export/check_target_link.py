@@ -25,8 +25,9 @@ args = parser.parse_args()
 build = args.build_dir or ROOT / "firmware" / f"build-a61-{args.board}-security"
 ninja = shutil.which("ninja")
 if ninja is None:
-    tools = Path(subprocess.check_output(
-        ["bash", ROOT / "tools/idf_env.sh", "--tools-dir"], text=True,
+    # This fixed locator is independent of the caller's ELF/build arguments.
+    tools = Path(subprocess.check_output(  # nosec B603
+        ["/bin/bash", ROOT / "tools/idf_env.sh", "--tools-dir"], text=True,
     ).removesuffix("\n"))
     ninja = str(tools / "bootstrap/bin/ninja")
 if not Path(ninja).is_file() or not (build / "katmed_foundation.elf").is_file():

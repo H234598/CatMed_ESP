@@ -19,8 +19,9 @@ SOURCE_HASH = "eed2df8383f3aee4a38011cc96f4124aeff4fa0c07abf26e24d8a451c0306a77"
 PATCHED_HASH = "d52c296ce82fac29c8a00df8a13b2d744495cefb0ea913f68d5f9a8482a55ddd"
 CMAKE_HASH = "11b60a67081ccce988b99e8c9f0cb9664843ec03a968a60da9e87a69bf32a62f"
 CMAKE_MARKER = "KATMED_IOT_BRIDGE_IDF6_PATCH_GATE_1"
-IDF6_PATH = Path(subprocess.check_output(
-    ["bash", Path(__file__).with_name("idf_env.sh"), "--idf-path"], text=True,
+# The sibling locator reports the SDK path without activating an SDK.
+IDF6_PATH = Path(subprocess.check_output(  # nosec B603
+    ["/bin/bash", Path(__file__).with_name("idf_env.sh"), "--idf-path"], text=True,
 ).removesuffix("\n"))
 REPLACEMENTS = (
     (b'ESP_ERROR_CHECK(esp_wifi_set_config(ESP_IF_WIFI_STA, &wifi_cfg));',

@@ -5,13 +5,21 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import subprocess  # nosec B404 - Run fixed commands against synthetic Git and SDK fixtures.
 import tempfile
 from unittest.mock import patch
 
 
 TOOL = Path(__file__).resolve().parents[1] / "tools/prepare_iot_bridge_compat.py"
 SDK_NAME = "esp-idf-v6.1-acme-20261019"
+ENV_SCRIPT = "idf_env.sh"
+CI_SDK = Path("/opt/esp/idf")
+GIT = "/usr/bin/git"
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
 
 
 def load_tool(path: Path = TOOL):
@@ -35,40 +43,42 @@ def check_shared_tools_root(project: Path) -> None:
     shared_tools = project / ".hive/cache/katmed-tools"
     custom_tools = project / "external tools"
     repo.mkdir(parents=True)
-    subprocess.run(["git", "init", "--quiet", repo], check=True)
-    git = ["git", "-C", repo, "-c", "core.hooksPath=/dev/null"]
-    subprocess.run(
+    # All Git operations target the temporary project created by this fixture.
+    subprocess.run([GIT, "init", "--quiet", repo], check=True)  # nosec B603
+    git = [GIT, "-C", repo, "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(  # nosec B603
         [
             *git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "Fixture",
         ],
         check=True,
     )
-    subprocess.run([*git, "worktree", "add", "--quiet", "--detach", checkout], check=True)
+    subprocess.run([*git, "worktree", "add", "--quiet", "--detach", checkout], check=True)  # nosec B603
     snapshot = project / ".hive/tmp/exported-build/disk/source"
-    scripts = [root / "tools/idf_env.sh" for root in (checkout, snapshot)]
+    scripts = [root / "tools" / ENV_SCRIPT for root in (checkout, snapshot)]
     for script in scripts:
         script.parent.mkdir(parents=True)
-        shutil.copyfile(TOOL.with_name("idf_env.sh"), script)
+        shutil.copyfile(TOOL.with_name(ENV_SCRIPT), script)
         shutil.copyfile(TOOL, script.with_name(TOOL.name))
     for tools, override in ((shared_tools, ""), (custom_tools, str(custom_tools))):
         sdk = tools / SDK_NAME
         sdk.mkdir(parents=True)
         (sdk / "export.sh").write_text("true\n", encoding="utf-8")
         for script in scripts:
-            result = subprocess.check_output(
+            # The fixed shell snippet sources only the checked-in script copied above.
+            result = subprocess.check_output(  # nosec B603
                 [
-                    "bash", "-euo", "pipefail", "-c",
+                    "/bin/bash", "-euo", "pipefail", "-c",
                     'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script,
                 ],
                 env={**os.environ, "KATMED_TOOLS_DIR": override},
                 text=True,
             )
-            assert result.splitlines() == [str(tools), str(sdk)]
+            check(result.splitlines() == [str(tools), str(sdk)], "Environment resolved a different SDK")
             with patch.dict(os.environ, {"KATMED_TOOLS_DIR": override}):
                 compat = load_tool(script.with_name(TOOL.name))
-                assert compat.IDF6_PATH == sdk
-                assert compat._validate_idf_scope(sdk, "false") == sdk.resolve()
+                check(compat.IDF6_PATH == sdk, "Compatibility tool resolved a different SDK")
+                check(compat._validate_idf_scope(sdk, "false") == sdk.resolve(), "Shared or explicit SDK rejected")
 
 
 def main() -> None:
@@ -77,24 +87,28 @@ def main() -> None:
         portable.mkdir()
         script = portable / TOOL.name
         shutil.copyfile(TOOL, script)
-        shutil.copyfile(TOOL.with_name("idf_env.sh"), portable / "idf_env.sh")
+        shutil.copyfile(TOOL.with_name(ENV_SCRIPT), portable / ENV_SCRIPT)
         with patch.dict(os.environ, {"HOME": scratch}, clear=True):
             default_tool = load_tool(script)
             default_sdk = Path(scratch) / ".local/share/katmed-tools" / SDK_NAME
-            assert default_tool.IDF6_PATH == default_sdk
-            assert default_tool._validate_idf_scope(default_sdk, "false") == default_sdk.resolve()
+            check(default_tool.IDF6_PATH == default_sdk, "Portable lookup did not use the test HOME")
+            check(default_tool._validate_idf_scope(default_sdk, "false") == default_sdk.resolve(),
+                  "Portable SDK rejected")
             rejects(default_tool, default_sdk.parent / "esp-idf-v5.5.5", "false")
-            rejects(default_tool, Path("/opt/esp/idf"), "false")
-            assert default_tool._validate_idf_scope(Path("/opt/esp/idf"), "true") == Path("/opt/esp/idf")
+            rejects(default_tool, CI_SDK, "false")
+            check(default_tool._validate_idf_scope(CI_SDK, "true") == CI_SDK, "Pinned CI SDK rejected")
             rejects(default_tool, Path("/opt/esp/other"), "true")
 
             unregistered = Path(scratch) / "unregistered"
-            unbound_script = unregistered / ".hive/tmp/export/disk/source/tools/idf_env.sh"
+            unbound_script = unregistered / ".hive/tmp/export/disk/source/tools" / ENV_SCRIPT
             unbound_script.parent.mkdir(parents=True)
             (unregistered / ".hive/cache/katmed-tools").mkdir(parents=True)
-            shutil.copyfile(TOOL.with_name("idf_env.sh"), unbound_script)
-            tools_dir = subprocess.check_output(["bash", unbound_script, "--tools-dir"], text=True).strip()
-            assert tools_dir == str(default_sdk.parent)
+            shutil.copyfile(TOOL.with_name(ENV_SCRIPT), unbound_script)
+            # This is the checked-in locator copied into the synthetic unbound tree.
+            tools_dir = subprocess.check_output(  # nosec B603
+                ["/bin/bash", unbound_script, "--tools-dir"], text=True,
+            ).strip()
+            check(tools_dir == str(default_sdk.parent), "Unbound export adopted an unregistered tools directory")
 
         with patch.dict(os.environ, {"KATMED_TOOLS_DIR": scratch}, clear=True):
             custom_tool = load_tool()

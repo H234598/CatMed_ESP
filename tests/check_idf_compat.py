@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-TOOLS = Path(subprocess.check_output(
-    ["bash", REPO / "tools/idf_env.sh", "--tools-dir"], text=True,
+# Query the repository's fixed SDK locator without sourcing the SDK.
+TOOLS = Path(subprocess.check_output(  # nosec B603
+    ["/bin/bash", REPO / "tools/idf_env.sh", "--tools-dir"], text=True,
 ).removesuffix("\n"))
 SDK = TOOLS / "esp-idf-v5.5.5"
 spec = importlib.util.spec_from_file_location('compat', REPO / 'tools/prepare_idf_compat.py')
