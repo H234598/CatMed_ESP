@@ -1717,6 +1717,11 @@ StoreResult store_save_setup(Store *store, const StoreProvision *wanted) {
     if (binding && different && !first &&
         (has_group_state(store->record) || (store->record.group_origin==STORE_GROUP_ORIGIN_FIRST_BOUND &&
         !store->record.provision.configured))) return store->last_error=STORE_STALE;
+    if (binding && different && store->external_group_state) {
+        const StoreResult external=store->external_group_state(store->external_group_state_context);
+        if (external!=STORE_NOT_FOUND)
+            return store->last_error=external==STORE_OK ? STORE_STALE : external;
+    }
     if (store->record.next_sequence==UINT64_MAX) return STORE_FULL;
     if (!binding && !explicit_offline(store->record) && store->offline_backend.read) {
         StoreOfflineRecord next{};

@@ -170,6 +170,10 @@ typedef struct {
 typedef struct {
     StoreBackend backend;
     StoreBackend offline_backend;
+    /* Bind after store_open when this owner has separate group data.
+     * STORE_OK means present, STORE_NOT_FOUND means confirmed absent. */
+    StoreResult (*external_group_state)(void *context);
+    void *external_group_state_context;
     StoreOfflineRecord offline;
     StoreResult offline_status;
     bool offline_active;

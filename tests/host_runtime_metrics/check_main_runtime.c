@@ -75,6 +75,15 @@ int main(void)
            !runtime.store.record.provision.configured);
     main_runtime_check_boundaries(801);
     check_display_dispatch();
+    assert(runtime.store.external_group_state == names_idf_group_state);
+    assert(runtime.store.external_group_state_context == &runtime.names_nvs &&
+           runtime.names_nvs.nvs == &runtime.nvs);
+    StoreProvision first_setup = {
+        .configured = true, .network_mode = STORE_NETWORK_MESH_ONLY,
+        .group = {1}, .secret = {1}
+    };
+    assert(store_save_setup(&runtime.store, &first_setup) == STORE_IO);
+    assert(writes == 1 && !runtime.store.record.provision.configured);
     printf("main runtime: 802 ticks, samples 25/10025/20025 ms, renders=%u, one boot write, "
            "boot alarm without dose, UI mailbox PASS\n", render_calls);
     return 0;

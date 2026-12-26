@@ -157,7 +157,15 @@ void store_idf_close_backend(StoreIdfNvs *nvs)
 NamesBackend names_idf_backend(NamesIdf *names, StoreIdfNvs *nvs)
 {
     assert(names && nvs && nvs->opened);
+    *names = (NamesIdf){.nvs = nvs, .fd = {-1, -1}};
     return (NamesBackend){0};
+}
+StoreResult names_idf_group_state(void *context)
+{
+    NamesIdf *names = context;
+    assert(image_mounts == 1 && names && names->nvs && names->nvs->opened);
+    /* This fixture's katmed_image_store_mount reports unavailable. */
+    return STORE_IO;
 }
 void names_idf_close(NamesIdf *names)
 {

@@ -9,8 +9,12 @@
 #include <cerrno>
 static std::map<std::string,std::vector<uint8_t>> durable,staged;
 static int commit_fail,set_error,file_fault,read_fail;
+static bool fs_info_fail;
 static size_t fs_free=4*1024*1024;
-extern "C" esp_err_t esp_littlefs_info(const char *,size_t *total,size_t *used){*total=4*1024*1024;*used=*total-fs_free;return ESP_OK;}
+extern "C" esp_err_t esp_littlefs_info(const char *,size_t *total,size_t *used){
+    if(fs_info_fail)return 99;
+    *total=4*1024*1024;*used=*total-fs_free;return ESP_OK;
+}
 extern "C" esp_err_t katmed_nvs_init(void){return ESP_OK;}
 extern "C" esp_err_t nvs_get_stats(const char *,nvs_stats_t *s){*s={12,400,630,1};return ESP_OK;}
 extern "C" ssize_t __real_write(int,const void *,size_t);
@@ -43,9 +47,81 @@ int main(){
     StoreBackend app_backend{};assert(store_idf_open_backend(&nvs,&app_backend)==STORE_OK);
     Store app{};StoreRecovery recovery{};uint8_t catalog[32]={8};
     assert(store_open(&app,app_backend,111,catalog,1,&recovery)==STORE_OK);
-    assert(names_open(&store,names_idf_backend(&idf,&nvs),111,group)==NAMES_OK);
+    const NamesBackend names_backend=names_idf_backend(&idf,&nvs);
+    app.external_group_state=names_idf_group_state;
+    app.external_group_state_context=&idf;
+    StoreProvision setup{};
+    setup.configured=true;
+    setup.network_mode=STORE_NETWORK_MESH_ONLY;
+    memcpy(setup.group,group,sizeof(group));
+    setup.secret[0]=1;
+    assert(durable.count("names_ctl")==0 && durable.count("names_view")==0);
+    {
+        const auto unbound=durable;
+        fs_info_fail=true;
+        assert(store_save_setup(&app,&setup)==STORE_IO);
+        fs_info_fail=false;
+        assert(!app.record.provision.configured && durable==unbound && staged.empty());
+
+        assert(names_backend.truncate(names_backend.context,0,0)==STORE_OK);
+        assert(store_save_setup(&app,&setup)==STORE_STALE);
+        assert(!app.record.provision.configured && durable==unbound && staged.empty());
+        uint32_t length=1;
+        assert(names_backend.size(names_backend.context,0,&length)==STORE_OK && length==0);
+        names_idf_close(&idf);
+        assert(names_idf_clear_files());
+    }
+    assert(store_save_setup(&app,&setup)==STORE_OK);
+    StoreProvision different=setup;
+    different.group[0]=3;
+    assert(store_save_setup(&app,&different)==STORE_OK);
+    assert(memcmp(app.record.bound_group,different.group,sizeof(group))==0);
+    assert(store_save_setup(&app,&setup)==STORE_OK);
+    assert(names_open(&store,names_backend,111,group)==NAMES_OK);
     assert(names_initialize(&store,registry)==NAMES_OK);publish();
     assert(names_reserve(&store,111,nullptr,0)==NAMES_OK);publish();
+    reopen();
+    const auto before_switch=durable;
+    read_fail=1;
+    assert(store_save_setup(&app,&different)==STORE_IO);
+    assert(read_fail==0 && durable==before_switch && staged.empty());
+    const StoreResult switched=store_save_setup(&app,&different);
+    if(switched!=STORE_OK)
+        assert(switched==STORE_STALE && durable==before_switch && staged.empty());
+    Store app_reopened{};
+    assert(store_open(&app_reopened,app_backend,111,catalog,1,&recovery)==STORE_OK);
+    if(switched==STORE_OK){
+        assert(memcmp(app_reopened.record.bound_group,different.group,sizeof(group))==0);
+        NamesStore mismatched{};
+        assert(names_open(&mismatched,store.backend,111,app_reopened.record.bound_group)==NAMES_CORRUPT);
+        fputs("RED: accepted group switch stranded the durable Names ledger\n",stderr);
+        return 86;
+    }
+    assert(memcmp(app.record.bound_group,group,sizeof(group))==0);
+    assert(memcmp(app_reopened.record.bound_group,group,sizeof(group))==0);
+    app_reopened.external_group_state=app.external_group_state;
+    app_reopened.external_group_state_context=app.external_group_state_context;
+    app=app_reopened;
+    reopen();
+    assert(names_cursor(&store)==2);
+    const auto setup_ctl=durable.at("names_ctl"),setup_view=durable.at("names_view");
+    assert(store_save_setup(&app,&setup)==STORE_OK);
+    StoreProvision online=setup;
+    online.network_mode=STORE_NETWORK_ONLINE;
+    memcpy(online.ssid,"wifi-a",6);online.ssid_length=6;
+    memcpy(online.password,"testonly",8);online.password_length=8;
+    memcpy(online.time_source,"time.example",12);online.time_source_length=12;
+    assert(store_save_setup(&app,&online)==STORE_OK);
+    online.ssid[5]='b';
+    assert(store_save_setup(&app,&online)==STORE_OK);
+    StoreProvision offline{};
+    offline.configured=true;offline.network_mode=STORE_NETWORK_OFFLINE;
+    assert(store_save_setup(&app,&offline)==STORE_OK);
+    assert(memcmp(app.record.bound_group,group,sizeof(group))==0);
+    assert(durable.at("names_ctl")==setup_ctl && durable.at("names_view")==setup_view);
+    reopen();
+    assert(names_cursor(&store)==2);
+    assert(store_save_setup(&app,&setup)==STORE_OK);
     for(uint64_t i=2;i<=1000;++i){assert(names_reserve(&store,100000+i,nullptr,0)==NAMES_OK);assert(names_cursor(&store)==i);publish();assert(names_cursor(&store)==i+1);}
     reopen();assert(names_cursor(&store)==1001);
     for(uint64_t i=2;i<=1000;++i){uint16_t confirmed=0,pending=0;assert(names_lookup(&store,100000+i,&confirmed,&pending)==NAMES_OK);assert(confirmed==i&&!pending);assert(names_reserve(&store,100000+i,nullptr,0)==NAMES_OK);assert(names_cursor(&store)==1001);}
@@ -89,6 +165,7 @@ int main(){
     auto ctl=durable["names_ctl"],view=durable["names_view"];
     StoreUsbStatusInfo info{};char reply[128];
     assert(store_usb_handle_line(&app,"KM1 RESET CONFIG\n",17,&info,reply,sizeof(reply))==STORE_OK);
+    assert(!app.record.provision.configured && memcmp(app.record.bound_group,group,sizeof(group))==0);
     assert(durable["names_ctl"]==ctl&&durable["names_view"]==view);reopen();
     names_visible(&store,name,&assigned,&uncertain);assert(assigned&&!uncertain&&!strcmp(name,"KatmedESP-001"));
     read_fail=1;NamesStore retry{};assert(names_open(&retry,store.backend,111,group)==NAMES_IO);
@@ -114,6 +191,7 @@ int main(){
         names_visible(&initial,name,&assigned,&uncertain);assert(assigned&&!uncertain&&!strcmp(name,"KatmedESP-001"));
         names_idf_close(&idf);assert(names_idf_clear_files());
     }
+    puts("GREEN: Names group boundary and setup compatibility passed");
     puts("real C adapter: first header ENOSPC/short-write/sync recovery, initial view CommitUnknown old/new, config reset retention and idempotent file reset passed");
     printf("names storage: natural 1000, durable reopen, response retry, FS-reserve/ENOSPC/partial-write/sync/NVS-set and both reservation/publication/IDLE CommitUnknown outcomes passed; mesh/session proof NOT covered\n");
 }

@@ -3079,8 +3079,11 @@ void app_main(void)
     if (setup_exit_after_physical_boot(&runtime.store,runtime.store_ready,
                                        runtime.reset_warning_ready,reset_reason)!=STORE_OK)
         ESP_LOGE(tag,"manual setup exit could not be stored; setup remains active");
+    const NamesBackend names_backend=names_idf_backend(&runtime.names_nvs,&runtime.nvs);
+    runtime.store.external_group_state=names_idf_group_state;
+    runtime.store.external_group_state_context=&runtime.names_nvs;
     const NamesResult names_result=katmed_mesh_names_backend(
-        names_idf_backend(&runtime.names_nvs,&runtime.nvs),runtime.boot.device,
+        names_backend,runtime.boot.device,
         runtime.store.record.provision.configured?runtime.store.record.provision.group:
                                                   runtime.store.record.bound_group);
     if(names_result!=NAMES_OK&&names_result!=NAMES_BUSY)ESP_LOGE(tag,"durable Mesh names unavailable: %d",names_result);
