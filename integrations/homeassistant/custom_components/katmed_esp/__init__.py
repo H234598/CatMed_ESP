@@ -5,16 +5,20 @@ from functools import partial
 import aiohttp
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from .client import KatmedClient
+from .client import KatmedClient, _finish_session_operation
 from .const import DOMAIN, PLATFORMS, CONF_CA_FILE, CONF_TLS_NAME
 from .coordinator import KatmedCoordinator
 
 async def _close_session(client, session):
-    try:
-        if client is not None:
-            await client.logout()
-    finally:
-        await session.close()
+    async def close():
+        try:
+            if client is not None:
+                await client.logout()
+        finally:
+            await session.close()
+
+    # The HTTP connector can still be closing after logout has completed.
+    await _finish_session_operation(close())
 
 async def async_setup_entry(hass, entry):
     try:

@@ -418,6 +418,36 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.session.close.assert_awaited_once()
         self.assertNotIn(self.entry.entry_id, entries)
 
+    async def test_cancelled_unload_waits_for_http_session_close(self):
+        self.session.responses = iter([Response(LOGIN_WITH_CSRF, cookie='a'*64),
+                                       Response(sample()), Response({'authenticated': False})])
+        closing = asyncio.Event()
+        allow_close = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def close():
+            closing.set()
+            await allow_close.wait()
+            closed.set()
+
+        self.session.close.side_effect = close
+        self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
+        unload = asyncio.create_task(self.integration.async_unload_entry(self.hass, self.entry))
+        try:
+            await closing.wait()
+            unload.cancel("unload cancelled")
+            await asyncio.sleep(0)
+            unload.cancel("cancelled again")
+        finally:
+            allow_close.set()
+            with self.assertRaisesRegex(asyncio.CancelledError, "^unload cancelled$"):
+                await unload
+
+        self.assertTrue(closed.is_set())
+        self.session.close.assert_awaited_once()
+        self.assertEqual(self.session.calls[-1][:2], ('POST', 'https://192.0.2.1/api/logout'))
+        self.assertNotIn(self.entry.entry_id, self.hass.data[self.integration.DOMAIN])
+
     async def test_first_refresh_transport_and_auth_failures_close_session(self):
         for status, error, message in (
             (503, self.update_failed, "^Device unavailable or unsupported response$"),
