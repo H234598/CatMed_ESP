@@ -46,14 +46,27 @@ bool board_touch_sampler_take(BoardTouch *sample, BoardResult *result)
 { return board_touch_buffer_take(&samples, sample, result); }
 BoardResult board_set_orientation(Orientation value)
 { (void)value; return BOARD_OK; }
+BoardResult board_set_brightness(uint8_t percent)
+{ return percent >= 1 && percent <= 100 ? BOARD_OK : BOARD_INVALID; }
 bool katmed_mesh_connected(void) { return mesh_connected; }
 bool katmed_mesh_peer_recent(void) { return mesh_connected; }
 bool katmed_mesh_is_coordinator(void) { return mesh_coordinator; }
+bool katmed_mesh_radio_channel(uint8_t *channel)
+{ *channel = 0; return false; }
+void katmed_mesh_counts(KatmedMeshCounts *counts)
+{ *counts = (KatmedMeshCounts){0}; }
 void katmed_mesh_notify_local_commit(void) { ++mesh_notifications; }
+KatmedMeshResult katmed_mesh_copy_night(uint64_t now_ms)
+{ (void)now_ms; return MESH_UNAVAILABLE; }
+void katmed_mesh_night_status(KatmedNightCopyStatus *status)
+{ *status = (KatmedNightCopyStatus){0}; }
 KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,
                                             const ClockSample *now,
                                             AppEffects *effects)
 { (void)event; (void)now; (void)effects; return MESH_UNAVAILABLE; }
+void katmed_config_render_inner(KatmedRenderInnerPhase phase, bool begin,
+                                uint8_t outcome)
+{ (void)phase; (void)begin; (void)outcome; }
 KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback,
                                          uint32_t image_id, Orientation orientation)
 {
@@ -72,6 +85,7 @@ static void sample(uint64_t at, bool down, BoardResult result)
     microseconds = (int64_t)at * 1000;
     ClockSample now = clock_sample(runtime.boot_domain);
     assert(render_ui(&runtime.state, &runtime.local, &now, NULL, false, true));
+    display_ui_poll(&runtime);
 }
 
 int main(void)
@@ -99,7 +113,12 @@ int main(void)
     ClockSample now = clock_sample(runtime.boot_domain);
     assert(app_init(&runtime.state, &recovery.shared, &now, runtime.boot,
                     75, catalog) == APP_OK);
-    UiServices services = {.context = &runtime, .submit = submit_ui};
+    runtime.display_policy.awake = true;
+    runtime.backlight_applied = true;
+    display_ui_publish(&runtime);
+    UiServices services = {
+        .context = &runtime, .submit = submit_ui_dispatch, .read_model = read_ui_model,
+    };
     ui_set_services(&services);
     ui_render(&runtime.state, &runtime.local, ALARM, &now);
     const unsigned initial_writes = writes;
