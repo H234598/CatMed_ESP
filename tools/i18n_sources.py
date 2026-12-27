@@ -58,7 +58,7 @@ def collect():
     ui = [s for s in ui if s not in {
         "%.4s-%.2s-%.2sT%.2s:%.2s", "YYYYMMDDHHMM Berlin", "CEST", "CET", "KatmedESP", "HH:MM", "0°", "90°", "180°", "270°",
         "%s", "%lu", "OK", "Telacore", "Alarm", "IP: %s", "AP-IP: %s",
-        "Gateway: %s", "DNS-IP: %s", "%c%c:%s",
+        "Gateway: %s", "DNS-IP: %s", "https://%s/", "%c%c:%s",
         "English", "Deutsch", "Français", "Nederlands", "Español", "Esperanto",
         "Українська", "العربية", "简体中文", "日本語", "Ostfränkisch", "tlhIngan Hol",
     } and not re.fullmatch(r"[%0-9.:usdlu\s-]+", s)]
