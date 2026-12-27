@@ -81,6 +81,8 @@ typedef struct {
     uint64_t certificate_opened_ms;
     unsigned certificate_serial;
     lv_obj_t *pairing_label, *settings_options;
+    lv_obj_t *setup_address;
+    uint64_t setup_address_second;
     char pairing_code[7];
     lv_obj_t *entry_label, *preview_label;
     lv_obj_t *brightness_slider, *brightness_percent;
@@ -455,6 +457,7 @@ static void destroy_menu(void)
     ui.night_status = NULL;
     ui.night_toggle = NULL;
     ui.pairing_label = NULL;
+    ui.setup_address = NULL;
 }
 
 static void destroy_settings(void)
@@ -1440,12 +1443,30 @@ static const lv_font_t *reset_caption_font(bool small)
     return font;
 }
 
+static void show_setup_address(const UiNetworkStatus *setup)
+{
+    const bool hidden = !setup->setup_open || !setup->ap_ip[0];
+    char address[32] = {0};
+    if (!hidden)
+        snprintf(address, sizeof(address), "https://%s/", setup->ap_ip);
+    refresh_label_text(ui.setup_address, address);
+    if (lv_obj_is_hidden(ui.setup_address) != hidden)
+        lv_obj_set_hidden(ui.setup_address, hidden);
+}
+
 static void build_settings(void)
 {
     if (ui.reset_settings_suspended) return;
     retire_clock_for_menu();
     if (ui.settings) {
         lv_obj_set_hidden(ui.settings, false);
+        const uint64_t second = ui.clock.monotonic_ms / 1000u;
+        if (ui.setup_address && ui.setup_address_second != second && ui.services.network_status) {
+            UiNetworkStatus setup = {0};
+            ui.services.network_status(ui.services.context, &setup);
+            show_setup_address(&setup);
+            ui.setup_address_second = second;
+        }
         return;
     }
     ui.settings = lv_obj_create(ui.screen);
@@ -1560,10 +1581,9 @@ static void build_settings(void)
             T("Ersteinrichtung aktiv: Gruppe im Web einrichten oder offline verlassen. Ohne sichere Gruppe bleibt Mesh aus."),row_w);
         lv_obj_t *access=label(ui.settings,"",row_w);
         lv_label_set_text_fmt(access,"%s\n%s",setup.setup_ssid,setup.setup_password);
-        if (setup.ap_ip[0]) {
-            lv_obj_t *address = label(ui.settings, "", row_w);
-            lv_label_set_text_fmt(address, "https://%s/", setup.ap_ip);
-        }
+        ui.setup_address = label(ui.settings, "", row_w);
+        ui.setup_address_second = ui.clock.monotonic_ms / 1000u;
+        show_setup_address(&setup);
         button(ui.settings,T("Einrichtung verlassen"),row_w,40,exit_setup,NULL);
         label(ui.settings,T("Einrichtung verlassen und ein normaler Neustart löschen keine Daten."),row_w);
     } else if (setup.offline_setup_exited)
@@ -2056,6 +2076,7 @@ static void build_screen(int16_t width, int16_t height)
     ui.settings_options = NULL;
     ui.reset_settings_suspended = false;
     ui.pairing_label = NULL;
+    ui.setup_address = NULL;
     ui.status = NULL;
     ui.certificate_button = NULL;
     if(ui.brightness_slider)cancel_brightness_preview();
