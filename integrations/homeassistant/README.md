@@ -5,8 +5,9 @@ endpoint. The firmware source in this tree registers that route and implements
 its authenticated snapshot handler; the firmware installed on any device has
 not been verified. Do not assume that an older or experimental device build
 contains this endpoint.
-The isolated lifecycle fixture passes on Home Assistant Core 2026.10.2 and
-2026.12.2. Testing with a deployed HA instance and the displays remains open.
+The isolated lifecycle fixture passes on Home Assistant Core 2026.12.3,
+2026.12.2 and 2026.10.2. Testing with a deployed HA instance and the displays
+remains open.
 
 ## Scope
 
@@ -113,9 +114,10 @@ The standard HA config flow, coordinator and entity modules are included.
 The actual loader, config-flow manager, seven entity platforms/states,
 coordinator failure availability, emergency event, reauthentication,
 reconfiguration, reload and unload have been exercised against Home Assistant
-Core **2026.12.2** and **2026.10.2**, with Python 3.14.9. The test blocks socket connect,
-DNS, bind and listen, replacing only the device client read with synthetic
-snapshots. No HA server is started. Run with a compatible isolated interpreter:
+Core **2026.12.3**, **2026.12.2** and **2026.10.2** with Python 3.14.9.
+The test blocks socket connect, DNS, bind and listen, replacing only the
+device client read with synthetic snapshots. No HA server is started. Run with
+a compatible isolated interpreter:
 
 ```
 python -B tests/ha_integration/core_compatibility.py

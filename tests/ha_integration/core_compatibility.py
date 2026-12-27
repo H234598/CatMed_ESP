@@ -25,7 +25,7 @@ SOURCE = Path(__file__).resolve().parents[2] / 'integrations/homeassistant/custo
 
 class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
     async def test_actual_configflow_entities_events_failure_reauth_and_unload(self):
-        self.assertIn(version('homeassistant'), ('2026.10.2', '2026.12.2'))
+        self.assertIn(version('homeassistant'), ('2026.10.2', '2026.12.2', '2026.12.3'))
         with tempfile.TemporaryDirectory(prefix='katmed-ha-core-') as directory:
             shutil.copytree(SOURCE, Path(directory) / 'custom_components')
             sys.path.insert(0, directory)
