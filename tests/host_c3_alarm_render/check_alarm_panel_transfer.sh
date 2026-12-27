@@ -79,3 +79,4 @@ done
 
 # A retry-only refresh must not acknowledge an endpoint never selected by UI.
 "${build_dir}/check_alarm_endpoints" debt
+"${build_dir}/check_alarm_endpoints" long-gap

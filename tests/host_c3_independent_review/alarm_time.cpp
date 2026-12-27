@@ -48,7 +48,7 @@ int main()
     assert(state.round.ordinal == original_round.ordinal);
     assert(state.round.origin.device == original_round.origin.device);
     assert(animation(state, tick.monotonic_ms).color == ALARM_COLOR_YELLOW);
-    AlarmAnimation untouched{ALARM_COLOR_RED, 9999, 77, 88};
+    AlarmAnimation untouched{ALARM_COLOR_RED, 9999, 77, 88, 42};
     ClockSample old = tick;
     --old.monotonic_ms;
     assert(app_alarm_animation(&state, &old, &untouched) == APP_STALE);

@@ -230,7 +230,8 @@ static BlinkMetricsState blink_metrics;
 /* Presentation debt is independent of coalesced model requests. Keep the
  * next full/empty pair until LVGL actually renders it, without rebasing time. */
 static struct {
-    uint16_t last_phase, endpoints[2];
+    uint64_t last_half_cycle;
+    uint16_t endpoints[2];
     unsigned pending;
     bool have_phase, selected, rendering, debt_selected;
 } alarm_presentation;
@@ -2868,14 +2869,17 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     if (!timed || !c3_panel || color_changed)
         memset(&alarm_presentation, 0, sizeof(alarm_presentation));
     if (timed && c3_panel) {
-        uint16_t phase = animation.phase_permyriad;
-        if (alarm_presentation.have_phase) {
-            uint16_t previous = alarm_presentation.last_phase;
-            bool wrapped = phase < previous;
-            if (previous < 5000u && (phase >= 5000u || wrapped)) alarm_endpoint(5000u);
-            if (wrapped) alarm_endpoint(0u);
+        const uint64_t half_cycle = animation.cycle * 2u + (animation.phase_permyriad >= 5000u);
+        const uint64_t previous = alarm_presentation.last_half_cycle;
+        if (alarm_presentation.have_phase && half_cycle > previous) {
+            const bool was_emptying = (previous & 1u) != 0;
+            alarm_endpoint(was_emptying ? 0u : 5000u);
+            /* A slow refresh may miss a complete cycle. Keep the first
+             * full and empty boundaries in order, even after a long gap. */
+            if (half_cycle - previous >= 2u)
+                alarm_endpoint(was_emptying ? 5000u : 0u);
         }
-        alarm_presentation.last_phase = phase;
+        alarm_presentation.last_half_cycle = half_cycle;
         alarm_presentation.have_phase = true;
         if (alarm_presentation.pending) animation.phase_permyriad = alarm_presentation.endpoints[0];
         alarm_presentation.selected = alarm_presentation.pending != 0;

@@ -57,6 +57,7 @@ typedef struct {
     uint16_t phase_permyriad;
     uint32_t frequency_millihz; /* Rounded display value, not phase source. */
     uint64_t elapsed_ms;
+    uint64_t cycle; /* Whole cycles before phase_permyriad. Compare within one color. */
 } AlarmAnimation;
 AppResult app_alarm_animation(const AppState *state, const ClockSample *now,
                               AlarmAnimation *out);

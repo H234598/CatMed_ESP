@@ -41,6 +41,7 @@ void stages_and_phase() {
     CHECK(sample(state, 1000).elapsed_ms == 0);
     CHECK(sample(state, 1000).phase_permyriad == 0);
     CHECK(sample(state, 2300).phase_permyriad == 5000);
+    CHECK(sample(state, 3600).cycle == 1);
     const auto before_yellow = sample(state, 1000 + 30 * minute - 1);
     const auto yellow = sample(state, 1000 + 30 * minute);
     CHECK(before_yellow.color == ALARM_COLOR_BLUE);
@@ -59,13 +60,17 @@ void stages_and_phase() {
     CHECK(red.phase_permyriad >= before_red.phase_permyriad);
     CHECK(red.phase_permyriad - before_red.phase_permyriad <= 7);
     CHECK(sample(state, 1000 + 90 * minute).frequency_millihz == 1500);
+    CHECK(sample(state, 1000 + 90 * minute).cycle == 2250);
     CHECK(sample(state, 1000 + 120 * minute - 1).frequency_millihz == 2000);
     CHECK(sample(state, 1000 + 120 * minute).frequency_millihz == 2000);
     CHECK(sample(state, 1000 + 120 * minute).phase_permyriad == red.phase_permyriad);
+    CHECK(sample(state, 1000 + 120 * minute - 1).cycle == 5400);
+    CHECK(sample(state, 1000 + 120 * minute).cycle == 5400);
     const auto late = sample(state, 1000 + 50ULL * 24 * hour);
     CHECK(late.color == ALARM_COLOR_RED && late.frequency_millihz == 2000);
     const auto late_half = sample(state, 1000 + 50ULL * 24 * hour + 250);
     CHECK(late_half.phase_permyriad == (late.phase_permyriad + 5000) % 10000);
+    CHECK(late_half.cycle == late.cycle + 1);
 }
 
 void stable_origin_and_domains() {
@@ -83,9 +88,10 @@ void stable_origin_and_domains() {
     CHECK(sample(state, at.monotonic_ms).phase_permyriad == initial.phase_permyriad);
     auto old = at;
     --old.monotonic_ms;
-    AlarmAnimation sentinel{ALARM_COLOR_RED, 9999, 2, 3};
+    AlarmAnimation sentinel{ALARM_COLOR_RED, 9999, 2, 3, 5};
     CHECK(app_alarm_animation(&state, &old, &sentinel) == APP_STALE);
     CHECK(sentinel.phase_permyriad == 9999);
+    CHECK(sentinel.cycle == 5);
     auto foreign_now = at;
     foreign_now.domain = 99;
     CHECK(app_alarm_animation(&state, &foreign_now, &sentinel) == APP_INVALID);
@@ -132,7 +138,7 @@ void actual_due_and_clipped_snapshot_age() {
     AppEffects effects{};
     CHECK(app_apply_event(&state, &event, &confirmation, &effects) == APP_OK);
     CHECK(!state.alarm_active);
-    AlarmAnimation sentinel{ALARM_COLOR_RED, 9999, 2, 3};
+    AlarmAnimation sentinel{ALARM_COLOR_RED, 9999, 2, 3, 5};
     CHECK(app_alarm_animation(&state, &confirmation, &sentinel) == APP_NO_CHANGE);
     CHECK(sentinel.phase_permyriad == 9999);
     const uint64_t due = state.deadline.effective_monotonic_ms;

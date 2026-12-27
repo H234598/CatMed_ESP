@@ -7,10 +7,12 @@ int main(int argc, char **argv)
 {
     (void)run_alarm_panel_test; /* Shared fixture entry is intentionally unused here. */
     const bool extra_refresh = argc == 2 && !strcmp(argv[1], "debt");
-    assert(argc == 4 || extra_refresh);
-    const unsigned stage = extra_refresh ? 3 : (unsigned)strtoul(argv[1], NULL, 10);
-    const unsigned offset = extra_refresh ? 0 : (unsigned)strtoul(argv[2], NULL, 10);
-    const unsigned coalesce = extra_refresh ? 3 : (unsigned)strtoul(argv[3], NULL, 10);
+    const bool long_gap = argc == 2 && !strcmp(argv[1], "long-gap");
+    const bool special = extra_refresh || long_gap;
+    assert(argc == 4 || special);
+    const unsigned stage = special ? 3 : (unsigned)strtoul(argv[1], NULL, 10);
+    const unsigned offset = special ? 0 : (unsigned)strtoul(argv[2], NULL, 10);
+    const unsigned coalesce = special ? 3 : (unsigned)strtoul(argv[3], NULL, 10);
     assert(stage < 4 && offset < 50 && (coalesce == 1 || coalesce == 3));
     const uint64_t ages[] = {0, 1800000, 3600000, 7200000};
     const unsigned windows[] = {8000, 5400, 3200, 1700};
@@ -45,6 +47,39 @@ int main(int argc, char **argv)
     for (unsigned col = 0; col < 2; ++col)
         for (unsigned y = 0; y < 240; ++y)
             background[col][y] = host.frame[y * 240 + xs[col]];
+    if (long_gap) {
+        /* At 2 Hz, the second sample is in the same half of a later
+         * cycle. Its larger modulo phase alone hides both endpoints. */
+        const uint64_t initial_offsets[] = {7200250, 7200050};
+        const unsigned first_boundary[] = {180, 0};
+        bool passed = true;
+        for (unsigned scenario = 0; scenario < 2; ++scenario) {
+            const uint64_t origin = clock.monotonic_ms;
+            assert(app_init(&state, &settings, &clock, (EventId){1, 17, 2 + scenario},
+                            1, catalog) == APP_OK);
+            const uint64_t first = origin + initial_offsets[scenario];
+            const uint64_t requests[] = {first, first + 550, first + 575};
+            unsigned coverage[3] = {0};
+            for (unsigned i = 0; i < 3; ++i) {
+                clock.monotonic_ms = requests[i];
+                ui_render(&state, &local, ALARM, &clock);
+                draw();
+                for (unsigned y = 30; y < 210; ++y)
+                    coverage[i] += host.frame[y * 240 + 18] != background[0][y];
+            }
+            printf("endpoint_long_gap order=%u first=%u next=%u following=%u\n",
+                   scenario, coverage[0], coverage[1], coverage[2]);
+            passed &= coverage[0] > 0 && coverage[0] < 180 &&
+                      coverage[1] == first_boundary[scenario] &&
+                      coverage[2] == 180 - first_boundary[scenario];
+        }
+        lv_display_delete(display);
+        lv_deinit();
+        free(second);
+        free(first);
+        free(host.frame);
+        return passed ? 0 : 1;
+    }
     if (extra_refresh) {
         const uint64_t requests[] = {7200300, 7200400, 7200650};
         for (unsigned i = 0; i < 3; ++i) {
