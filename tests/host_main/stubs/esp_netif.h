@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 typedef struct esp_netif esp_netif_t;
 typedef struct {uint32_t addr;} esp_ip4_addr_t;
 typedef struct {esp_ip4_addr_t ip, netmask, gw;} esp_netif_ip_info_t;
@@ -16,12 +17,27 @@ static inline int esp_netif_get_dns_info(esp_netif_t *netif, int type, esp_netif
     (unsigned)((const uint8_t *)&(ip)->addr)[1], \
     (unsigned)((const uint8_t *)&(ip)->addr)[2], \
     (unsigned)((const uint8_t *)&(ip)->addr)[3]
+#ifdef KATMED_TEST_WIFI_CONFIG
+static bool katmed_test_ap_netif_up;
+static inline esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key)
+{return strcmp(key,"WIFI_AP_DEF")==0 ? (esp_netif_t *)1 : NULL;}
+static inline bool esp_netif_is_netif_up(esp_netif_t *netif)
+{return netif==(esp_netif_t *)1 && katmed_test_ap_netif_up;}
+static inline int esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *ip)
+{
+    if (!esp_netif_is_netif_up(netif)) return -1;
+    const uint8_t address[]={192,0,2,129};
+    memcpy(&ip->ip.addr,address,sizeof(address));
+    return 0;
+}
+#else
 static inline esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key)
 {(void)key; return NULL;}
 static inline bool esp_netif_is_netif_up(esp_netif_t *netif)
 {(void)netif; return false;}
 static inline int esp_netif_get_ip_info(esp_netif_t *netif, esp_netif_ip_info_t *ip)
 {(void)netif; (void)ip; return -1;}
+#endif
 
 static inline esp_netif_t *esp_netif_create_default_wifi_ap(void){return (esp_netif_t *)1;}
 #ifdef KATMED_TEST_WIFI_CONFIG

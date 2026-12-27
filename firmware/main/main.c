@@ -1874,9 +1874,18 @@ static void network_status(void *context, UiNetworkStatus *out)
     out->mesh_history_complete=ui_owner_snapshot.mesh_counts.history_complete;
     if(out->setup_open){memcpy(out->setup_ssid,ui_owner_snapshot.setup_ssid,sizeof(out->setup_ssid));memcpy(out->setup_password,ui_owner_snapshot.setup_password,sizeof(out->setup_password));}
     DISPLAY_MB_UNLOCK(&display_mailbox);
-    if (!out->configured || !mesh_started) return;
-    esp_netif_t *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    const bool mesh_network = out->configured && mesh_started;
+    if (!out->setup_open && !mesh_network) return;
     esp_netif_ip_info_t ip = {0};
+    wifi_mode_t mode;
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (esp_wifi_get_mode(&mode) == ESP_OK &&
+        (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) && ap &&
+        esp_netif_is_netif_up(ap) && esp_netif_get_ip_info(ap, &ip) == ESP_OK &&
+        ip.ip.addr != 0)
+        snprintf(out->ap_ip, sizeof(out->ap_ip), IPSTR, IP2STR(&ip.ip));
+    if (out->setup_open) return;
+    esp_netif_t *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     wifi_ap_record_t access_point;
     const uint32_t generation = katmed_mesh_sta_ip_generation();
     if (station && esp_netif_is_netif_up(station) &&
@@ -1906,13 +1915,6 @@ static void network_status(void *context, UiNetworkStatus *out)
                 snprintf(out->sync_server_ip, sizeof(out->sync_server_ip), IPSTR, IP2STR(&server));
         }
     }
-    wifi_mode_t mode;
-    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-    if (esp_wifi_get_mode(&mode) == ESP_OK &&
-        (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) && ap &&
-        esp_netif_is_netif_up(ap) && esp_netif_get_ip_info(ap, &ip) == ESP_OK &&
-        ip.ip.addr != 0)
-        snprintf(out->ap_ip, sizeof(out->ap_ip), IPSTR, IP2STR(&ip.ip));
 }
 
 typedef struct {

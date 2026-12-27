@@ -403,6 +403,17 @@ static void test_runtime_setup_and_emergency(void) {
            setup_config_calls==first_ap+3 && fake_mesh_start_calls==first_mesh && fake_web_enabled &&
            katmed_test_ap_destroy_calls==destroyed+3 && katmed_test_wifi_deinit_calls==deinit+2);
     assert(!strcmp(runtime.setup_ssid,"Katmed_ESP_SETUP") && strlen(runtime.setup_password)==16);
+    publish_ui_owner(&runtime);
+    katmed_test_reported_wifi_mode=WIFI_MODE_AP;
+    katmed_test_ap_netif_up=true;
+    UiNetworkStatus setup_status={0};
+    network_status(&runtime,&setup_status);
+    assert(setup_status.setup_open && !setup_status.configured && !setup_status.connected);
+    assert(!strcmp(setup_status.ap_ip,"192.0.2.129"));
+    katmed_test_ap_netif_up=false;
+    network_status(&runtime,&setup_status);
+    assert(setup_status.setup_open && !setup_status.ap_ip[0]);
+    katmed_test_ap_netif_up=true;
     puts("setup AP failure releases acquired Wi-Fi resources; success publishes credentials");
     KatmedConfigRequest request={.operation=KATMED_CONFIG_SETUP_GET};KatmedConfigResponse response={0};
     unsigned before=writes;config_execute(&runtime,&request,&response);
@@ -422,7 +433,9 @@ static void test_runtime_setup_and_emergency(void) {
            setup_config_calls==offline_ap && fake_mesh_start_calls==offline_mesh);
     publish_ui_owner(&runtime);UiNetworkStatus offline_status={0};network_status(&runtime,&offline_status);
     assert(offline_status.offline_setup_exited && manual_clock_prompt_required(&runtime) &&
-           !offline_status.configured && !offline_status.mesh_active);
+           !offline_status.configured && !offline_status.mesh_active && !offline_status.ap_ip[0]);
+    katmed_test_ap_netif_up=false;
+    katmed_test_reported_wifi_mode=WIFI_MODE_NULL;
     assert(store_request_setup(&runtime.store)==STORE_OK &&
            runtime.store.record.setup_requested && !runtime.store.record.setup_dismissed);
     assert(setup_exit_after_physical_boot(&runtime.store,true,false,ESP_RST_SW)==STORE_OK &&

@@ -1560,6 +1560,10 @@ static void build_settings(void)
             T("Ersteinrichtung aktiv: Gruppe im Web einrichten oder offline verlassen. Ohne sichere Gruppe bleibt Mesh aus."),row_w);
         lv_obj_t *access=label(ui.settings,"",row_w);
         lv_label_set_text_fmt(access,"%s\n%s",setup.setup_ssid,setup.setup_password);
+        if (setup.ap_ip[0]) {
+            lv_obj_t *address = label(ui.settings, "", row_w);
+            lv_label_set_text_fmt(address, "https://%s/", setup.ap_ip);
+        }
         button(ui.settings,T("Einrichtung verlassen"),row_w,40,exit_setup,NULL);
         label(ui.settings,T("Einrichtung verlassen und ein normaler Neustart löschen keine Daten."),row_w);
     } else if (setup.offline_setup_exited)
@@ -1935,7 +1939,7 @@ static void update_status(void)
              network.configured && network.connected && network.sync_server_ip[0]
              ? network.sync_server_ip : T("unbekannt"));
     status_label(&next, line, text_w);
-    if (network.configured && network.ap_ip[0]) {
+    if (network.ap_ip[0]) {
         snprintf(line, sizeof(line), "AP-IP: %s", network.ap_ip);
         status_label(&next, line, text_w);
     }
