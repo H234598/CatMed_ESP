@@ -15,6 +15,9 @@ SDK_NAME = "esp-idf-v6.1-acme-20261019"
 ENV_SCRIPT = "idf_env.sh"
 CI_SDK = Path("/opt/esp/idf")
 GIT = "/usr/bin/git"
+KATMED_TOOLS_DIR_ENV = "KATMED_TOOLS_DIR"
+IDF_PATH_ENV = "IDF_PATH"
+IDF_TOOLS_PATH_ENV = "IDF_TOOLS_PATH"
 
 
 def check(condition: bool, message: str) -> None:
@@ -64,7 +67,7 @@ def check_shared_tools_root(project: Path) -> None:
         sdk = tools / SDK_NAME
         sdk.mkdir(parents=True)
         (sdk / "export.sh").write_text("true\n", encoding="utf-8")
-        tool_overrides = {"KATMED_TOOLS_DIR": override, "IDF_PATH": "", "IDF_TOOLS_PATH": ""}
+        tool_overrides = {KATMED_TOOLS_DIR_ENV: override, IDF_PATH_ENV: "", IDF_TOOLS_PATH_ENV: ""}
         for script in scripts:
             # The fixed shell snippet sources only the checked-in script copied above.
             result = subprocess.check_output(  # nosec B603
@@ -86,7 +89,7 @@ def check_explicit_sdk_path(project: Path) -> None:
     sdk = project / "shared SDK"
     result = subprocess.check_output(  # nosec B603
         ["/bin/bash", TOOL.with_name(ENV_SCRIPT), "--idf-path"],
-        env={**os.environ, "KATMED_TOOLS_DIR": str(project), "IDF_PATH": str(sdk), "IDF_TOOLS_PATH": ""},
+        env={**os.environ, KATMED_TOOLS_DIR_ENV: str(project), IDF_PATH_ENV: str(sdk), IDF_TOOLS_PATH_ENV: ""},
         text=True,
     )
     check(result.splitlines() == [str(sdk)], "Environment ignored explicit IDF_PATH")
@@ -103,7 +106,7 @@ def check_explicit_compiler_path(project: Path) -> None:
             'source "$1" && printf "%s\\n" "$IDF_TOOLS_PATH" "$KATMED_FIXTURE_COMPILER"',
             "test", TOOL.with_name(ENV_SCRIPT),
         ],
-        env={**os.environ, "KATMED_TOOLS_DIR": str(project), "IDF_PATH": "", "IDF_TOOLS_PATH": str(compiler)},
+        env={**os.environ, KATMED_TOOLS_DIR_ENV: str(project), IDF_PATH_ENV: "", IDF_TOOLS_PATH_ENV: str(compiler)},
         text=True,
     )
     check(result.splitlines() == [str(compiler), str(compiler)], "Environment ignored explicit IDF_TOOLS_PATH")
@@ -138,7 +141,7 @@ def main() -> None:
             ).strip()
             check(tools_dir == str(default_sdk.parent), "Unbound export adopted an unregistered tools directory")
 
-        with patch.dict(os.environ, {"KATMED_TOOLS_DIR": scratch}, clear=True):
+        with patch.dict(os.environ, {KATMED_TOOLS_DIR_ENV: scratch}, clear=True):
             custom_tool = load_tool()
             custom_sdk = Path(scratch) / SDK_NAME
             assert custom_tool.IDF6_PATH == custom_sdk
