@@ -117,6 +117,8 @@ typedef struct {
     bool interaction_overflow_shown;
     bool confirmed_round;
     AlarmRoundId confirmed_id;
+    AlarmRoundId touched_alarm_round;
+    bool touched_boot_alarm;
     bool alarm_color_shown;
     AlarmColor shown_alarm_color;
     KatmedMorse morse;
@@ -2762,7 +2764,11 @@ void ui_touch_sample(bool touched, int16_t x, int16_t y,
             }
         }
         if (ui.view == ALARM) {
-            if (!ui.confirmed_round && !ui.reject_confirm_motion &&
+            /* A deferred completion can refresh the owner model between the
+             * two touch samples, before the next projection sees the change. */
+            if (ui.state.alarm_active && same_round(ui.touched_alarm_round, ui.state.round) &&
+                ui.touched_boot_alarm == (ui.state.start_reason == START_BOOT) &&
+                !ui.confirmed_round && !ui.reject_confirm_motion &&
                 duration <= 600 && abs(dx) < 20 && abs(dy) < 20) {
                 UiRequest request = {.kind = ui.state.start_reason == START_BOOT
                     ? UI_REQUEST_DISMISS_BOOT : UI_REQUEST_CONFIRM};
@@ -2811,6 +2817,9 @@ void ui_touch_sample(bool touched, int16_t x, int16_t y,
         ui.start_x = x;
         ui.start_y = y;
         ui.down_ms = monotonic_ms;
+        ui.touched_alarm_round = (ui.view == ALARM && ui.state.alarm_active)
+            ? ui.state.round : (AlarmRoundId){0};
+        ui.touched_boot_alarm = ui.state.start_reason == START_BOOT;
         ui.edge_contact = at_edge(y);
         ui.slider_contact=brightness_hit(x,y);
         if (ui.view == UI_VIEW_INTERACTION && !ui.edge_contact && send_hit(x, y) &&

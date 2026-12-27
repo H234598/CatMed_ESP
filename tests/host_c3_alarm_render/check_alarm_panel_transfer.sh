@@ -80,3 +80,6 @@ done
 # A retry-only refresh must not acknowledge an endpoint never selected by UI.
 "${build_dir}/check_alarm_endpoints" debt
 "${build_dir}/check_alarm_endpoints" long-gap
+
+# An owner refresh must not retarget a held touch to a new alarm round.
+"${build_dir}/check_alarm_endpoints" touch-round
