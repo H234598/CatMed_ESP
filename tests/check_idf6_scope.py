@@ -64,6 +64,7 @@ def check_shared_tools_root(project: Path) -> None:
         sdk = tools / SDK_NAME
         sdk.mkdir(parents=True)
         (sdk / "export.sh").write_text("true\n", encoding="utf-8")
+        tool_overrides = {"KATMED_TOOLS_DIR": override, "IDF_PATH": "", "IDF_TOOLS_PATH": ""}
         for script in scripts:
             # The fixed shell snippet sources only the checked-in script copied above.
             result = subprocess.check_output(  # nosec B603
@@ -71,11 +72,11 @@ def check_shared_tools_root(project: Path) -> None:
                     "/bin/bash", "-euo", "pipefail", "-c",
                     'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script,
                 ],
-                env={**os.environ, "KATMED_TOOLS_DIR": override, "IDF_PATH": "", "IDF_TOOLS_PATH": ""},
+                env={**os.environ, **tool_overrides},
                 text=True,
             )
             check(result.splitlines() == [str(tools), str(sdk)], "Environment resolved a different SDK")
-            with patch.dict(os.environ, {"KATMED_TOOLS_DIR": override}):
+            with patch.dict(os.environ, tool_overrides):
                 compat = load_tool(script.with_name(TOOL.name))
                 check(compat.IDF6_PATH == sdk, "Compatibility tool resolved a different SDK")
                 check(compat._validate_idf_scope(sdk, "false") == sdk.resolve(), "Shared or explicit SDK rejected")
