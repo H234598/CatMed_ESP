@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
+
 from homeassistant import config_entries, loader
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
@@ -61,6 +63,46 @@ class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
                      patch.object(socket, 'create_connection', no_network), \
                      patch.object(socket, 'getaddrinfo', no_network), \
                      patch.object(KatmedClient, 'read', AsyncMock(return_value=snapshot)) as read:
+                    flow = hass.config_entries.flow
+                    abandoned = await flow.async_init('katmed_esp', context={'source': 'user'})
+                    close_started = asyncio.Event()
+                    release_connector = asyncio.Event()
+
+                    class DelayedConnector(aiohttp.TCPConnector):
+                        async def close(self, *, abort_ssl=False):
+                            close_started.set()
+                            await release_connector.wait()
+                            await super().close(abort_ssl=abort_ssl)
+
+                    connector = DelayedConnector()
+                    probe_session = aiohttp.ClientSession(connector=connector)
+                    try:
+                        with patch.object(aiohttp, 'ClientSession', return_value=probe_session):
+                            validation = asyncio.create_task(flow.async_configure(abandoned['flow_id'], data))
+                            closing = asyncio.create_task(close_started.wait())
+                            try:
+                                await asyncio.wait((closing, validation), return_when=asyncio.FIRST_COMPLETED)
+                                if validation.done():
+                                    await validation
+                                    self.fail('Validation ended before the connector started closing')
+                                validation.cancel('wizard closed')
+                                await asyncio.sleep(0)
+                                validation.cancel('wizard still closing')
+                                release_connector.set()
+                                with self.assertRaisesRegex(asyncio.CancelledError, '^wizard closed$'):
+                                    await validation
+                            finally:
+                                release_connector.set()
+                                closing.cancel()
+                                await asyncio.gather(closing, validation, return_exceptions=True)
+                        self.assertIsNone(probe_session.connector)
+                        self.assertEqual(hass.config_entries.async_entries('katmed_esp'), [])
+                    finally:
+                        if not probe_session.closed:
+                            await probe_session.close()
+                        if any(item['flow_id'] == abandoned['flow_id'] for item in flow.async_progress()):
+                            flow.async_abort(abandoned['flow_id'])
+
                     # Real loader, flow manager, validation, entry setup and platforms.
                     form = await hass.config_entries.flow.async_init('katmed_esp', context={'source': 'user'})
                     self.assertEqual(form['type'], 'form')

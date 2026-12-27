@@ -57,6 +57,19 @@ async def _finish_session_operation(operation):
     task.result()
 
 
+async def close_session(client, session):
+    """Release both the device session and its HTTP transport before returning."""
+    async def close():
+        try:
+            if client is not None:
+                await client.logout()
+        finally:
+            await session.close()
+
+    # The HTTP connector can still be closing after logout has completed.
+    await _finish_session_operation(close())
+
+
 class KatmedClient:
     def __init__(self, session, host, password, ssl_context, tls_server_name=None):
         self.session = session

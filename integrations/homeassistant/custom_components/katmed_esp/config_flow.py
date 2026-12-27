@@ -5,7 +5,7 @@ import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers import selector
-from .client import KatmedClient, CannotConnect, InvalidAuth
+from .client import KatmedClient, CannotConnect, InvalidAuth, close_session
 from .const import DOMAIN, CONF_CA_FILE, CONF_TLS_NAME
 from .protocol import endpoint
 
@@ -62,13 +62,14 @@ class KatmedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         endpoint(data["host"])
         context = await self.hass.async_add_executor_job(partial(
             ssl.create_default_context, cafile=data.get(CONF_CA_FILE) or None))
-        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False) as session:
+        session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False)
+        client = None
+        try:
             client = KatmedClient(session, data["host"], data["password"], context,
                                   data.get(CONF_TLS_NAME))
-            try:
-                return await client.read()
-            finally:
-                await client.logout()
+            return await client.read()
+        finally:
+            await close_session(client, session)
 
     async def async_step_reauth(self, entry_data):
         return await self.async_step_reauth_confirm()
