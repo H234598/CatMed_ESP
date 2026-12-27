@@ -430,6 +430,36 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.session.close.assert_awaited_once()
         self.assertEqual(self.hass.data, {})
 
+    async def test_setup_cancelled_while_receiving_login_body_releases_session(self):
+        started = asyncio.Event()
+        deliver_body = asyncio.Event()
+
+        class DelayedLoginBody(Content):
+            async def read(self, limit):
+                started.set()
+                await deliver_body.wait()
+                return await super().read(limit)
+
+        response = Response(LOGIN_WITH_CSRF, cookie='a'*64)
+        response.content = DelayedLoginBody(response.content.raw)
+        self.session.responses = iter([response, Response({'authenticated': False})])
+        setup = asyncio.create_task(self.integration.async_setup_entry(self.hass, self.entry))
+        await started.wait()
+        setup.cancel("configuration entry removed")
+        await asyncio.sleep(0)
+        setup.cancel("setup still stopping")
+        deliver_body.set()
+        with self.assertRaisesRegex(asyncio.CancelledError, "^configuration entry removed$"):
+            await setup
+
+        self.assertEqual([url.rsplit('/',1)[1] for _, url, _ in self.session.calls],
+                         ['login', 'logout'])
+        headers = self.session.calls[-1][2]['headers']
+        self.assertEqual(headers['Cookie'], 'katmed_session='+'a'*64)
+        self.assertEqual(headers['X-Katmed-CSRF'], 'b'*64)
+        self.session.close.assert_awaited_once()
+        self.assertEqual(self.hass.data, {})
+
     async def test_cancelled_platform_setup_releases_authenticated_session(self):
         self.session.responses = iter([Response(LOGIN_WITH_CSRF, cookie='a'*64),
                                        Response(sample()), Response({'authenticated': False})])

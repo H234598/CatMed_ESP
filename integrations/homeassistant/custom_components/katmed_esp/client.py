@@ -91,6 +91,25 @@ class KatmedClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             raise CannotConnect from None
 
+    async def _login(self):
+        # The device may already have allocated a session when setup is
+        # cancelled. Finish its bounded response so cleanup can use the CSRF
+        # token, then propagate the original cancellation without polling.
+        request = asyncio.create_task(self._request(
+            "POST", _LOGIN_PATH, {"method": "password", "password": self._password}))
+        cancellation = None
+        while not request.done():
+            try:
+                await asyncio.wait((request,))
+            except asyncio.CancelledError as error:
+                if cancellation is None:
+                    cancellation = error
+        if cancellation is not None:
+            if not request.cancelled():
+                request.exception()
+            raise cancellation
+        request.result()
+
     async def read(self):
         async with self._session_lock:
             if self._closed:
@@ -99,13 +118,13 @@ class KatmedClient:
 
     async def _read_snapshot(self):
         if not self._token:
-            await self._request("POST", _LOGIN_PATH, {"method": "password", "password": self._password})
+            await self._login()
         try:
             value = await self._request("GET", "/api/ha/status")
         except InvalidAuth:
             # A single session renewal; never retry a medical operation.
             self._token = self._csrf = None
-            await self._request("POST", _LOGIN_PATH, {"method": "password", "password": self._password})
+            await self._login()
             value = await self._request("GET", "/api/ha/status")
         try:
             return Snapshot.parse(value)
