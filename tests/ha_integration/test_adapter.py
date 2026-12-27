@@ -209,6 +209,41 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(kwargs['ssl'], context)
                 self.assertFalse(kwargs['allow_redirects'])
 
+    async def test_cancelled_logout_finishes_the_request_before_propagating(self):
+        started = asyncio.Event()
+        complete_logout = asyncio.Event()
+        completed = []
+
+        class InflightLogout(Response):
+            async def __aenter__(self):
+                started.set()
+                await complete_logout.wait()
+                completed.append(True)
+                return self
+
+        logout = InflightLogout({'authenticated': False})
+        session = Session([Response(LOGIN_WITH_CSRF, cookie='a'*64),
+                           Response(sample()), logout])
+        device = client.KatmedClient(session, '192.0.2.1', 'synthetic', object())
+        await device.read()
+        closing = asyncio.create_task(device.logout())
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            closing.cancel('entry removed')
+            await asyncio.sleep(0)
+            closing.cancel('integration stopping')
+            await asyncio.sleep(0)
+        finally:
+            complete_logout.set()
+            with self.assertRaises(asyncio.CancelledError) as error:
+                await closing
+        self.assertEqual(error.exception.args, ('entry removed',))
+        self.assertEqual(completed, [True])
+        self.assertEqual(logout.exits, [None])
+        await device.logout()
+        self.assertEqual([url.rsplit('/',1)[1] for _, url, _ in session.calls],
+                         ['login', 'status', 'logout'])
+
     async def test_status_exact_read_limit_is_accepted_and_closed(self):
         body = json.dumps(sample()).encode().ljust(4096)
         response = Response(raw=body)

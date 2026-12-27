@@ -40,6 +40,23 @@ async def _read_json(response):
         raise CannotConnect from None
 
 
+async def _finish_session_operation(operation):
+    """Wait for the session transition and then propagate caller cancellation."""
+    task = asyncio.create_task(operation)
+    cancellation = None
+    while not task.done():
+        try:
+            await asyncio.wait((task,))
+        except asyncio.CancelledError as error:
+            if cancellation is None:
+                cancellation = error
+    if cancellation is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancellation
+    task.result()
+
+
 class KatmedClient:
     def __init__(self, session, host, password, ssl_context, tls_server_name=None):
         self.session = session
@@ -95,20 +112,8 @@ class KatmedClient:
         # The device may already have allocated a session when setup is
         # cancelled. Finish its bounded response so cleanup can use the CSRF
         # token, then propagate the original cancellation without polling.
-        request = asyncio.create_task(self._request(
+        await _finish_session_operation(self._request(
             "POST", _LOGIN_PATH, {"method": "password", "password": self._password}))
-        cancellation = None
-        while not request.done():
-            try:
-                await asyncio.wait((request,))
-            except asyncio.CancelledError as error:
-                if cancellation is None:
-                    cancellation = error
-        if cancellation is not None:
-            if not request.cancelled():
-                request.exception()
-            raise cancellation
-        request.result()
 
     async def read(self):
         async with self._session_lock:
@@ -133,6 +138,10 @@ class KatmedClient:
 
     async def logout(self):
         self._closed = True
+        # A caller may close its HTTP client as soon as cancellation propagates.
+        await _finish_session_operation(self._close_authenticated_session())
+
+    async def _close_authenticated_session(self):
         # If a poll is renewing its login, release the resulting session too.
         async with self._session_lock:
             try:
