@@ -27,7 +27,7 @@ if [[ -z ${KATMED_TOOLS_DIR:-} ]]; then
     KATMED_TOOLS_DIR="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
     unset _katmed_script_dir _katmed_source _katmed_git_dir _katmed_project _katmed_repo _katmed_binding
 fi
-IDF_PATH="${KATMED_TOOLS_DIR}/esp-idf-v6.1-acme-20261019"
+IDF_PATH="${IDF_PATH:-${KATMED_TOOLS_DIR}/esp-idf-v6.1-acme-20261019}"
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     if [[ $# == 1 ]]; then
         case "$1" in
@@ -39,7 +39,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     exit 2
 fi
 export KATMED_TOOLS_DIR IDF_PATH
-export IDF_TOOLS_PATH="${KATMED_TOOLS_DIR}/esp-idf-v6.1-tools-acme-20261019"
+export IDF_TOOLS_PATH="${IDF_TOOLS_PATH:-${KATMED_TOOLS_DIR}/esp-idf-v6.1-tools-acme-20261019}"
 # shellcheck source=/dev/null
 source "${IDF_PATH}/export.sh" >/dev/null || return
 export PATH="${PATH}:${KATMED_TOOLS_DIR}/bootstrap/bin"

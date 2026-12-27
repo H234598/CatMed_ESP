@@ -43,6 +43,18 @@ idf.py -B build-c3 -D IDF_TARGET=esp32c3 \
 For the other target, use `c6`, `esp32c6` and the matching `build-c6`
 output paths.
 
+To use an existing compatible shared SDK and tool installation, export
+`IDF_PATH` (the ESP-IDF root) and `IDF_TOOLS_PATH` (the ESP-IDF tools root)
+before sourcing `tools/idf_env.sh`:
+
+```sh
+export IDF_PATH=/path/to/shared/esp-idf IDF_TOOLS_PATH=/path/to/shared/idf-tools
+source tools/idf_env.sh
+```
+
+Each variable falls back to its project tools directory default when unset or
+empty.
+
 For a private build, use the same sources with an external profile and a
 fresh output directory outside every Git worktree.
 

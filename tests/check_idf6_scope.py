@@ -71,7 +71,7 @@ def check_shared_tools_root(project: Path) -> None:
                     "/bin/bash", "-euo", "pipefail", "-c",
                     'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script,
                 ],
-                env={**os.environ, "KATMED_TOOLS_DIR": override},
+                env={**os.environ, "KATMED_TOOLS_DIR": override, "IDF_PATH": "", "IDF_TOOLS_PATH": ""},
                 text=True,
             )
             check(result.splitlines() == [str(tools), str(sdk)], "Environment resolved a different SDK")
@@ -79,6 +79,33 @@ def check_shared_tools_root(project: Path) -> None:
                 compat = load_tool(script.with_name(TOOL.name))
                 check(compat.IDF6_PATH == sdk, "Compatibility tool resolved a different SDK")
                 check(compat._validate_idf_scope(sdk, "false") == sdk.resolve(), "Shared or explicit SDK rejected")
+
+
+def check_explicit_sdk_path(project: Path) -> None:
+    sdk = project / "shared SDK"
+    result = subprocess.check_output(  # nosec B603
+        ["/bin/bash", TOOL.with_name(ENV_SCRIPT), "--idf-path"],
+        env={**os.environ, "KATMED_TOOLS_DIR": str(project), "IDF_PATH": str(sdk), "IDF_TOOLS_PATH": ""},
+        text=True,
+    )
+    check(result.splitlines() == [str(sdk)], "Environment ignored explicit IDF_PATH")
+
+
+def check_explicit_compiler_path(project: Path) -> None:
+    sdk = project / SDK_NAME
+    sdk.mkdir(parents=True)
+    compiler = project / "shared compiler tools"
+    (sdk / "export.sh").write_text('export KATMED_FIXTURE_COMPILER="$IDF_TOOLS_PATH"\n', encoding="utf-8")
+    result = subprocess.check_output(  # nosec B603
+        [
+            "/bin/bash", "-euo", "pipefail", "-c",
+            'source "$1" && printf "%s\\n" "$IDF_TOOLS_PATH" "$KATMED_FIXTURE_COMPILER"',
+            "test", TOOL.with_name(ENV_SCRIPT),
+        ],
+        env={**os.environ, "KATMED_TOOLS_DIR": str(project), "IDF_PATH": "", "IDF_TOOLS_PATH": str(compiler)},
+        text=True,
+    )
+    check(result.splitlines() == [str(compiler), str(compiler)], "Environment ignored explicit IDF_TOOLS_PATH")
 
 
 def main() -> None:
@@ -117,6 +144,8 @@ def main() -> None:
             assert custom_tool._validate_idf_scope(custom_sdk, "false") == custom_sdk.resolve()
             rejects(custom_tool, default_sdk, "false")
         check_shared_tools_root(Path(scratch) / "project with spaces")
+        check_explicit_sdk_path(Path(scratch) / "explicit SDK")
+        check_explicit_compiler_path(Path(scratch) / "explicit compiler")
 
     print("IDF 6.1 scope: portable and shared tools roots, override and CI boundary passed")
 
