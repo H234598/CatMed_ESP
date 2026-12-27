@@ -537,6 +537,18 @@ int main(int argc, char **argv) {
         dispatch(true, 90, true, 200, false, false);
         dispatch(false, 90, true, 300, false, false);
         assert(commits == 1);
+        if (round_switch_due) {
+            /* The alarm projection already supplies this scheduled frame
+             * when no touch has been handled since the projection. */
+            test_state.round.ordinal = 3;
+            clock.monotonic_ms = 350;
+            const unsigned before = render_trace_begin[KATMED_RENDER_INNER_UI_RENDER];
+            assert(render_ui(&test_state, &test_local, &clock, NULL, false, true));
+            const unsigned renders = render_trace_begin[KATMED_RENDER_INNER_UI_RENDER] - before;
+            printf("scheduled alarm projection without touch: %u render(s)\n", renders);
+            fflush(stdout);
+            assert(renders == 1 && commits == 1);
+        }
         printf("%s: old_round=0 fresh_round=1\n", argv[1]);
         lv_display_delete(display);
         lv_deinit();

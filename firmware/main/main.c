@@ -2757,6 +2757,7 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
         projected_round = state->round;
         projected_state_available = true;
     }
+    bool input_processed = touch != NULL;
     if (touch != NULL) {
         display_touch_sample(state,touch,touch_valid);
         ui_set_display_awake(display_ui_awake(&runtime));
@@ -2774,13 +2775,15 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
                 round_floor = state->deadline.effective_monotonic_ms;
         }
         while (board_touch_sampler_take(&queued, &result)) {
+            input_processed = true;
             const bool valid=result==BOARD_OK && queued.monotonic_ms>=round_floor;
             display_touch_sample(state,&queued,valid);
         }
         ui_set_display_awake(display_ui_awake(&runtime));
     }
 #endif
-    if (render_due && state != NULL && local != NULL) {
+    /* Without intervening input, the alarm projection already supplied this frame. */
+    if (render_due && state != NULL && local != NULL && (!alarm_changed || input_processed)) {
         katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,true,0);
         ui_render(state, local, ui_current_view(), clock);
         katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,false,0);
