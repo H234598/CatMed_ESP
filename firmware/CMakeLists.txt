@@ -158,7 +158,7 @@ if(IDF_TARGET STREQUAL "esp32c6")
 endif()
 # Regenerate before every LittleFS build, including incremental asset edits.
 add_custom_target(katmed_image_seed
-    COMMAND /usr/bin/python3 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/prepare_image_seed.py"
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/prepare_image_seed.py"
             --target "${KATMED_SEED_TARGET}"
             --manifest "${CMAKE_CURRENT_SOURCE_DIR}/../assets/generated/manifest.json"
             --output "${KATMED_USERFS_SEED_DIR}"

@@ -15,6 +15,7 @@ SDK_NAME = "esp-idf-v6.1-acme-20261019"
 ENV_SCRIPT = "idf_env.sh"
 CI_SDK = Path("/opt/esp/idf")
 GIT = "/usr/bin/git"
+BASH = "/bin/bash"
 KATMED_TOOLS_DIR_ENV = "KATMED_TOOLS_DIR"
 IDF_PATH_ENV = "IDF_PATH"
 IDF_TOOLS_PATH_ENV = "IDF_TOOLS_PATH"
@@ -72,7 +73,7 @@ def check_shared_tools_root(project: Path) -> None:
             # The fixed shell snippet sources only the checked-in script copied above.
             result = subprocess.check_output(  # nosec B603
                 [
-                    "/bin/bash", "-euo", "pipefail", "-c",
+                    BASH, "-euo", "pipefail", "-c",
                     'source "$1" && printf "%s\\n" "$KATMED_TOOLS_DIR" "$IDF_PATH"', "test", script,
                 ],
                 env={**os.environ, **tool_overrides},
@@ -88,7 +89,7 @@ def check_shared_tools_root(project: Path) -> None:
 def check_explicit_sdk_path(project: Path) -> None:
     sdk = project / "shared SDK"
     result = subprocess.check_output(  # nosec B603
-        ["/bin/bash", TOOL.with_name(ENV_SCRIPT), "--idf-path"],
+        [BASH, TOOL.with_name(ENV_SCRIPT), "--idf-path"],
         env={**os.environ, KATMED_TOOLS_DIR_ENV: str(project), IDF_PATH_ENV: str(sdk), IDF_TOOLS_PATH_ENV: ""},
         text=True,
     )
@@ -102,7 +103,7 @@ def check_explicit_compiler_path(project: Path) -> None:
     (sdk / "export.sh").write_text('export KATMED_FIXTURE_COMPILER="$IDF_TOOLS_PATH"\n', encoding="utf-8")
     result = subprocess.check_output(  # nosec B603
         [
-            "/bin/bash", "-euo", "pipefail", "-c",
+            BASH, "-euo", "pipefail", "-c",
             'source "$1" && printf "%s\\n" "$IDF_TOOLS_PATH" "$KATMED_FIXTURE_COMPILER"',
             "test", TOOL.with_name(ENV_SCRIPT),
         ],
@@ -137,7 +138,7 @@ def main() -> None:
             shutil.copyfile(TOOL.with_name(ENV_SCRIPT), unbound_script)
             # This is the checked-in locator copied into the synthetic unbound tree.
             tools_dir = subprocess.check_output(  # nosec B603
-                ["/bin/bash", unbound_script, "--tools-dir"], text=True,
+                [BASH, unbound_script, "--tools-dir"], text=True,
             ).strip()
             check(tools_dir == str(default_sdk.parent), "Unbound export adopted an unregistered tools directory")
 
