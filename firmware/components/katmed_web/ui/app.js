@@ -634,12 +634,19 @@
   $("copy-night").addEventListener("click", async (event) => {
     const button=event.currentTarget;if(!state.config || button.disabled)return;
     const bootstrap=state.bootstrap;
+    const revision=state.config.revision;
     button.disabled=true;
     try {
-      let config=await api("/api/config","PUT",{field:"copy_night",value:"copy",revision:state.config.revision});
-      if(state.bootstrap!==bootstrap)return;
+      let config=await api("/api/config","PUT",{field:"copy_night",value:"copy",revision});
+      if(!state.config || state.bootstrap!==bootstrap)return;
       if(!validConfig(config))throw new Error("Invalid configuration response");
-      renderConfig(config);notice(tr("Lokal gespeichert; Mesh-Bestätigungen prüfen"));
+      // Copy sends the saved night settings without editing the form.
+      if(state.config.revision===revision){
+        state.config={...state.config,revision:config.revision,night_copy:config.night_copy};
+        if(config.revision!==revision)resetPreview();
+        renderNightCopy(config.night_copy);
+      }
+      notice(tr("Lokal gespeichert; Mesh-Bestätigungen prüfen"));
       // Status polling leaves the editor's draft fields and save revision intact.
       for(let count=0;config.night_copy.active && count<12;++count){
         await new Promise(resolve=>setTimeout(resolve,1000));

@@ -705,17 +705,29 @@ async function checkRuntimeSetupActions(first) {
   const nightStatus=element("night-copy-status");
   assert.equal(nightStatus.textContent,"Noch keine globale Nachtkopie");
   const beforeCopy=calls.length;
-  const copied={...config,night_copy:{local_saved:true,active:true,finished:false,membership_known:true,expected:3,acknowledged:1,rejected:1}};
+  element("night-start").value="21:30";
+  element("due-time").value="08:15";
+  element("brightness").value="75";
+  window.__testState.preview={time:"08:15",revision:config.revision,token:"synthetic-preview"};
+  element("save-due").disabled=false;
+  const copied={...config,revision:"synthetic-copy-r2",
+    night_copy:{local_saved:true,active:true,finished:false,membership_known:true,expected:3,acknowledged:1,rejected:1}};
   replies.push({status:200,body:copied});
   const copying=click("copy-night");
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls.length,beforeCopy+1);
   assert.equal(JSON.parse(calls.at(-1).options.body).field,"copy_night");
   assert.equal(JSON.parse(calls.at(-1).options.body).value,"copy");
+  assert.equal(JSON.parse(calls.at(-1).options.body).revision,config.revision);
   assert.equal(nightStatus.textContent,"Mesh: 1/3 bestätigt, 1 abgelehnt, 1 offen");
+  assert.equal(element("night-start").value,"21:30","starting the copy preserves an unsaved night schedule");
+  assert.equal(element("due-time").value,"08:15","starting the copy preserves an unsaved due time");
+  assert.equal(element("brightness").value,"75","starting the copy preserves unrelated input");
+  assert.equal(window.__testState.config.night_start,config.night_start,"only saved values are copied");
+  assert.equal(window.__testState.config.revision,copied.revision,"the accepted copy advances the save revision");
+  assert.equal(window.__testState.preview,null,"a preview tied to the old revision must be repeated");
+  assert.equal(element("save-due").disabled,true);
   assert.equal(timers.length,1);
-  element("night-start").value="21:30";
-  element("due-time").value="08:15";
   replies.push({status:200,body:{...copied,revision:"synthetic-concurrent",night_start:"23:00",
     night_copy:{...copied.night_copy,active:false,finished:true}}});
   timers.shift()();
@@ -728,7 +740,25 @@ async function checkRuntimeSetupActions(first) {
     "a status poll must not adopt a newer save revision behind the editor");
   window.__renderConfig(window.__testState.config); // Language changes rerender this snapshot.
   assert.equal(nightStatus.textContent,"Mesh: 1/3 bestätigt, 1 abgelehnt, 1 ohne Bestätigung");
-  replies.push({status:200,body:{...copied,night_copy:{...copied.night_copy,active:true,finished:false}}});
+  let releaseCopyResponse;
+  const copyResponse=new Promise(resolve=>{releaseCopyResponse=resolve;});
+  const terminalCopy={...copied,revision:"synthetic-copy-r3",
+    night_copy:{...copied.night_copy,active:false,finished:true,expected:0,acknowledged:0,rejected:0}};
+  replies.push({status:200,body:terminalCopy,hold:copyResponse});
+  const concurrentCopy=click("copy-night");
+  await new Promise(resolve=>setImmediate(resolve));
+  const readbackTime="2026-12-31T19:41";
+  window.__renderConfig({...window.__testState.config,system_datetime:readbackTime});
+  element("night-end").value="08:30";
+  releaseCopyResponse();
+  await concurrentCopy;
+  assert.equal(window.__testState.config.revision,terminalCopy.revision,
+    "a concurrent readback of the request revision still permits the accepted copy revision");
+  assert.equal(window.__testState.config.system_datetime,readbackTime,"the concurrent readback stays current");
+  assert.equal(element("night-end").value,"08:30","the terminal copy does not reset a new draft");
+  assert.equal(nightStatus.textContent,"Mesh: 0/0 bestätigt, 0 abgelehnt, 0 ohne Bestätigung");
+  assert.equal(timers.length,0,"a copy with no reachable followers completes without polling");
+  replies.push({status:200,body:{...terminalCopy,night_copy:{...copied.night_copy,active:true,finished:false}}});
   const interruptedCopy=click("copy-night");
   await new Promise(resolve=>setImmediate(resolve));
   const beforeInterruptedPoll=calls.length;
