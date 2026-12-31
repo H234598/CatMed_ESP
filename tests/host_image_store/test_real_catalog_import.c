@@ -22,6 +22,29 @@ static unsigned asset_changes;
 static unsigned directory_reads;
 static bool fail_directory_read_after_entry, fail_directory_read_next, fail_directory_close;
 static bool fail_render_cache_unlink;
+static bool fail_image_metadata_close, fail_image_metadata_rewind;
+int __real_fclose(FILE *stream);
+int __wrap_fclose(FILE *stream)
+{
+    int result=__real_fclose(stream);
+    if (fail_image_metadata_close) {
+        fail_image_metadata_close=false;
+        errno=EIO;
+        return EOF;
+    }
+    return result;
+}
+int __real_fseek(FILE *stream, long offset, int whence);
+int __wrap_fseek(FILE *stream, long offset, int whence)
+{
+    if (fail_image_metadata_rewind && offset==0 && whence==SEEK_SET) {
+        fail_image_metadata_rewind=false;
+        errno=EIO;
+        return -1;
+    }
+    return __real_fseek(stream,offset,whence);
+}
+
 DIR *__real_opendir(const char *name);
 DIR *__wrap_opendir(const char *name)
 {
@@ -319,6 +342,17 @@ int main(int argc, char **argv)
     assert(!(uploaded.id&UINT32_C(0x80000000)) && count_managed()==1);
     assert(katmed_image_store_list(0,&again)==KATMED_IMAGE_OK && again.id==uploaded.id);
     assert(katmed_image_store_list(1,&again)==KATMED_IMAGE_NOT_FOUND);
+    const uint32_t metadata_generation=katmed_image_store_local_generation();
+    fail_image_metadata_close=true;
+    assert(katmed_image_store_get_for_display(uploaded.id,&again)==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_image_metadata_close);
+    fail_image_metadata_rewind=true;
+    assert(katmed_image_store_get_for_display(uploaded.id,&again)==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_image_metadata_rewind);
+    assert(katmed_image_store_local_generation()==metadata_generation);
+    assert(katmed_image_store_get_for_display(uploaded.id,&again)==KATMED_IMAGE_OK);
+    assert(again.id==uploaded.id && again.width==240 && again.height==240);
+    puts("Slideshow image metadata reports transient stream failures and succeeds on retry");
     const uint32_t before_lock_failure=katmed_image_store_local_generation();
     fail_mutex=true;
     assert(katmed_image_store_free_bytes()==0);

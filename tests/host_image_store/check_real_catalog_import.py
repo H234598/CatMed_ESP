@@ -67,6 +67,7 @@ const esp_partition_t *esp_partition_find_first(int,int,const char *);
         str(ROOT / "firmware/components/katmed_images/katmed_image_store_cleanup.c"),
         str(ROOT / "tests/host_image_store/test_real_catalog_import.c"),
         "-Wl,--wrap=opendir", "-Wl,--wrap=readdir", "-Wl,--wrap=closedir", "-Wl,--wrap=unlink",
+        "-Wl,--wrap=fclose", "-Wl,--wrap=fseek",
         "-o", str(binary),
     ], check=True)
     # The test runs its own newly compiled fixture against checked-in images.

@@ -140,16 +140,18 @@ static KatmedImageStatus file_info_locked(uint32_t id, KatmedUserImageInfo *out)
         return KATMED_IMAGE_IO_ERROR;
     }
     long length = ftell(stream);
-    if (length < 4 || (unsigned long)length > KATMED_IMAGE_UPLOAD_MAX_BYTES ||
-        fseek(stream, 0, SEEK_SET) != 0) {
+    if (length < 0 || fseek(stream, 0, SEEK_SET) != 0) {
+        fclose(stream);
+        return KATMED_IMAGE_IO_ERROR;
+    }
+    if (length < 4 || (unsigned long)length > KATMED_IMAGE_UPLOAD_MAX_BYTES) {
         fclose(stream);
         return KATMED_IMAGE_BAD_RANGE;
     }
 
     uint16_t width = 0, height = 0;
     int first = fgetc(stream), second = fgetc(stream);
-    bool found_frame = first == 0xff && second == 0xd8;
-    found_frame = false;
+    bool found_frame = false;
     while (first == 0xff && second == 0xd8 && !found_frame) {
         int marker_prefix;
         do { marker_prefix = fgetc(stream); } while (marker_prefix == 0xff);
@@ -172,10 +174,14 @@ static KatmedImageStatus file_info_locked(uint32_t id, KatmedUserImageInfo *out)
                           height <= KATMED_IMAGE_UPLOAD_MAX_HEIGHT;
             break;
         }
-        if (marker_prefix == 0xc2 || marker_prefix == 0xda ||
-            fseek(stream, (long)segment_length - 2L, SEEK_CUR) != 0) break;
+        if (marker_prefix == 0xc2 || marker_prefix == 0xda) break;
+        if (fseek(stream, (long)segment_length - 2L, SEEK_CUR) != 0) {
+            fclose(stream);
+            return KATMED_IMAGE_IO_ERROR;
+        }
     }
-    fclose(stream);
+    const bool read_failed = ferror(stream) != 0;
+    if (fclose(stream) != 0 || read_failed) return KATMED_IMAGE_IO_ERROR;
     if (!found_frame) return KATMED_IMAGE_BAD_CATALOG;
     *out = (KatmedUserImageInfo){.id=id, .bytes=(uint32_t)length,
                                  .width=width, .height=height};
