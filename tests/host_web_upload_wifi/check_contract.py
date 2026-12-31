@@ -116,7 +116,7 @@ class RouteContractTests(unittest.TestCase):
     def test_ui_wires_upload_wifi_and_csrf(self):
         source = APP_JS.read_text(encoding="utf-8")
         self.assertIn('api("/api/images", "POST", file)', source)
-        self.assertIn('"/api/catalog/images?offset="', source)
+        self.assertIn('api(`/api/catalog/images?offset=${offset}`)', source)
         self.assertIn('api("/api/images/import" + query, "POST")', source)
         self.assertIn('"/api/images?id=" + encodeURIComponent(image.id)', source)
         self.assertIn('api("/api/wifi/profiles", "PUT", {profiles})', source)
