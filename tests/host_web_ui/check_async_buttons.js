@@ -489,7 +489,7 @@ async function checkRuntimeSetupActions(first) {
       failure: /^Einrichtung nicht bestätigt\./},
     exit: {run: exit, other: save, method: "POST", url: "/api/runtime-setup/exit",
       response: {connection_will_close: true}, success: /^Einrichtung verlassen\./,
-      failure: /^Einrichtung konnte nicht verlassen werden\./}
+      failure: /^Status unbekannt\./}
   };
   const action = actions[first];
   const revision = "synthetic-runtime-r1";
@@ -516,14 +516,16 @@ async function checkRuntimeSetupActions(first) {
   assertControls(false);
   date.value = "2026-11-01T12:00";
 
-  for (const fails of [false, true]) {
+  for (const failure of [null,{network:true},{status:200,body:{}},
+    {status:503,body:{error:"commit_unknown"}}]) {
+    const fails=failure!==null;
     if (fails) await load();
     const initialState = stateText.textContent;
     const initialNotice = notice.textContent;
     const start = calls.length;
     let release;
     const hold = new Promise(resolve => { release = resolve; });
-    replies.push(fails ? {network: true, hold} : {status: 200, body: action.response, hold},
+    replies.push({...(failure || {status:200,body:action.response}), hold},
       {status: 409, body: {error: "conflict"}}, {status: 409, body: {error: "conflict"}});
     const pending = action.run();
     const controlsWhilePending = [saveButton.disabled, exitButton.disabled];
@@ -536,14 +538,30 @@ async function checkRuntimeSetupActions(first) {
     assert.deepEqual(requestsSince(start), expected, `${first} overlap/duplicate queued a stale request`);
     assert.deepEqual(controlsWhilePending, [true, true], "both controls disabled while waiting");
     assert.equal(replies.splice(0).length, 2, "conflict replies must stay unused");
-    assertControls(false);
+    assertControls(true);
+    assert.equal(element("runtime-setup-refresh").hidden,!fails);
 
     if (fails) {
       assert.equal(stateText.textContent, initialState, "failed action must not announce a reboot");
       assert.match(notice.textContent, action.failure);
+      const afterFailure=calls.length;
+      replies.push({status: 409, body: {error: "stale"}}, {status: 409, body: {error: "stale"}});
+      await save();
+      await exit();
+      assert.equal(calls.length,afterFailure,"an unconfirmed setup mutation blocks both write actions until readback");
+      assert.equal(replies.splice(0).length,2,"neither stale write was sent");
+      replies.push({status: 200, body: {configured: true,mode: 2,setup_open: true,
+        clock_required: false,revision:"synthetic-runtime-r2",time_source:""}});
+      await invoke("runtime-setup-refresh");
+      assert.deepEqual(calls.slice(afterFailure).map(({url,options})=>[url,options.method]),
+        [["/api/runtime-setup","GET"]],"refresh only reads the current state");
+      assertControls(false);
       replies.push({status: 200, body: action.response});
       await action.run();
-      assert.deepEqual(requestsSince(start), [...expected, ...expected], "explicit retry uses loaded revision");
+      const last=calls.at(-1);
+      assert.equal(last.url,action.url);
+      assert.equal(last.options.method,action.method);
+      assert.equal(JSON.parse(last.options.body).revision,"synthetic-runtime-r2","an explicit retry uses the fresh revision");
     } else {
       assert.equal(notice.textContent, initialNotice, "no late error after successful reboot confirmation");
     }
@@ -553,8 +571,29 @@ async function checkRuntimeSetupActions(first) {
     await exit();
     assert.equal(calls.length, afterSuccess, "success consumes the revision for both actions");
   }
+  await load();
+  const rejected=calls.length;
+  replies.push({status:422,body:{error:"invalid"}});
+  await action.run();
+  assert.match(notice.textContent,/^Ungültige Eingabe\./);
+  assertControls(false);
+  assert.equal(element("runtime-setup-refresh").hidden,true);
+  replies.push({status:200,body:action.response});
+  await action.run();
+  assert.deepEqual(requestsSince(rejected),[...expected,...expected],
+    "a confirmed validation rejection permits a correction with the same revision");
+
+  await load();
+  element("setup-secret").value="synthetic-group-secret";
+  element("runtime-password").value="synthetic-wifi-password";
+  replies.push({status:401,body:{error:"login_required"}},
+    {status:200,body:{setup_required:false,authenticated:false}});
+  await action.run();
+  assert.equal(element("login-view").hidden,false);
+  assert.equal(element("setup-secret").value,"","group input is cleared when authentication is lost");
+  assert.equal(element("runtime-password").value,"","Wi-Fi input is cleared when authentication is lost");
   assert.equal(replies.length, 0);
-  console.log(`runtime setup ${first}: mutual exclusion, pending controls, validation, failure retry and success PASS`);
+  console.log(`runtime setup ${first}: mutual exclusion, validation, uncertainty readback and success PASS`);
 }
 
 (async () => {

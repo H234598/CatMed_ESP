@@ -96,6 +96,10 @@
   }
 
   function show(view) {
+    if (view !== "private-view") {
+      $("setup-secret").value = "";
+      $("runtime-password").value = "";
+    }
     const dialog = $("factory-reset-dialog");
     if (view !== "private-view" && (resetPending || dialog.open)) {
       if (resetPending) resetLeaving = true;
@@ -260,13 +264,19 @@
   let setupRevision = null, setupConfigured = false, setupPending = false;
   function setRuntimeSetupBusy(busy) {
     setupPending = busy;
-    setBusy($("runtime-setup-form"), busy);
-    $("runtime-setup-exit").disabled = busy;
+    const unavailable = busy || !setupRevision;
+    setBusy($("runtime-setup-form"), unavailable);
+    $("runtime-setup-exit").disabled = unavailable;
+    $("runtime-setup-refresh").disabled = busy;
   }
 
   async function loadRuntimeEinrichtung() {
+    const bootstrap = state.bootstrap;
     const value = await api("/api/runtime-setup");
-    if (!value || typeof value.configured !== "boolean" || ![0,1,2].includes(value.mode) || typeof value.revision !== "string" || typeof value.time_source !== "string" || value.time_source.length > 63) throw new Error("Invalid setup state");
+    if (state.bootstrap !== bootstrap) return;
+    if (!value || typeof value.configured !== "boolean" || typeof value.setup_open !== "boolean" ||
+        ![0,1,2].includes(value.mode) || typeof value.revision !== "string" || !value.revision ||
+        typeof value.time_source !== "string" || value.time_source.length > 63) throw new Error("Invalid setup state");
     setupRevision = value.revision;
     setupConfigured = value.configured;
     $("network-mode").value = String(value.mode);
@@ -275,7 +285,32 @@
     $("runtime-setup-state").textContent = value.configured ? tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") : tr("Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.");
     $("runtime-setup-active").hidden = !value.setup_open;
     $("runtime-setup-exit").hidden = !value.setup_open;
+    $("runtime-setup-refresh").hidden = true;
+    setRuntimeSetupBusy(setupPending);
   }
+
+  async function handleRuntimeSetupFailure(error, message) {
+    if (error.status === 422) {
+      notice(errorText(error), true);
+      return;
+    }
+    setupRevision = null;
+    $("runtime-setup-refresh").hidden = false;
+    if (error.status === 401) await handleFailure(error);
+    else notice(tr(message), true);
+  }
+
+  $("runtime-setup-refresh").addEventListener("click", async () => {
+    const bootstrap = state.bootstrap;
+    if (setupPending || !bootstrap) return;
+    setRuntimeSetupBusy(true);
+    try {
+      await loadRuntimeEinrichtung();
+      if (state.bootstrap === bootstrap && setupRevision) notice(tr("Aktuelle Werte geladen."));
+    } catch (error) {
+      if (state.bootstrap === bootstrap) await handleFailure(error);
+    } finally { setRuntimeSetupBusy(false); }
+  });
 
   async function loadConfig() {
     renderConfig(await api("/api/config"));
@@ -573,6 +608,9 @@
       throw new Error("Invalid bootstrap response");
     state.bootstrap = bootstrap;
     state.config = null;
+    setupRevision = null;
+    $("runtime-setup-refresh").hidden = !bootstrap.authenticated;
+    setRuntimeSetupBusy(setupPending);
     resetPreview();
     renderDeviceName(bootstrap.device_name);
     if (bootstrap.setup_required) {
@@ -964,16 +1002,23 @@
     if (mode !== 0 && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.local_datetime)) {
       notice(tr("Vollständiges Berliner Datum und Uhrzeit eingeben; mehrdeutige oder fehlende Sommerzeitminuten sind ungültig.")); return;
     }
+    const bootstrap = state.bootstrap;
     setRuntimeSetupBusy(true);
     try {
-      await api("/api/runtime-setup", "PUT", body);
-      $("setup-secret").value = ""; $("runtime-password").value = "";
+      const result = await api("/api/runtime-setup", "PUT", body);
+      if (state.bootstrap !== bootstrap) return;
+      if (result?.saved !== true || result.connection_will_close !== true)
+        throw new Error("Unconfirmed setup save");
       setupRevision = null;
       $("runtime-setup-state").textContent = tr("Gespeichert. Das Gerät startet neu; die Einrichtungsverbindung endet.");
-    } catch (_) {
-      $("setup-secret").value = ""; $("runtime-password").value = "";
-      notice(tr("Einrichtung nicht bestätigt. Vor erneutem Speichern aktuellen Zustand laden; kein Rücksetzen annehmen."));
+    } catch (error) {
+      if (state.bootstrap === bootstrap) await handleRuntimeSetupFailure(error,
+        "Einrichtung nicht bestätigt. Vor erneutem Speichern aktuellen Zustand laden; kein Rücksetzen annehmen.");
     } finally {
+      if (state.bootstrap === bootstrap) {
+        $("setup-secret").value = "";
+        $("runtime-password").value = "";
+      }
       body.secret = ""; body.password = "";
       setRuntimeSetupBusy(false);
     }
@@ -981,15 +1026,18 @@
 
   $("runtime-setup-exit").addEventListener("click", async () => {
     if (!setupRevision || setupPending) return;
+    const bootstrap = state.bootstrap;
     setRuntimeSetupBusy(true);
     try {
-      await api("/api/runtime-setup/exit", "POST", {revision: setupRevision});
+      const result = await api("/api/runtime-setup/exit", "POST", {revision: setupRevision});
+      if (state.bootstrap !== bootstrap) return;
+      if (result?.connection_will_close !== true) throw new Error("Unconfirmed setup exit");
       setupRevision = null;
       $("runtime-setup-state").textContent = setupConfigured ?
         tr("Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.") :
         tr("Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.");
-    } catch (_) {
-      notice(tr("Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten."));
+    } catch (error) {
+      if (state.bootstrap === bootstrap) await handleRuntimeSetupFailure(error, "Status unbekannt.");
     } finally { setRuntimeSetupBusy(false); }
   });
 
