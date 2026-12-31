@@ -714,12 +714,32 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(JSON.parse(calls.at(-1).options.body).value,"copy");
   assert.equal(nightStatus.textContent,"Mesh: 1/3 bestätigt, 1 abgelehnt, 1 offen");
   assert.equal(timers.length,1);
-  replies.push({status:200,body:{...copied,
+  element("night-start").value="21:30";
+  element("due-time").value="08:15";
+  replies.push({status:200,body:{...copied,revision:"synthetic-concurrent",night_start:"23:00",
     night_copy:{...copied.night_copy,active:false,finished:true}}});
   timers.shift()();
   await copying;
   assert.deepEqual(calls.slice(beforeCopy).map(call=>call.options.method),["PUT","GET"]);
   assert.equal(nightStatus.textContent,"Mesh: 1/3 bestätigt, 1 abgelehnt, 1 ohne Bestätigung");
+  assert.equal(element("night-start").value,"21:30","status polling preserves an unsaved night schedule");
+  assert.equal(element("due-time").value,"08:15","status polling preserves an unsaved due time");
+  assert.equal(window.__testState.config.revision,copied.revision,
+    "a status poll must not adopt a newer save revision behind the editor");
+  window.__renderConfig(window.__testState.config); // Language changes rerender this snapshot.
+  assert.equal(nightStatus.textContent,"Mesh: 1/3 bestätigt, 1 abgelehnt, 1 ohne Bestätigung");
+  replies.push({status:200,body:{...copied,night_copy:{...copied.night_copy,active:true,finished:false}}});
+  const interruptedCopy=click("copy-night");
+  await new Promise(resolve=>setImmediate(resolve));
+  const beforeInterruptedPoll=calls.length;
+  const session=window.__testState.bootstrap;
+  window.__testState.bootstrap=null;
+  window.__testState.config=null;
+  assert.equal(timers.length,1);
+  timers.shift()();
+  await interruptedCopy;
+  assert.equal(calls.length,beforeInterruptedPoll,"a scheduled status poll stops after logout");
+  window.__testState.bootstrap=session;
   window.__renderConfig({...config,night_copy:{...config.night_copy,local_saved:true,finished:true}});
   assert.equal(nightStatus.textContent,"Mesh-Ergebnis noch unbekannt");
   window.__renderConfig(config);

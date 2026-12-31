@@ -633,18 +633,24 @@
 
   $("copy-night").addEventListener("click", async (event) => {
     const button=event.currentTarget;if(!state.config || button.disabled)return;
+    const bootstrap=state.bootstrap;
     button.disabled=true;
     try {
       let config=await api("/api/config","PUT",{field:"copy_night",value:"copy",revision:state.config.revision});
+      if(state.bootstrap!==bootstrap)return;
       if(!validConfig(config))throw new Error("Invalid configuration response");
       renderConfig(config);notice(tr("Lokal gespeichert; Mesh-Bestätigungen prüfen"));
-      // GET-only bounded progress polling; never repeat the explicit copy action.
+      // Status polling leaves the editor's draft fields and save revision intact.
       for(let count=0;config.night_copy.active && count<12;++count){
         await new Promise(resolve=>setTimeout(resolve,1000));
+        if(!state.config || state.bootstrap!==bootstrap)return;
         config=await api("/api/config");if(!validConfig(config))throw new Error("Invalid configuration response");
-        renderConfig(config);
+        if(!state.config || state.bootstrap!==bootstrap)return;
+        state.config.night_copy=config.night_copy;
+        renderNightCopy(config.night_copy);
       }
-    }catch(error){await handleFailure(error,true);}finally{button.disabled=false;}
+    }catch(error){if(state.bootstrap===bootstrap)await handleFailure(error,true);}
+    finally{button.disabled=false;}
   });
 
   function confirmedSave(committed, readback, field, requestedValue) {
