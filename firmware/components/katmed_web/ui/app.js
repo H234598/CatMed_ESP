@@ -408,7 +408,6 @@
       (wifi.recovery_available ? tr("verfügbar.") : tr("nicht verfügbar."));
     $("wifi-limit").textContent = trf("{0} von {1} WLAN-Profilen belegt. Priorität 1 ist die höchste.",
                                       wifi.profiles.length, wifi.profile_limit);
-    $("wifi-reconnect").disabled = wifi.profiles.length === 0;
     $("wifi-reload").hidden = true;
     renderWifiProfiles();
   }
@@ -441,10 +440,11 @@
     }
     $("wifi-profile-save").textContent = $("wifi-profile-form").dataset.editId ?
       tr("Profiländerung speichern") : tr("Profil zur Liste hinzufügen");
-    updateWifiSave();
+    updateWifiActions();
   }
 
-  function updateWifiSave() {
+  function updateWifiActions() {
+    $("wifi-reconnect").disabled = wifiWriting || !state.wifiProfiles.length;
     $("wifi-profile-save").disabled = wifiWriting || state.wifiLimit === null ||
       (state.wifiProfiles.length >= state.wifiLimit && !$("wifi-profile-form").dataset.editId);
   }
@@ -457,7 +457,6 @@
       state.wifiProfiles = [];
       $("wifi-state").textContent = tr("Status unbekannt.");
       $("wifi-limit").textContent = "";
-      $("wifi-reconnect").disabled = true;
       $("wifi-reload").hidden = false;
       renderWifiProfiles();
       if (error.status === 401) await handleFailure(error);
@@ -1111,7 +1110,7 @@
       return;
     }
     wifiWriting = true;
-    updateWifiSave();
+    updateWifiActions();
     try {
       let profiles = state.wifiProfiles.map((profile) => ({
         id: profile.id, ssid: profile.ssid, priority: profile.priority,
@@ -1128,7 +1127,7 @@
       await refreshWifiAfterWrite();
       notice(tr("WLAN-Profile dauerhaft gespeichert. Zum Anwenden die Prioritäten bewusst neu bewerten lassen."));
     } catch (error) { await handleFailure(error); }
-    finally { wifiWriting = false; updateWifiSave(); }
+    finally { wifiWriting = false; updateWifiActions(); }
   });
 
   $("wifi-profile-list").addEventListener("click", async (event) => {
@@ -1145,14 +1144,14 @@
       $("wifi-open").checked = !profile.secured;
       $("wifi-priority").value = String(profile.priority);
       $("wifi-profile-save").textContent = tr("Profiländerung speichern");
-      updateWifiSave();
+      updateWifiActions();
       $("wifi-ssid").focus();
       return;
     }
     const remove = event.target.closest("button[data-profile-delete]");
     if (!remove) return;
     wifiWriting = true;
-    updateWifiSave();
+    updateWifiActions();
     remove.disabled = true;
     try {
       await api("/api/wifi/profiles?id=" + encodeURIComponent(remove.dataset.profileDelete), "DELETE");
@@ -1161,20 +1160,18 @@
       await refreshWifiAfterWrite();
       notice(tr("WLAN-Profil entfernt. Die aktive Verbindung wird dadurch nicht automatisch gewechselt."));
     } catch (error) { await handleFailure(error); }
-    finally { wifiWriting = false; updateWifiSave(); remove.disabled = false; }
+    finally { wifiWriting = false; updateWifiActions(); remove.disabled = false; }
   });
 
-  $("wifi-reconnect").addEventListener("click", async (event) => {
+  $("wifi-reconnect").addEventListener("click", async () => {
     if (wifiWriting || !state.wifiProfiles.length) return;
-    const button = event.currentTarget;
-    button.disabled = true;
+    wifiWriting = true;
+    updateWifiActions();
     try {
       await api("/api/wifi/reconnect", "POST", {});
       notice(tr("Prioritäten werden bei der bewussten Neuverbindung neu bewertet. Die Geräteadresse kann sich ändern."));
-    } catch (error) {
-      await handleFailure(error);
-      button.disabled = false;
-    }
+    } catch (error) { await handleFailure(error); }
+    finally { wifiWriting = false; updateWifiActions(); }
   });
 
   $("factory-reset-start").addEventListener("click", async () => {

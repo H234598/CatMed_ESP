@@ -430,6 +430,38 @@ async function checkWifiWriteRefresh() {
   console.log("Wi-Fi save and delete retain success; reload restores editing without a second write: OK");
 }
 
+async function checkWifiReconnectCanBeRequestedAgain() {
+  await loadWifiEdit();
+  window.__testShow("private-view");
+  const button = element("wifi-reconnect");
+  const before = calls.length;
+  const accepted = {status: 202, body: {scheduled: true, reevaluate_priority: true, address_may_change: true}};
+  replies.push(accepted);
+  const first = invoke(button.id);
+  assert.equal(button.disabled, true);
+  await first;
+  assert.equal(button.disabled, false, "HTTP 202 must not leave the reconnect button permanently disabled");
+
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  replies.push(wifiReply([keptWifi]), {...accepted, hold});
+  const refresh = window.__loadWifi();
+  const second = invoke(button.id);
+  let duplicate;
+  try {
+    await refresh;
+    assert.equal(button.disabled, true, "status refresh must not enable an in-flight reconnect");
+    duplicate = invoke(button.id);
+  } finally { release(); await second; }
+  await duplicate;
+  assert.equal(button.disabled, false);
+  assert.deepEqual(calls.slice(before).map(({options, url}) => [options.method, url]), [
+    ["POST", "/api/wifi/reconnect"], ["GET", "/api/wifi"], ["POST", "/api/wifi/reconnect"]
+  ]);
+  assert.equal(replies.length, 0);
+  console.log("Wi-Fi reconnect is available again after acceptance and guarded until its reply: OK");
+}
+
 async function checkWifiStaleEdit() {
   await loadWifiEdit();
   replies.push(wifiReply([keptWifi]));
@@ -1242,6 +1274,7 @@ async function checkRuntimeSetupActions(first) {
   await checkWifiValidEdit();
   await checkWifiStaleEdit();
   await checkWifiWriteRefresh();
+  await checkWifiReconnectCanBeRequestedAgain();
   await checkRuntimeSetupActions("save");
   await checkRuntimeSetupActions("exit");
   await checkImageUpload();
