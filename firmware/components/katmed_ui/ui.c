@@ -33,6 +33,7 @@
 #endif
 
 typedef enum { EDIT_NONE, EDIT_MEDICATION, EDIT_IMAGE, EDIT_NEXT_TIME, EDIT_SYSTEM_TIME, EDIT_NIGHT_START, EDIT_NIGHT_END } EditKind;
+typedef enum { CLOCK_PROMPT_PENDING, CLOCK_PROMPT_OPEN, CLOCK_PROMPT_DONE } ManualClockPrompt;
 #define ALARM_STRIPS 6u
 typedef enum {
     SETTINGS_ROOT, SETTINGS_TIMES, SETTINGS_LANGUAGES,
@@ -106,7 +107,7 @@ typedef struct {
     uint8_t reset_stage; /* 0 idle, 1 physical button tile, 2 warning. */
     char reset_token[33];
     size_t reset_token_length;
-    bool manual_clock_prompted;
+    ManualClockPrompt manual_clock_prompt;
     bool clock_prompt_from_background;
     bool shared_pending;
     int8_t shared_result_status; /* 0 unknown, 1 accepted, -1 rejected. */
@@ -843,6 +844,8 @@ static void cancel_edit(lv_event_t *event)
     ui.entry_label = NULL;
     ui.preview_label = NULL;
     ui.edit = EDIT_NONE;
+    if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+        ui.manual_clock_prompt = CLOCK_PROMPT_DONE;
     if (ui.clock_prompt_from_background && ui.view == SETTINGS) {
         ui.view = BACKGROUND;
         ui.grid = (UiGrid){1, 1};
@@ -3061,7 +3064,11 @@ void ui_render(const AppState *state, const LocalSettings *local,
                 lv_anim_delete(ui.clock_view, clock_move);
                 lv_obj_set_hidden(ui.clock_view, true);
             }
-            if (ui.keypad) cancel_edit(NULL);
+            if (ui.keypad) {
+                if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+                    ui.manual_clock_prompt = CLOCK_PROMPT_PENDING;
+                cancel_edit(NULL);
+            }
             if (ui.style_dialog) style_cancel(NULL);
         }
     } else if (ui.view == ALARM) {
@@ -3099,6 +3106,8 @@ void ui_render(const AppState *state, const LocalSettings *local,
     if (rebuild) {
         interaction_cancel(clock->monotonic_ms);
         if (ui.touch_down) ui.reject_contact = true;
+        if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+            ui.manual_clock_prompt = CLOCK_PROMPT_PENDING;
         if (ui.clock_prompt_from_background) cancel_edit(NULL);
         if (language_rebuild) ui_trace(KATMED_RENDER_INNER_LANGUAGE_REBUILD,true);
         build_screen(width, height);
@@ -3133,9 +3142,9 @@ void ui_render(const AppState *state, const LocalSettings *local,
         build_settings();
     sync_settings_options();
     update_night_status();
-    if(!ui.manual_clock_prompted && !state->alarm_active && !ui.keypad &&
+    if(ui.manual_clock_prompt == CLOCK_PROMPT_PENDING && !state->alarm_active && !ui.keypad &&
        ui.services.manual_clock_required && ui.services.manual_clock_required(ui.services.context)) {
-        ui.manual_clock_prompted = true;
+        ui.manual_clock_prompt = CLOCK_PROMPT_OPEN;
         /* The editor uses Settings input routing while covering the main view. */
         ui.clock_prompt_from_background = ui.view == BACKGROUND;
         ui.view = SETTINGS;

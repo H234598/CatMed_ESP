@@ -448,6 +448,8 @@ static lv_obj_t *find_matrix_with_first_button(lv_obj_t *node, const char *text)
 static bool pointer_down;
 static lv_point_t pointer_point;
 
+static void rotated_pointer_read(lv_indev_t *pointer, lv_indev_data_t *data);
+
 static void pointer_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
@@ -609,13 +611,39 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
     ui_render(&state, &local, ui_current_view(), &clock);
     assert(!host->network_reads && "time prompt must not query network interfaces");
     assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
+    const bool alarm_interrupts = strcmp(action, "alarm") == 0;
+    const bool rotation_interrupts = strcmp(action, "rotate") == 0;
+    if (alarm_interrupts) {
+        state.start_reason = START_CONFIRMATION;
+        state.alarm_active = true;
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, ui_current_view(), &clock);
+        assert(ui_current_view() == ALARM);
+        assert(!find_label(screen, "YYYYMMDDHHMM Berlin"));
+        state.alarm_active = false; /* The alarm was acknowledged on a mesh peer. */
+        ui_render(&state, &local, ui_current_view(), &clock);
+        assert(ui_current_view() == SETTINGS && "missing automatic clock prompt after alarm");
+        assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
+        assert(host->submit_calls == 1);
+    } else if (rotation_interrupts) {
+        lv_display_set_rotation(display, LV_DISPLAY_ROTATION_90);
+        lv_indev_set_read_cb(pointer, rotated_pointer_read);
+        local.orientation = ORIENTATION_90;
+        host->width = lv_display_get_horizontal_resolution(display);
+        host->height = lv_display_get_vertical_resolution(display);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, ui_current_view(), &clock);
+        assert(ui_current_view() == SETTINGS && "missing automatic clock prompt after rotation");
+        assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
+        assert(host->submit_calls == 1);
+    }
     assert_readable_clock_label(screen, "Speichern");
     assert_readable_clock_label(screen, "Abbrechen");
     lv_obj_t *save = lv_obj_get_parent(find_label(screen, "Speichern"));
     lv_obj_t *cancel = lv_obj_get_parent(find_label(screen, "Abbrechen"));
     assert_control_clears_edge(save);
     assert_control_clears_edge(cancel);
-    const bool saving = strcmp(action, "save") == 0;
+    const bool saving = strcmp(action, "save") == 0 || alarm_interrupts;
     if (saving) {
         assert(gated_pointer_tap(display, pointer, save));
         assert(host->submit_calls == 1);
@@ -646,7 +674,7 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
         assert(!gated_pointer_sample(pointer, true, 2000090));
         assert(!gated_pointer_sample(pointer, false, 2000120));
     } else {
-        assert(strcmp(action, "cancel") == 0);
+        assert(strcmp(action, "cancel") == 0 || rotation_interrupts);
         assert(gated_pointer_tap(display, pointer, cancel));
     }
 
@@ -1500,8 +1528,6 @@ static lv_obj_t *languages_viewport(const Host *host)
     assert(lv_obj_get_width(panel) == host->width && lv_obj_get_height(panel) == host->height);
     return panel;
 }
-
-static void rotated_pointer_read(lv_indev_t *pointer, lv_indev_data_t *data);
 
 static void drag_scroll_viewport(lv_display_t *display, int from_y, int to_y, uint64_t tick)
 {
