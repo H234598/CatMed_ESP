@@ -1,4 +1,5 @@
 """Explicit local IPv4/TLS-trust setup; never changes device provisioning."""
+from asyncio import CancelledError
 import ssl
 from functools import partial
 import aiohttp
@@ -67,9 +68,15 @@ class KatmedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         try:
             client = KatmedClient(session, data["host"], data["password"], context,
                                   data.get(CONF_TLS_NAME))
-            return await client.read()
-        finally:
-            await close_session(client, session)
+            snapshot = await client.read()
+        except BaseException as validation_error:
+            try:
+                await close_session(client, session)
+            except (Exception, CancelledError) as close_error:
+                validation_error.add_note(f"Session close failed during validation ({type(close_error).__name__})")
+            raise
+        await close_session(client, session)
+        return snapshot
 
     async def async_step_reauth(self, entry_data):
         return await self.async_step_reauth_confirm()

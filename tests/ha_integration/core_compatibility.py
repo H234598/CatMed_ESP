@@ -107,9 +107,22 @@ class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
                     form = await hass.config_entries.flow.async_init('katmed_esp', context={'source': 'user'})
                     self.assertEqual(form['type'], 'form')
                     self.assertEqual(form['step_id'], 'user')
-                    read.side_effect = InvalidAuth
-                    rejected = await hass.config_entries.flow.async_configure(form['flow_id'], data)
-                    self.assertEqual(rejected['errors'], {'base': 'invalid_auth'})
+                    class FailingCloseSession:
+                        def __init__(self, session):
+                            self.session = session
+
+                        async def close(self):
+                            await self.session.close()
+                            raise OSError('synthetic transport cleanup failure')
+
+                    for validation_error, expected in ((InvalidAuth, 'invalid_auth'), (None, 'cannot_connect')):
+                        read.side_effect = validation_error
+                        async with aiohttp.ClientSession() as failed_probe:
+                            with patch.object(aiohttp, 'ClientSession', return_value=FailingCloseSession(failed_probe)):
+                                rejected = await flow.async_configure(form['flow_id'], data)
+                            self.assertTrue(failed_probe.closed)
+                        self.assertEqual(rejected['errors'], {'base': expected})
+                        self.assertEqual(hass.config_entries.async_entries('katmed_esp'), [])
                     read.side_effect = None
                     created = await hass.config_entries.flow.async_configure(form['flow_id'], data)
                     self.assertEqual(created['type'], 'create_entry')
