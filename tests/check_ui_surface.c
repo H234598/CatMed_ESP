@@ -237,6 +237,7 @@ KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback,
     image_dsc.data_size = (uint32_t)(width * height * 2);
     image_dsc.data = (const uint8_t *)test_image;
     lv_image_set_src(image, &image_dsc);
+    lv_obj_set_hidden(image, false);
     lv_obj_set_hidden(fallback, true);
     return KATMED_IMAGE_OK;
 }
@@ -2430,6 +2431,33 @@ static int check_local_image_retry(void)
         assert(ui_current_view() == ALARM && local_image_attempts == 13 &&
                last_presented_image == selected);
         puts("UI background: opaque menus skip loads, emergency tile and alarm paint the latest image PASS");
+
+        ++selected;
+        local_image_failure = KATMED_IMAGE_NOT_FOUND;
+        standard_image_failure = KATMED_IMAGE_OK;
+        state.settings.rotation = ROTATION_OFF;
+        ui_render(&state, &local, ALARM, &clock);
+        assert(last_presented_image == state.image_id);
+        lv_obj_t *background = lv_obj_get_child(lv_screen_active(), 0);
+        assert(!lv_obj_is_hidden(background));
+        const unsigned fallback_before = standard_image_attempts;
+        const unsigned upload_before = local_image_attempts;
+        /* Simulate the LVGL decoder hiding the already presented fallback. */
+        lv_obj_set_hidden(background, true);
+        ui_render(&state, &local, ALARM, &clock);
+        clock.monotonic_ms += 999;
+        ui_render(&state, &local, ALARM, &clock);
+        assert(standard_image_attempts == fallback_before);
+        ++clock.monotonic_ms;
+        ui_render(&state, &local, ALARM, &clock);
+        assert(standard_image_attempts == fallback_before + 1 &&
+               !lv_obj_is_hidden(background) && local_image_attempts == upload_before);
+        lv_obj_set_hidden(background, true);
+        ui_render(&state, &local, ALARM, &clock);
+        clock.monotonic_ms += 1000;
+        ui_render(&state, &local, ALARM, &clock);
+        assert(standard_image_attempts == fallback_before + 1 && local_image_attempts == upload_before);
+        puts("UI retry: failed refresh of a standard fallback recovers once during an alarm PASS");
     }
     lv_display_delete(display);
     lv_deinit();

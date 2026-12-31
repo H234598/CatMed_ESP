@@ -92,7 +92,7 @@ typedef struct {
     uint32_t image_target;
     uint64_t image_retry_ms, fallback_image_retry_ms;
     bool image_requested;
-    ImageRefreshRetry image_refresh_retry;
+    ImageRefreshRetry image_refresh_retry, fallback_refresh_retry;
     Orientation image_orientation;
     int16_t width, height;
     Orientation screen_orientation;
@@ -2973,11 +2973,15 @@ static void update_background_image(const AppState *state, const LocalSettings *
                             ui.image_orientation != local->orientation;
     const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
     if (new_target) ui.image_refresh_retry = IMAGE_REFRESH_UNARMED;
-    else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED && lv_obj_is_hidden(ui.background)) {
-        /* After a successful presentation, only a decoder refresh failure
-         * hides this object. Try rebuilding the source once for this selection. */
-        ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
-        ui.image_retry_ms = clock->monotonic_ms + 1000;
+    else if (lv_obj_is_hidden(ui.background)) {
+        /* A decoder refresh can hide whichever source was presented last. */
+        if (ui.fallback_refresh_retry == IMAGE_REFRESH_ARMED) {
+            ui.fallback_refresh_retry = IMAGE_REFRESH_RETRIED;
+            ui.fallback_image_retry_ms = clock->monotonic_ms + 1000;
+        } else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED) {
+            ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
+            ui.image_retry_ms = clock->monotonic_ms + 1000;
+        }
     }
     const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
                            (!local_image ||
@@ -2987,6 +2991,7 @@ static void update_background_image(const AppState *state, const LocalSettings *
     if (new_target || retry_due) {
         ui.image_retry_ms = 0;
         ui.fallback_image_retry_ms = 0;
+        ui.fallback_refresh_retry = IMAGE_REFRESH_UNARMED;
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
                                                          local->orientation);
         if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
@@ -3004,6 +3009,8 @@ static void update_background_image(const AppState *state, const LocalSettings *
     if (show_standard_fallback) {
         KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, state->image_id,
                                                          local->orientation);
+        if (status == KATMED_IMAGE_OK && ui.fallback_refresh_retry == IMAGE_REFRESH_UNARMED)
+            ui.fallback_refresh_retry = IMAGE_REFRESH_ARMED;
         ui.fallback_image_retry_ms = image_storage_unavailable(status)
             ? clock->monotonic_ms + 1000 : 0;
     }
