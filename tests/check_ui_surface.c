@@ -448,13 +448,34 @@ static lv_obj_t *find_matrix_with_first_button(lv_obj_t *node, const char *text)
 static bool pointer_down;
 static lv_point_t pointer_point;
 
-static void rotated_pointer_read(lv_indev_t *pointer, lv_indev_data_t *data);
-
 static void pointer_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     data->state = pointer_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     data->point = pointer_point;
+}
+
+static void rotated_pointer_read(lv_indev_t *pointer, lv_indev_data_t *data)
+{
+    pointer_read(pointer, data);
+    lv_display_t *display = lv_indev_get_display(pointer);
+    const int width = lv_display_get_horizontal_resolution(display);
+    const int height = lv_display_get_vertical_resolution(display);
+    /* The UI gate sees logical points. The LVGL driver sees panel base points,
+     * which LVGL converts to the logical orientation during pointer dispatch. */
+    switch (lv_display_get_rotation(display)) {
+    case LV_DISPLAY_ROTATION_90:
+        data->point = (lv_point_t){pointer_point.y, width - 1 - pointer_point.x};
+        break;
+    case LV_DISPLAY_ROTATION_180:
+        data->point = (lv_point_t){width - 1 - pointer_point.x, height - 1 - pointer_point.y};
+        break;
+    case LV_DISPLAY_ROTATION_270:
+        data->point = (lv_point_t){height - 1 - pointer_point.y, pointer_point.x};
+        break;
+    default:
+        break;
+    }
 }
 
 static void pointer_click(lv_display_t *display, lv_obj_t *target)
@@ -1871,29 +1892,6 @@ static void reset_scroll_text(lv_indev_t *pointer, lv_obj_t *text, lv_obj_t *act
     printf("reset scroll: viewport=%dx%d label=%dx%d bottom=%d\n",
            (int)lv_area_get_width(&window), (int)lv_area_get_height(&window),
            (int)lv_area_get_width(&label), (int)lv_area_get_height(&label), limit);
-}
-
-static void rotated_pointer_read(lv_indev_t *pointer, lv_indev_data_t *data)
-{
-    pointer_read(pointer, data);
-    lv_display_t *display = lv_indev_get_display(pointer);
-    const int width = lv_display_get_horizontal_resolution(display);
-    const int height = lv_display_get_vertical_resolution(display);
-    /* The UI gate sees logical points. The LVGL driver sees panel base points,
-     * which LVGL converts to the logical orientation during pointer dispatch. */
-    switch (lv_display_get_rotation(display)) {
-    case LV_DISPLAY_ROTATION_90:
-        data->point = (lv_point_t){pointer_point.y, width - 1 - pointer_point.x};
-        break;
-    case LV_DISPLAY_ROTATION_180:
-        data->point = (lv_point_t){width - 1 - pointer_point.x, height - 1 - pointer_point.y};
-        break;
-    case LV_DISPLAY_ROTATION_270:
-        data->point = (lv_point_t){height - 1 - pointer_point.y, pointer_point.x};
-        break;
-    default:
-        break;
-    }
 }
 
 static void check_reset_rotation(lv_display_t *display, lv_indev_t *pointer, Host *host,
