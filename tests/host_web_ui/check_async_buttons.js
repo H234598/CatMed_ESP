@@ -741,6 +741,44 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(window.__validConfig({...config,brightness:"0"}),false);
   assert.equal(window.__validConfig({...config,night_end:"22:00"}),false);
   window.__renderConfig(config);
+  const dueTime = element("due-time");
+  const previewButton = element("preview-due");
+  element("due-form").reportValidity = () => true;
+  const previewBody = (time) => ({time, preview_token:"synthetic-preview",
+    regular_local:"01.01.2027 " + time, effective_local:"01.01.2027 " + time});
+  for (const change of ["input", "revision", "failure"]) {
+    let releasePreview;
+    const holdPreview = new Promise(resolve => { releasePreview = resolve; });
+    dueTime.value = "08:15";
+    replies.push(change === "failure" ? {status:503,body:{error:"busy"},hold:holdPreview} :
+      {status:200,body:previewBody("08:15"),hold:holdPreview});
+    previewButton.listeners.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.at(-1).url,"/api/config/preview-time");
+    if (change !== "revision") {
+      dueTime.value = "09:15";
+      dueTime.listeners.input();
+    } else {
+      window.__renderConfig({...config,revision:"synthetic-fresh"});
+    }
+    releasePreview();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(window.__testState.preview,null,`a change to ${change} invalidates the pending preview`);
+    assert.equal(element("save-due").disabled,true);
+    assert.equal(element("due-preview").textContent,"Vor dem Speichern Vorschau prüfen.");
+    if (change !== "revision") assert.equal(dueTime.value,"09:15");
+    assert.equal(element("notice").hidden,true);
+  }
+  dueTime.value = "09:15";
+  replies.push({status:200,body:previewBody("09:15")});
+  previewButton.listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(window.__testState.preview.time,"09:15");
+  assert.equal(window.__testState.preview.revision,"synthetic-fresh");
+  assert.equal(element("save-due").disabled,false);
+  assert.match(element("due-preview").textContent,/09:15/);
+  console.log("Due preview discards outdated replies and accepts a fresh one: OK");
+  window.__renderConfig(config);
   const nightStatus=element("night-copy-status");
   assert.equal(nightStatus.textContent,"Noch keine globale Nachtkopie");
   const beforeCopy=calls.length;

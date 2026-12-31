@@ -190,7 +190,9 @@
     return data;
   }
 
+  let previewGeneration = 0;
   function resetPreview() {
+    ++previewGeneration;
     state.preview = null;
     $("save-due").disabled = true;
     $("due-preview").textContent = tr("Vor dem Speichern Vorschau prüfen.");
@@ -750,18 +752,22 @@
     const form = $("due-form");
     if (!state.config || !form.reportValidity()) return;
     const time = $("due-time").value.trim();
+    const revision = state.config.revision;
+    const bootstrap = state.bootstrap;
     resetPreview();
+    const generation = previewGeneration;
+    const isCurrent = () => generation === previewGeneration && state.bootstrap === bootstrap &&
+      state.config?.revision === revision && $("due-time").value.trim() === time;
     setBusy(form, true);
     notice("");
     try {
-      const preview = await api("/api/config/preview-time", "POST", {
-        time, revision: state.config.revision
-      });
+      const preview = await api("/api/config/preview-time", "POST", { time, revision });
+      if (!isCurrent()) return;
       if (!preview || preview.time !== time || typeof preview.preview_token !== "string" ||
           typeof preview.regular_local !== "string" ||
           typeof preview.effective_local !== "string")
         throw new Error("Invalid preview response");
-      state.preview = { time, revision: state.config.revision, token: preview.preview_token };
+      state.preview = { time, revision, token: preview.preview_token };
       let description = trf("Termin: {0}. Wirksam: {1}.",
                             formatPreviewDate(preview.regular_local),
                             formatPreviewDate(preview.effective_local));
@@ -769,7 +775,8 @@
       if (preview.night_advanced) description += tr(" Nachtvorziehung aktiv.");
       $("due-preview").textContent = description;
     } catch (error) {
-      await handleFailure(error, true);
+      if (isCurrent() || (error.status === 401 && state.bootstrap === bootstrap))
+        await handleFailure(error, true);
     } finally {
       setBusy(form, false);
       $("save-due").disabled = !state.preview;
