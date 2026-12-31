@@ -1028,7 +1028,8 @@ async function checkRuntimeSetupActions(first) {
   replies.push({status: 409, body: {error: "reset_not_prepared"}});
   await invoke("factory-reset-no");
   assert.match(element("reset-status").textContent, /Keine aktive Resetvorbereitung/);
-  element("factory-reset-dialog").close();
+  assert.equal(element("factory-reset-dialog").open, false);
+  assert.match(element("notice").textContent, /Keine aktive Resetvorbereitung/);
   replies.push({status: 202, body: {display: "preparing"}}, {network: true});
   await invoke("factory-reset-start");
   assert.match(element("reset-status").textContent, /nicht erreichbar/);

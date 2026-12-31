@@ -1224,15 +1224,26 @@
   }
 
   $("factory-reset-no").addEventListener("click", async () => {
+    const poll = resetPoll;
+    const dialog = $("factory-reset-dialog");
     try {
       await api("/api/factory-reset/cancel", "POST", {});
+      if (poll !== resetPoll) return;
       ++resetPoll;
-      $("factory-reset-dialog").close();
+      dialog.close();
       $("reset-status").textContent = tr("Vorbereitung abgebrochen.");
     } catch (error) {
+      if (poll !== resetPoll) return;
+      if (error.status === 409 && error.code === "reset_not_prepared") {
+        ++resetPoll;
+        dialog.close();
+        const message = tr("Keine aktive Resetvorbereitung.");
+        $("reset-status").textContent = message;
+        notice(message);
+        return;
+      }
       $("reset-status").textContent = error.code === "reset_already_confirmed" ?
-        tr("Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.") :
-        error.code === "reset_not_prepared" ? tr("Keine aktive Resetvorbereitung.") : errorText(error);
+        tr("Reset am Display bestätigt; Abbrechen ist nicht mehr möglich.") : errorText(error);
     }
   });
 
