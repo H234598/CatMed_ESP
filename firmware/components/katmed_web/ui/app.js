@@ -232,14 +232,14 @@
           "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} offen",
           copy.acknowledged,copy.expected,copy.rejected,copy.expected-copy.acknowledged-copy.rejected);
   }
+  function configFieldValue(config, field) {
+    if (field === "orientation" && config.orientation_automatic) return "auto";
+    return String(config[field] ?? "");
+  }
+
   function renderConfig(config) {
     if (!validConfig(config)) throw new Error("Invalid configuration response");
     state.config = config;
-    $(controls.medication_hours).value = config.medication_hours;
-    $(controls.image_hours).value = config.image_hours;
-    $(controls.system_datetime).value = config.system_datetime || "";
-    $(controls.next_due_hhmm).value = config.next_due_hhmm || "";
-    $(controls.clock_style).value = config.clock_style;
     const orientation = $(controls.orientation);
     let autoOption = orientation.querySelector('option[value="auto"]');
     if (config.orientation_auto_supported && !autoOption) {
@@ -247,9 +247,7 @@
       autoOption.textContent = tr("Automatisch"); orientation.appendChild(autoOption);
     } else if (!config.orientation_auto_supported && autoOption) autoOption.remove();
     if (autoOption) autoOption.textContent = tr("Automatisch");
-    orientation.value = config.orientation_automatic ? "auto" : String(config.orientation);
-    $(controls.rotation).value = config.rotation;
-    for(const field of ["brightness","night_enabled","night_start","night_end"])$(controls[field]).value=config[field];
+    for (const field of fields) $(controls[field]).value = configFieldValue(config, field);
     renderNightCopy(config.night_copy);
     $("due-current").textContent = config.next_due_state === "none" ?
       tr("Derzeit kein Termin verfügbar.") : config.next_due_state === "paused_boot" ?
@@ -261,6 +259,19 @@
     $("due-restore").textContent = restore;
     $("due-restore").hidden = !restore;
     resetPreview();
+  }
+
+  function renderSavedConfig(config, savedField, submittedInput) {
+    const drafts = [];
+    for (const field of fields) {
+      const input = $(controls[field]);
+      const value = input.value;
+      const before = field === savedField ? submittedInput : configFieldValue(state.config, field);
+      if (value !== before && !(field === "orientation" && value === "auto" && !config.orientation_auto_supported))
+        drafts.push([input, value]);
+    }
+    renderConfig(config);
+    for (const [input, value] of drafts) input.value = value;
   }
 
   let setupRevision = null, setupConfigured = false, setupPending = false;
@@ -718,7 +729,9 @@
     if (!fields.includes(field)) return;
     const input = form.elements.namedItem("value");
     if (!input || !form.reportValidity()) return;
-    const value = field === "orientation" ? (input.value === "auto" ? "auto" : Number(input.value)) : input.value.trim();
+    const bootstrap = state.bootstrap;
+    const submittedInput = input.value;
+    const value = field === "orientation" ? (submittedInput === "auto" ? "auto" : Number(submittedInput)) : submittedInput.trim();
     const request = { field, value, revision: state.config.revision };
     if (field === "next_due_hhmm") {
       if (!state.preview || state.preview.time !== value ||
@@ -734,12 +747,14 @@
     try {
       const committed = await api("/api/config", "PUT", request);
       const readback = await api("/api/config");
+      if (!state.config || state.bootstrap !== bootstrap) return;
       if (!confirmedSave(committed, readback, field, value))
         throw new Error("Readback differs from committed configuration");
-      renderConfig(readback);
+      renderSavedConfig(readback, field, submittedInput);
       $("save-status").textContent = tr("Gespeichert und bestätigt.");
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
+      if (!state.config || state.bootstrap !== bootstrap) return;
       $("save-status").textContent = tr("Speichern nicht bestätigt.");
       await handleFailure(error, true);
     } finally {
