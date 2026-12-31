@@ -550,7 +550,7 @@ static lv_fs_res_t fs_seek(lv_fs_drv_t *driver, void *opaque, uint32_t position,
         if (status != KATMED_IMAGE_OK) {
             file->sticky = status;
             record_render_error(status);
-            return LV_FS_RES_INV_PARAM;
+            return status == KATMED_IMAGE_BAD_RANGE ? LV_FS_RES_INV_PARAM : LV_FS_RES_FS_ERR;
         }
     }
 #endif

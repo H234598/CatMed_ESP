@@ -794,9 +794,13 @@ KatmedImageStatus katmed_image_store_seek(KatmedImageReader reader,
     if (whence == KATMED_IMAGE_STORE_SEEK_SET) target = offset;
     else if (whence == KATMED_IMAGE_STORE_SEEK_CUR) target = (uint64_t)slot->position + offset;
     else if (whence == KATMED_IMAGE_STORE_SEEK_END) target = (uint64_t)slot->size + offset;
-    if (target > slot->size || fseek(slot->stream, (long)target, SEEK_SET) != 0) {
+    if (target > slot->size) {
         leave_store();
         return KATMED_IMAGE_BAD_RANGE;
+    }
+    if (fseek(slot->stream, (long)target, SEEK_SET) != 0) {
+        leave_store();
+        return KATMED_IMAGE_IO_ERROR;
     }
     slot->position = (uint32_t)target;
     leave_store();

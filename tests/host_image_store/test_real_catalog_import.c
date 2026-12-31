@@ -23,6 +23,7 @@ static unsigned directory_reads;
 static bool fail_directory_read_after_entry, fail_directory_read_next, fail_directory_close;
 static bool fail_render_cache_unlink;
 static bool fail_image_metadata_close, fail_image_metadata_rewind;
+static bool fail_image_seek;
 int __real_fclose(FILE *stream);
 int __wrap_fclose(FILE *stream)
 {
@@ -37,6 +38,11 @@ int __wrap_fclose(FILE *stream)
 int __real_fseek(FILE *stream, long offset, int whence);
 int __wrap_fseek(FILE *stream, long offset, int whence)
 {
+    if (fail_image_seek && offset==17 && whence==SEEK_SET) {
+        fail_image_seek=false;
+        errno=EIO;
+        return -1;
+    }
     if (fail_image_metadata_rewind && offset==0 && whence==SEEK_SET) {
         fail_image_metadata_rewind=false;
         errno=EIO;
@@ -304,6 +310,11 @@ int main(int argc, char **argv)
     assert(rename("ke/factory-images/held.jpg","ke/factory-images/cat-00-0.jpg")==0);
     assert(captured_storage.read_detailed(NULL,0,crossing,sizeof(crossing),&actual,&detail));
     assert(actual==sizeof(crossing) && detail.stage==KATMED_IMAGE_IO_NONE && detail.status==KATMED_IMAGE_OK);
+    fail_image_seek=true;
+    assert(!captured_storage.read_detailed(NULL,17u,crossing,sizeof(crossing),&actual,&detail));
+    assert(!fail_image_seek && actual==0 && detail.stage==KATMED_IMAGE_IO_FILE_SEEK && detail.status==KATMED_IMAGE_IO_ERROR);
+    assert(captured_storage.read_detailed(NULL,17u,crossing,sizeof(crossing),&actual,&detail));
+    assert(actual==sizeof(crossing) && !memcmp(crossing,jpeg[0]+17,sizeof(crossing)));
 
     KatmedUserImageInfo standard={0}, again={0}, uploaded={0};
     assert(katmed_image_store_import_catalog(0,0,&standard)==KATMED_IMAGE_OK);
@@ -377,6 +388,15 @@ int main(int argc, char **argv)
     fail_mutex=false;
     assert(katmed_image_store_read(reader,bytes,sizeof(bytes),&got)==KATMED_IMAGE_OK);
     assert(got==sizeof(bytes) && !memcmp(bytes,jpeg[1],sizeof(bytes)));
+    fail_image_seek=true;
+    assert(katmed_image_store_seek(reader,uploaded.bytes+1u,KATMED_IMAGE_STORE_SEEK_SET)==KATMED_IMAGE_BAD_RANGE);
+    assert(fail_image_seek);
+    assert(katmed_image_store_seek(reader,17u,KATMED_IMAGE_STORE_SEEK_SET)==KATMED_IMAGE_IO_ERROR);
+    assert(!fail_image_seek);
+    assert(katmed_image_store_seek(reader,17u,KATMED_IMAGE_STORE_SEEK_SET)==KATMED_IMAGE_OK);
+    assert(katmed_image_store_read(reader,bytes,sizeof(bytes),&got)==KATMED_IMAGE_OK);
+    assert(got==sizeof(bytes) && !memcmp(bytes,jpeg[1]+17,sizeof(bytes)));
+    puts("A valid image seek reports storage I/O failure and can be retried");
     const uint32_t reading_generation=katmed_image_store_local_generation();
     assert(katmed_image_store_remove(uploaded.id)==KATMED_IMAGE_BUSY);
     assert(katmed_image_store_local_generation()==reading_generation);
