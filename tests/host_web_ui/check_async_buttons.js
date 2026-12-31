@@ -1182,6 +1182,9 @@ async function checkRuntimeSetupActions(first) {
     window.__testState.bootstrap = {csrf_token:"synthetic-csrf"};
     window.__testState.config = config;
     const unchangedConfig = JSON.stringify(config);
+    const drafts = {"brightness":"73", "night-start":"21:45", "due-time":"23:14",
+                    "system-datetime":"2026-12-31T21:16"};
+    for (const [id, value] of Object.entries(drafts)) element(id).value = value;
     element("language-select").value = "de";
     const beforeLanguage = calls.length;
     scenario = {bodies:{...bodies,"/api/language":{language:"de"}},
@@ -1204,6 +1207,8 @@ async function checkRuntimeSetupActions(first) {
     assert.equal(document.documentElement.lang,"de");
     assert.equal(element("language-select").value,"de");
     assert.equal(JSON.stringify(window.__testState.config),unchangedConfig);
+    for (const [id, value] of Object.entries(drafts))
+      assert.equal(element(id).value,value,"changing language must preserve drafts");
     assert.equal(window.__testState.bootstrap.csrf_token,"synthetic-csrf");
     assert.equal(scenario.peak,1);
     assert.equal(scenario.completed.length,5,"all queued consumers and recovery request complete");

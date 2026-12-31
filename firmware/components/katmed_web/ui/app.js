@@ -261,7 +261,7 @@
     resetPreview();
   }
 
-  function renderSavedConfig(config, savedField, submittedInput) {
+  function renderConfigPreservingDrafts(config, savedField, submittedInput) {
     const drafts = [];
     for (const field of fields) {
       const input = $(controls[field]);
@@ -750,7 +750,7 @@
       if (!state.config || state.bootstrap !== bootstrap) return;
       if (!confirmedSave(committed, readback, field, value))
         throw new Error("Readback differs from committed configuration");
-      renderSavedConfig(readback, field, submittedInput);
+      renderConfigPreservingDrafts(readback, field, submittedInput);
       $("save-status").textContent = tr("Gespeichert und bestätigt.");
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
@@ -980,7 +980,7 @@
       return;
     }
     applyLocale(response.language);
-    if (state.config) renderConfig(state.config);
+    if (state.config) renderConfigPreservingDrafts(state.config);
     try {
       await Promise.all([loadWifi(), loadImages(), loadCatalog()]);
       notice(tr("Einstellung gespeichert."));
