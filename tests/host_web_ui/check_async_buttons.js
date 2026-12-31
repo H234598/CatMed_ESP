@@ -745,7 +745,7 @@ async function checkRuntimeSetupActions(first) {
   const previewButton = element("preview-due");
   element("due-form").reportValidity = () => true;
   const previewBody = (time) => ({time, preview_token:"synthetic-preview",
-    regular_local:"01.01.2027 " + time, effective_local:"01.01.2027 " + time});
+    regular_local:`01.01.2027 ${time}`, effective_local:`01.01.2027 ${time}`});
   for (const change of ["input", "revision", "failure"]) {
     let releasePreview;
     const holdPreview = new Promise(resolve => { releasePreview = resolve; });
