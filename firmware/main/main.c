@@ -1081,6 +1081,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
     }
     if (request->kind == UI_REQUEST_SET_ORIENTATION_AUTOMATIC) {
         if (!orientation_auto_supported()) return UI_SUBMIT_REJECTED;
+        if (orientation_auto_for(rt)) return UI_SUBMIT_COMMITTED;
         const StoreResult result=store_set_orientation(&rt->store,&rt->local,
                                                        rt->local.orientation,false);
         return result==STORE_OK || result==STORE_DUPLICATE ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;

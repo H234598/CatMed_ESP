@@ -1321,8 +1321,20 @@ static void test_orientation_mode(void)
     KatmedConfigRequest request={.operation=KATMED_CONFIG_SAVE,.field=KATMED_CONFIG_ORIENTATION};
     snprintf(request.revision,sizeof(request.revision),"%s",snapshot.revision);
     snprintf(request.value,sizeof(request.value),"auto");
+    const Orientation saved_startup_angle=runtime.store.record.local.orientation;
+    if(c6) {
+        sensed_orientation=(Orientation)((saved_startup_angle+1)%4);
+        poll_display_orientation(&runtime);
+        assert(runtime.local.orientation==sensed_orientation);
+    }
     KatmedConfigResponse reply={0};config_execute(&runtime,&request,&reply);
     assert(reply.status==(c6 ? KATMED_CONFIG_OK : KATMED_CONFIG_INVALID));
+    if(c6) {
+        assert(writes==pose_writes);
+        assert(runtime.store.record.local.orientation==saved_startup_angle);
+        assert(runtime.local.orientation==sensed_orientation);
+        assert(strcmp(snapshot.revision,reply.snapshot.revision)==0);
+    }
     // The LVGL callback only queues. The app loop owns mode, angle and Store.
     display_ui_publish(&runtime);
     manual.value.orientation=runtime.local.orientation;
