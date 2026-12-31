@@ -1380,6 +1380,27 @@ static void test_orientation_mode(void)
     poll_display_orientation(&runtime);
     assert(board_orientation==ORIENTATION_0 && runtime.local.orientation==ORIENTATION_0 &&
            !orientation_failures && writes==failed_writes);
+    /* The displayed sensor angle is independent of the stored startup angle.
+     * Saving the clock style must preserve both, even when they differ. */
+    initialize_runtime();
+    if (c6) assert(submit_ui(&runtime,&automatic)==UI_SUBMIT_COMMITTED);
+    const Orientation saved_angle=runtime.store.record.local.orientation;
+    sensed_orientation=(Orientation)((saved_angle+1)%4);
+    sensed_valid=true;
+    poll_display_orientation(&runtime);
+    const Orientation shown_angle=c6 ? sensed_orientation : saved_angle;
+    assert(runtime.local.orientation==shown_angle);
+    const ClockStyle next_style=runtime.local.clock_style==ANALOG ? DIGITAL_LARGE : ANALOG;
+    const UiRequest style={.kind=UI_REQUEST_SET_CLOCK_STYLE,.value.clock_style=next_style};
+    const unsigned before_style=writes;
+    assert(submit_ui(&runtime,&style)==UI_SUBMIT_COMMITTED && writes==before_style+1);
+    assert(runtime.local.clock_style==next_style && runtime.local.orientation==shown_angle);
+    assert(runtime.store.record.local.orientation==saved_angle);
+    sensed_valid=false;
+    initialize_runtime();
+    assert(runtime.local.orientation==saved_angle && runtime.local.clock_style==next_style);
+    assert(orientation_auto_for(&runtime)==c6);
+    puts("orientation clock style: sensor pose stays live and saved startup angle survives reopen");
     printf("orientation main C%d: persistence, reboot, Web, automatic mode and rollback retry PASS\n",c6 ? 6 : 3);
 }
 

@@ -1043,10 +1043,14 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         if (request->value.clock_style > ANALOG) return UI_SUBMIT_REJECTED;
         if (request->value.clock_style == rt->local.clock_style)
             return UI_SUBMIT_COMMITTED;
-        LocalSettings wanted = rt->local;
+        /* The live C6 sensor angle can differ from the stored startup angle. */
+        LocalSettings saved = rt->store.record.local;
+        LocalSettings wanted = saved;
         wanted.clock_style = request->value.clock_style;
-        return store_set_local(&rt->store, &rt->local, &wanted) == STORE_OK
-            ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
+        if (store_set_local(&rt->store, &saved, &wanted) != STORE_OK)
+            return UI_SUBMIT_UNAVAILABLE;
+        rt->local.clock_style = saved.clock_style;
+        return UI_SUBMIT_COMMITTED;
     }
     if(request->kind>=UI_REQUEST_SET_BRIGHTNESS && request->kind<=UI_REQUEST_SET_NIGHT_END){
         KatmedDisplaySettings settings=rt->store.record.display;
