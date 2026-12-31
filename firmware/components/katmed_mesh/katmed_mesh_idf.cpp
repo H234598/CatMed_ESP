@@ -200,8 +200,7 @@ bool reconnect_router_profile(uint8_t priority, uint8_t count, bool disconnect_f
         ESP_LOGI("katmed_net_event","schema=1 event=DISCONNECT_RESULT uptime_ms=%llu result=%d",
                  static_cast<unsigned long long>(esp_timer_get_time()/1000),static_cast<int>(result));
     }
-    const bool setup=disconnect_first ? set_router_profile(priority) :
-        try_router_profiles(priority,count);
+    const bool setup=try_router_profiles(priority,count);
     ESP_LOGI("katmed_net_event","schema=1 event=PROFILE_SETUP uptime_ms=%llu ok=%d",
              static_cast<unsigned long long>(esp_timer_get_time()/1000),setup);
     /* A successful disconnect pauses SDK retries, even if setting the next profile fails. */

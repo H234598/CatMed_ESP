@@ -427,7 +427,7 @@ int test_network_events(char **argv){
     disconnect_emit=false;disconnect_result=ESP_FAIL;router_setup_fail=true;
     network_calls.clear();
     assert(katmed_mesh_schedule_reconnect());katmed_mesh_poll(&now);
-    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP"}));
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP","SETUP"}));
 
     disconnect_result=ESP_OK;router_setup_fail=false;
     for(const uint8_t reason : {WIFI_REASON_NO_AP_FOUND,WIFI_REASON_AUTH_FAIL}){
@@ -550,12 +550,24 @@ int test_router_configuration_fallback()
     assert(network_calls==std::vector<std::string>({"SETUP","SETUP","CONNECT"}));
     assert(last_router_ssid_first=='A');
 
+    rejected_router_ssid_first='A';
     network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());
+    katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP","SETUP","CONNECT"}));
+    assert(last_router_ssid_first=='B');
+
     router_setup_fail=true;
+    network_calls.clear();
+    assert(katmed_mesh_schedule_reconnect());
+    katmed_mesh_poll(&now);
+    assert(network_calls==std::vector<std::string>({"DISCONNECT","SETUP","SETUP","SETUP","CONNECT"}));
+
+    network_calls.clear();
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&failure);
     katmed_mesh_poll(&now);
     assert(network_calls==std::vector<std::string>({"SETUP","SETUP","SETUP"}));
-    std::puts("Wi-Fi skips rejected profiles in priority order, with at most one pass per disconnect");
+    std::puts("Wi-Fi skips rejected router settings after disconnect and explicit reconnect");
     return 0;
 }
 
