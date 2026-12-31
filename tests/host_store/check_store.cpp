@@ -165,6 +165,84 @@ void test_missing_and_local() {
     AppState boot=boot_state(reboot);
     assert(boot.alarm_active);
 }
+void test_full_record_reopens() {
+    Fake disk{};
+    Store *store=fresh_store();
+    const auto recovery=open(disk,store);
+    auto &record=store->record;
+    record.history=boot_state(recovery);
+    record.has_history=true;
+    record.history.recent_event_count=KATMED_RECENT_EVENTS;
+    for (unsigned i=0;i<KATMED_RECENT_EVENTS;++i)
+        record.history.recent_events[i]={200+i,1,i+1};
+
+    const StorePendingConfirm first={{kDevice,1,20},kDevice,{{kDevice,1,1},2},
+                                     {1,kDevice},clock(1,2000)};
+    record.pending_count=KATMED_STORE_PENDING_MAX;
+    for (unsigned i=0;i<record.pending_count;++i) {
+        record.pending[i]=first;
+        record.pending[i].id.sequence+=i;
+    }
+    record.conflict_count=KATMED_STORE_CONFLICT_MAX;
+    record.group_divergent=true;
+    for (unsigned i=0;i<record.conflict_count;++i) {
+        record.conflicts[i]=first;
+        record.conflicts[i].id.sequence+=100+i;
+    }
+    record.mesh_name_count=KATMED_MESH_NAME_MAX_ENTRIES;
+    record.mesh_name_next_index=record.mesh_name_count+1;
+    for (unsigned i=0;i<record.mesh_name_count;++i)
+        record.mesh_names[i]={kDevice+1+i,static_cast<uint16_t>(i+1)};
+
+    record.wifi_profile_count=KATMED_STORE_WIFI_PROFILE_MAX;
+    record.next_wifi_profile_id=record.wifi_profile_count+1;
+    for (unsigned i=0;i<record.wifi_profile_count;++i) {
+        auto &profile=record.wifi_profiles[i];
+        profile.id=i+1;
+        profile.priority=i+1;
+        profile.ssid_length=sizeof(profile.ssid);
+        profile.password_length=sizeof(profile.password);
+        profile.secured=true;
+        std::memset(profile.ssid,'A'+i,sizeof(profile.ssid));
+        std::memset(profile.password,'a'+i,sizeof(profile.password));
+    }
+
+    auto night=katmed_display_defaults();
+    night.night_enabled=true;
+    const EventId operation={kDevice,1,99};
+    assert(store_apply_night_copy(store,&night,operation)==STORE_OK);
+    assert(disk.length<=KATMED_STORE_BLOB_MAX && store_import_blob_valid(disk.bytes,disk.length));
+    const auto before=disk.writes;
+    Store *reopened=fresh_store();
+    open(disk,reopened);
+    const auto &saved=reopened->record;
+    assert(saved.history.recent_event_count==KATMED_RECENT_EVENTS);
+    for (unsigned i=0;i<saved.history.recent_event_count;++i)
+        assert(saved.history.recent_events[i].sequence==record.history.recent_events[i].sequence);
+    assert(saved.pending_count==KATMED_STORE_PENDING_MAX);
+    for (unsigned i=0;i<saved.pending_count;++i)
+        assert(saved.pending[i].id.sequence==record.pending[i].id.sequence);
+    assert(saved.conflict_count==KATMED_STORE_CONFLICT_MAX && saved.group_divergent);
+    for (unsigned i=0;i<saved.conflict_count;++i)
+        assert(saved.conflicts[i].id.sequence==record.conflicts[i].id.sequence);
+    assert(saved.mesh_name_count==KATMED_MESH_NAME_MAX_ENTRIES);
+    for (unsigned i=0;i<saved.mesh_name_count;++i)
+        assert(saved.mesh_names[i].device==record.mesh_names[i].device &&
+               saved.mesh_names[i].index==record.mesh_names[i].index);
+    assert(saved.wifi_profile_count==KATMED_STORE_WIFI_PROFILE_MAX);
+    for (unsigned i=0;i<saved.wifi_profile_count;++i) {
+        const auto &entry=saved.wifi_profiles[i];
+        const auto &expected=record.wifi_profiles[i];
+        assert(entry.ssid_length==sizeof(entry.ssid) && entry.password_length==sizeof(entry.password));
+        assert(std::memcmp(entry.ssid,expected.ssid,sizeof(entry.ssid))==0);
+        assert(std::memcmp(entry.password,expected.password,sizeof(entry.password))==0);
+    }
+    assert(saved.display.night_enabled);
+    assert(store_apply_night_copy(reopened,&night,operation)==STORE_DUPLICATE);
+    assert(disk.writes==before+1);
+    std::printf("Full Store record survives durable reopen (%zu of %u bytes)\n",
+                disk.length,KATMED_STORE_BLOB_MAX);
+}
 void test_v8_mesh_name_migration_past_999() {
     Fake fixture;
     Store initial{}; StoreRecovery recovery{};
@@ -1007,6 +1085,7 @@ int main(int argc, char **argv) {
     test_manual_intent_migration_and_clear();
     test_offline_manual_intent_codec();
     test_boundaries_and_no_tick_writes();
+    test_full_record_reopens();
     test_usb();
     test_usb_c3_probe_status();
     std::puts("store host matrix passed");
