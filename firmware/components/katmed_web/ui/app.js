@@ -1008,7 +1008,7 @@
       const result = await api("/api/runtime-setup", "PUT", body);
       if (state.bootstrap !== bootstrap) return;
       if (result?.saved !== true || result.connection_will_close !== true)
-        throw new Error("Unconfirmed setup save");
+        throw new Error("Invalid setup save confirmation");
       setupRevision = null;
       $("runtime-setup-state").textContent = tr("Gespeichert. Das Gerät startet neu; die Einrichtungsverbindung endet.");
     } catch (error) {
@@ -1031,7 +1031,7 @@
     try {
       const result = await api("/api/runtime-setup/exit", "POST", {revision: setupRevision});
       if (state.bootstrap !== bootstrap) return;
-      if (result?.connection_will_close !== true) throw new Error("Unconfirmed setup exit");
+      if (result?.connection_will_close !== true) throw new Error("Invalid setup exit confirmation");
       setupRevision = null;
       $("runtime-setup-state").textContent = setupConfigured ?
         tr("Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.") :

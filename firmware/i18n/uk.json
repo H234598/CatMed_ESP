@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "Mesh: {0}/{1} підтверджено, {2} відхилено, {3} без підтвердження",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "Збережено локально; перевірте підтвердження mesh",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "Налаштування завершено. Пристрій перезапускається зі збереженими профілями.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "Не вдалося вийти з налаштування. Оновіть стан; профілі збережені.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "Початкове налаштування: виберіть групу або вийдіть офлайн. Без захищеної групи Mesh вимкнено.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "Налаштування завершено. Пристрій запускається офлайн; для Mesh потрібна захищена група. За потреби встановіть час локально."
   }

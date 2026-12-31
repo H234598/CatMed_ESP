@@ -276,7 +276,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "mesh: {0}/{1} laj, {2} lajHa', {3} laj 'e' maqbe'",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "naDev pol; mesh jangmey yInuD",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "chermeH mIw meJlu'pu'. poltaHbogh De' lo'taHvIS jan taghqa'.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "chermeH mIw meJlaHbe'lu'. Dotlh yIlaDqa'; De' poltaHlu'.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "chermeH mIw wa’DIch: ghom yIwIv pagh rarHa’taHvIS mIw yImej. ghom QaD Hutlhchugh mesh Qapbe’.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "chermeH mIw mejlu’. rarHa’taHvIS jan tagh; ghom QaD poQ mesh. poH tu’lu’be’chugh janDaq yIcher."
   },

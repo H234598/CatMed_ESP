@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "网状网络：{0}/{1} 已确认，{2} 已拒绝，{3} 无确认",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "已保存在本机；请检查网状网络确认",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "已退出设置。设备将使用已保存的配置重新启动。",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "无法退出设置。请重新加载状态；配置仍已保存。",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "初始设置：选择群组，或离线退出设置。没有可信群组时 Mesh 保持关闭。",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "已退出设置。设备将离线启动；Mesh 需要可信群组。如无有效时间，请在本机设置。"
   }

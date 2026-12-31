@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "Mesh: {0}/{1} bevestigd, {2} afgewezen, {3} zonder bevestiging",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "Lokaal opgeslagen; controleer mesh-bevestigingen",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "Instellen afgesloten. Het apparaat herstart met opgeslagen profielen.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "Instellen afsluiten mislukt. Laad de status opnieuw; profielen blijven bewaard.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "Eerste installatie: kies een groep of verlaat de installatie offline. Zonder veilige groep blijft mesh uit.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "Installatie verlaten. Het apparaat start offline; mesh vereist een veilige groep. Stel ontbrekende tijd lokaal in."
   }

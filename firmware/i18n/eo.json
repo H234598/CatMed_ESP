@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "Reto: {0}/{1} konfirmitaj, {2} rifuzitaj, {3} sen konfirmo",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "Konservita loke; kontrolu retajn konfirmojn",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "Agordo fermita. La aparato restartas kun konservitaj profiloj.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "Ne eblis eliri agordon. Reŝargu staton; profiloj restas konservitaj.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "Komenca agordo: elektu grupon aŭ eliru senrete. Sen fidinda grupo Mesh restas malŝaltita.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "Agordo forlasita. La aparato startas senrete; Mesh bezonas fidindan grupon. Agordu mankantan horon loke."
   }

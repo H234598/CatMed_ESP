@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "الشبكة: {0}/{1} مؤكدة، {2} مرفوضة، {3} بلا تأكيد",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "تم الحفظ محليا؛ تحقق من تأكيدات الشبكة",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "تم الخروج من الإعداد. يعيد الجهاز التشغيل بالملفات المحفوظة.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "تعذر الخروج من الإعداد. أعد تحميل الحالة؛ تبقى الملفات محفوظة.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "الإعداد الأولي: اختر مجموعة أو اخرج دون اتصال. تبقى الشبكة المتداخلة متوقفة دون مجموعة موثوقة.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "تم الخروج من الإعداد. يبدأ الجهاز دون اتصال؛ تحتاج الشبكة المتداخلة إلى مجموعة موثوقة. اضبط الوقت محليًا إذا كان مفقودًا."
   }

@@ -410,7 +410,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen."
   ]
 }

@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "Mesh : {0}/{1} confirmés, {2} refusés, {3} sans confirmation",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "Enregistré localement ; vérifier les confirmations mesh",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "Configuration quittée. L’appareil redémarre avec les profils enregistrés.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "Impossible de quitter la configuration. Rechargez l’état ; les profils sont conservés.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "Configuration initiale : choisissez un groupe ou quittez la configuration hors ligne. Sans groupe sûr, le mesh reste désactivé.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "Configuration quittée. L’appareil démarre hors ligne ; le mesh nécessite un groupe sûr. Réglez l’heure localement si elle manque."
   }

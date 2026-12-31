@@ -402,7 +402,6 @@
     "Mesh: {0}/{1} bestätigt, {2} abgelehnt, {3} ohne Bestätigung": "Mesh: {0}/{1} acknowledged, {2} rejected, {3} unconfirmed",
     "Lokal gespeichert; Mesh-Bestätigungen prüfen": "Saved locally; check mesh acknowledgements",
     "Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.": "Setup exited. The device restarts with saved profiles.",
-    "Einrichtung konnte nicht verlassen werden. Zustand neu laden; Profile bleiben erhalten.": "Could not leave setup. Reload status; profiles remain saved.",
     "Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.": "Initial setup: choose a group or leave setup offline. Mesh stays off without a trusted group.",
     "Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.": "Setup exited. The device starts offline; Mesh needs a trusted group. Set the time locally if it is missing."
   }
