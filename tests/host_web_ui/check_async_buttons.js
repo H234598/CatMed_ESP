@@ -155,7 +155,8 @@ async function checkImageUpload() {
   await submit(form.id);
   assert.equal(element("private-view").hidden, true);
   assert.equal(element("login-view").hidden, false);
-  assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
+  assert.equal(element("notice").textContent, "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.");
+  assert.equal(element("notice").classList.error, true);
   assert.equal(resets, 3);
   assert.equal(replies.length, 0);
 
@@ -234,15 +235,16 @@ async function checkImageWriteRefresh() {
       const expected = [action.request, ["GET", "/api/images?offset=0"]];
       if (status === 401) expected.push(["GET", "/api/bootstrap"]);
       assert.deepEqual(calls.slice(before).map(({options, url}) => [options.method, url]), expected);
-      assert.equal(element("notice").textContent, action.success);
-      assert.equal(element("notice").classList.error, false);
+      assert.equal(element("notice").textContent, status === 401 ?
+        "Die Anmeldung ist abgelaufen. Bitte erneut anmelden." : action.success);
+      assert.equal(element("notice").classList.error, status === 401);
       assert.equal(element("media-usage").textContent, "Status unbekannt.");
       assert.equal(row.removed, action.request[0] === "DELETE");
       assert.equal(element("private-view").hidden, status === 401);
       assert.equal(replies.length, 0);
     }
   }
-  console.log("Confirmed image delete and import survive list refresh failure without repeating the write: OK");
+  console.log("Image writes handle failed refresh and expired login without repeating the write: OK");
 }
 
 async function checkInterruptedImagePagination() {
@@ -495,7 +497,29 @@ async function checkWifiWriteRefresh() {
     assert.equal(element("wifi-reload").hidden, true);
     assert.equal(replies.length, 0);
   }
-  console.log("Wi-Fi save and delete retain success; reload restores editing without a second write: OK");
+  for (const action of ["save", "delete"]) {
+    await loadWifiEdit();
+    window.__testShow("private-view");
+    const before = calls.length;
+    const deleting = action === "delete";
+    element("wifi-password").value = "fixture-secret";
+    replies.push({status: 200, body: deleting ? {removed: true} : {saved: true}},
+      {status: 401, body: {error: "expired"}},
+      {status: 200, body: {setup_required: false, authenticated: false}});
+    if (deleting) await wifiListAction("delete", {profileDelete: "1"});
+    else await submit("wifi-profile-form");
+    assert.deepEqual(calls.slice(before).map(request), [
+      deleting ? ["DELETE", "/api/wifi/profiles?id=1"] : ["PUT", "/api/wifi/profiles"],
+      ["GET", "/api/wifi"], ["GET", "/api/bootstrap"]
+    ]);
+    assert.equal(element("private-view").hidden, true);
+    assert.equal(element("login-view").hidden, false);
+    assert.equal(element("notice").textContent, "Die Anmeldung ist abgelaufen. Bitte erneut anmelden.");
+    assert.equal(element("notice").classList.error, true);
+    assert.equal(element("wifi-password").value, "");
+    assert.equal(replies.length, 0);
+  }
+  console.log("Wi-Fi save and delete handle failed refresh and expired login without repeating the write: OK");
 }
 
 async function checkWifiReconnectCanBeRequestedAgain() {

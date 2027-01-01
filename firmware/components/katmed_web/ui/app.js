@@ -99,6 +99,7 @@
     if (view !== "private-view") {
       $("setup-secret").value = "";
       $("runtime-password").value = "";
+      $("wifi-password").value = "";
     }
     const dialog = $("factory-reset-dialog");
     if (view !== "private-view" && (resetPending || dialog.open)) {
@@ -464,7 +465,7 @@
       $("wifi-limit").textContent = "";
       $("wifi-reload").hidden = false;
       renderWifiProfiles();
-      if (error.status === 401) await handleFailure(error);
+      if (error.status === 401) throw error;
     }
   }
 
@@ -568,7 +569,7 @@
       await loadImages();
     } catch (error) {
       $("media-usage").textContent = tr("Status unbekannt.");
-      if (error.status === 401) await handleFailure(error);
+      if (error.status === 401) throw error;
     }
   }
 
