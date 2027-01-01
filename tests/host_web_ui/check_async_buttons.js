@@ -907,6 +907,53 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(window.__testState.preview,null,"the newer revision requires a new due preview");
   assert.equal(element("save-due").disabled,true);
   console.log("Confirmed configuration save preserves draft inputs: OK");
+  brightness.value = "55";
+  const conflictStart = calls.length;
+  const conflictWinner = {...confirmed, revision:"synthetic-conflict-winner",
+    brightness:"68", image_hours:"9"};
+  replies.push({status:409, body:{error:"stale"}}, {status:200, body:conflictWinner});
+  await window.__saveField(brightnessForm);
+  assert.deepEqual(calls.slice(conflictStart).map(call => call.options.method), ["PUT", "GET"]);
+  assert.equal(window.__testState.config.revision, conflictWinner.revision);
+  assert.equal(window.__testState.config.brightness, "68");
+  assert.equal(brightness.value, "55", "a conflict must keep the attempted value as a draft");
+  assert.equal(element("night-start").value, "21:45");
+  assert.equal(dueTime.value, "09:15");
+  assert.equal(element("image-hours").value, "9", "an untouched field adopts the current device value");
+  assert.equal(element("save-status").textContent, "Speichern nicht bestätigt.");
+
+  const retried = {...conflictWinner, revision:"synthetic-retried", brightness:"55"};
+  const retryStart = calls.length;
+  replies.push({status:200, body:retried}, {status:200, body:retried});
+  await window.__saveField(brightnessForm);
+  assert.deepEqual(JSON.parse(calls[retryStart].options.body), {
+    field:"brightness", value:"55", revision:conflictWinner.revision});
+  assert.equal(element("save-status").textContent, "Gespeichert und bestätigt.");
+
+  brightness.value = "100";
+  const failedRefreshStart = calls.length;
+  replies.push({status:409, body:{error:"stale"}}, {status:503, body:{error:"busy"}});
+  await window.__saveField(brightnessForm);
+  assert.deepEqual(calls.slice(failedRefreshStart).map(call => call.options.method), ["PUT", "GET"]);
+  assert.equal(window.__testState.config.revision, retried.revision);
+  assert.equal(brightness.value, "100");
+  assert.equal(element("notice").textContent, "Status unbekannt.");
+  assert.equal(element("notice").classList.error, true);
+  const conflictSession = window.__testState.bootstrap;
+  const expiredRefreshStart = calls.length;
+  window.__testShow("private-view");
+  replies.push({status:409, body:{error:"stale"}}, {status:401, body:{error:"expired"}},
+    {status:200, body:{setup_required:false, authenticated:false}});
+  await window.__saveField(brightnessForm);
+  assert.deepEqual(calls.slice(expiredRefreshStart).map(call => call.url),
+    ["/api/config", "/api/config", "/api/bootstrap"]);
+  assert.equal(window.__testState.config, null);
+  assert.equal(element("private-view").hidden, true);
+  assert.match(element("notice").textContent, /Anmeldung ist abgelaufen/);
+  window.__testState.bootstrap = conflictSession;
+  window.__renderConfig(retried);
+  brightness.value = "100";
+  console.log("Configuration conflict reload preserves drafts and reports failed readback: OK");
   const savingSession = window.__testState.bootstrap;
   const beforeReadback = calls.length;
   let releaseReadback;

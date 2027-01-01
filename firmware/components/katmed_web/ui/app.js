@@ -325,8 +325,13 @@
     } finally { setRuntimeSetupBusy(false); }
   });
 
-  async function loadConfig() {
-    renderConfig(await api("/api/config"));
+  async function loadConfig({preserveDrafts = false} = {}) {
+    const bootstrap = state.bootstrap;
+    const config = await api("/api/config");
+    if (state.bootstrap !== bootstrap) return false;
+    if (preserveDrafts && state.config) renderConfigPreservingDrafts(config);
+    else renderConfig(config);
+    return true;
   }
   let acmeIdentifier = null;
   async function loadAcmeIdentifier() {
@@ -669,13 +674,24 @@
   }
 
   async function handleFailure(error, refresh = false) {
+    if (refresh && error.status === 409) {
+      const bootstrap = state.bootstrap;
+      try {
+        if (!await loadConfig({preserveDrafts: true})) return;
+      } catch (readbackError) {
+        if (state.bootstrap !== bootstrap) return;
+        if (readbackError.status !== 401) {
+          notice(tr("Status unbekannt."), true);
+          return;
+        }
+        error = readbackError;
+      }
+    }
     if (error.status === 401) {
       state.bootstrap = null;
       state.config = null;
       show("login-view");
       try { await refreshBootstrap(); } catch (_) { /* Keep locked view. */ }
-    } else if (refresh && error.status === 409) {
-      try { await loadConfig(); } catch (_) { /* Keep prior form without claiming success. */ }
     }
     notice(errorText(error), true);
   }
