@@ -7,8 +7,7 @@
     catalogOffset: 0, language: "en" };
   let serverIdentityKey = null;
   const catalog = window.KATMED_I18N || { keys: [], values: {} };
-  const translations = Object.fromEntries(Object.entries(catalog.values).map(([code, values]) =>
-    [code, Object.fromEntries(catalog.keys.map((key, index) => [key, values[index]]))]));
+  const translationIndex = new Map(catalog.keys.map((key, index) => [key, index]));
   const originalText = [];
   const originalAttrs = [];
   const originalTitle = document.title;
@@ -18,20 +17,21 @@
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const key = node.nodeValue.trim();
-      if (key && Object.prototype.hasOwnProperty.call(translations.de || {}, key))
+      if (translationIndex.has(key))
         originalText.push([node, key, node.nodeValue.match(/^\s*/)[0],
                            node.nodeValue.match(/\s*$/)[0]]);
     }
     for (const element of document.querySelectorAll("[placeholder],[title],[aria-label]"))
       for (const attr of ["placeholder", "title", "aria-label"]) {
         const key = element.getAttribute(attr);
-        if (key && Object.prototype.hasOwnProperty.call(translations.de || {}, key))
+        if (translationIndex.has(key))
           originalAttrs.push([element, attr, key]);
       }
   }
 
   function tr(source) {
-    return translations[state.language]?.[source] ?? translations.en?.[source] ?? source;
+    const index = translationIndex.get(source);
+    return catalog.values[state.language]?.[index] ?? catalog.values.en?.[index] ?? source;
   }
 
   function trf(source, ...values) {
@@ -49,7 +49,7 @@
   }
 
   function applyLocale(language) {
-    if (!translations[language]) language = "en";
+    if (!Object.hasOwn(catalog.values, language)) language = "en";
     const localeChanged = language !== state.language;
     state.language = language;
     document.documentElement.lang = language;
