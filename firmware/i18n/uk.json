@@ -361,7 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "Паролі не збігаються.",
     "Passwort eingerichtet. Bitte anmelden.": "Встановлено пароль. Будь ласка, зареєструйтеся.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Одноразовий код недійсний або прострочений. Будь ласка, перевірте код на дисплеї.",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.": "Виберіть загальнодоступний сертифікат PEM розміром до 8 КБ.",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Виберіть загальнодоступний сертифікат PEM розміром до {0} байтів.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "Файл повинен містити публічний сертифікат клієнта.",
     "Clientzertifikat freigegeben.": "Випущено сертифікат клієнта.",
     "Passwort zur Zertifikatsfreigabe ist falsch.": "Пароль для випуску сертифіката неправильний.",

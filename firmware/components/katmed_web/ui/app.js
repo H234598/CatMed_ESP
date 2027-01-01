@@ -900,8 +900,9 @@
     event.preventDefault();
     const form = event.currentTarget;
     const file = $("cert-file").files[0];
-    if (!file || file.size > 8192) {
-      notice(tr("Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen."), true);
+    const pemLimit = 2000;
+    if (!file || file.size > pemLimit) {
+      notice(trf("Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.", pemLimit), true);
       return;
     }
     setBusy(form, true);

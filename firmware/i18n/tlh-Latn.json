@@ -235,7 +235,7 @@
     "Die Passwörter stimmen nicht überein.": "chaw' ngoqmey rapbe'.",
     "Passwort eingerichtet. Bitte anmelden.": "chaw' ngoq cherlu'pu'. mab yIngaQHa'moH.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "ngoq wa'logh lo'lu'bogh ghenbe' pagh poH rInpu'. jIHDaq ngoq yInuD.",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.": "PEM Qoyje' peghbe'bogh yIwIv; 'aqroS 8 KiB.",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "PEM Qoyje' peghbe'bogh yIwIv; 'aqroS {0} B.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "De'vamDaq lo'wI' Qoyje' peghbe'bogh tu'lu'nIS.",
     "Clientzertifikat freigegeben.": "lo'wI' Qoyje' chaw'lu'pu'.",
     "Passwort zur Zertifikatsfreigabe ist falsch.": "Qoyje' chaw'meH chaw' ngoq ghenbe'.",

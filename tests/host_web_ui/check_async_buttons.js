@@ -1101,10 +1101,23 @@ async function checkRuntimeSetupActions(first) {
   replies.push({ status: 401, body: { error: "denied" } });
   await submit("setup-form");
   assert.match(element("notice").textContent, /Einmalcode ungültig/);
-  element("cert-file").files = [{ size: 64,
-    text: async () => "-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----" }];
+  const certPem = "-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----";
+  let oversizedCertificateRead = false;
+  const beforeOversizedCertificate = calls.length;
+  element("cert-file").files = [{ size: 2001, text: async () => {
+    oversizedCertificateRead = true;
+    return certPem.padEnd(2001);
+  } }];
+  await submit("cert-form");
+  assert.equal(oversizedCertificateRead, false, "an oversized certificate must be rejected before reading it");
+  assert.equal(calls.length, beforeOversizedCertificate, "an oversized certificate must never be sent");
+  assert.match(element("notice").textContent, /2000 Byte/);
+  const beforeBoundaryCertificate = calls.length;
+  element("cert-file").files = [{ size: 2000,
+    text: async () => certPem.padEnd(2000) }];
   replies.push({ status: 401, body: { error: "denied" } });
   await submit("cert-form");
+  assert.deepEqual(calls.slice(beforeBoundaryCertificate).map(call => call.url), ["/api/client-cert"]);
   assert.match(element("notice").textContent, /Zertifikatsfreigabe ist falsch/);
   replies.push({ status: 401, body: { error: "denied" } });
   await submit("cert-remove-form");

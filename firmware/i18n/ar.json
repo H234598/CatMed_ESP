@@ -361,7 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "كلمات المرور غير متطابقة.",
     "Passwort eingerichtet. Bitte anmelden.": "تم إعداد كلمة المرور. يرجى التسجيل.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "الرمز لمرة واحدة غير صالح أو منتهي الصلاحية. يرجى التحقق من الرمز الذي يظهر على الشاشة.",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.": "يرجى تحديد شهادة PEM عامة يصل حجمها إلى 8 كيلو بايت.",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "يرجى تحديد شهادة PEM عامة يصل حجمها إلى {0} بايت.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "يجب أن يحتوي الملف على شهادة عميل عامة.",
     "Clientzertifikat freigegeben.": "تم إصدار شهادة العميل.",
     "Passwort zur Zertifikatsfreigabe ist falsch.": "كلمة المرور لإصدار الشهادة غير صحيحة.",

@@ -361,7 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "Les mots de passe ne correspondent pas.",
     "Passwort eingerichtet. Bitte anmelden.": "Mot de passe configuré. Veuillez vous inscrire.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Code à usage unique invalide ou expiré. Veuillez vérifier le code sur l'écran.",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.": "Veuillez sélectionner un certificat PEM public d'une taille maximale de 8 Ko.",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Veuillez sélectionner un certificat PEM public d'une taille maximale de {0} octets.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "Le fichier doit contenir un certificat client public.",
     "Clientzertifikat freigegeben.": "Certificat client libéré.",
     "Passwort zur Zertifikatsfreigabe ist falsch.": "Le mot de passe pour la libération du certificat est incorrect.",

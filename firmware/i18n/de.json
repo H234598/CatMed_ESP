@@ -362,7 +362,7 @@
     "Die Passwörter stimmen nicht überein.",
     "Passwort eingerichtet. Bitte anmelden.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.",
     "Clientzertifikat freigegeben.",
     "Passwort zur Zertifikatsfreigabe ist falsch.",

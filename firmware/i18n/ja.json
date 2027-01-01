@@ -361,7 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "パスワードが一致しません。",
     "Passwort eingerichtet. Bitte anmelden.": "パスワードが設定されました。登録してください。",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "ワンタイム コードが無効か期限切れです。ディスプレイに表示されたコードを確認してください。",
-    "Bitte ein öffentliches PEM-Zertifikat bis 8 KiB auswählen.": "最大 8 KiB のパブリック PEM 証明書を選択してください。",
+    "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "最大 {0} バイト のパブリック PEM 証明書を選択してください。",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "ファイルにはパブリッククライアント証明書が含まれている必要があります。",
     "Clientzertifikat freigegeben.": "クライアント証明書がリリースされました。",
     "Passwort zur Zertifikatsfreigabe ist falsch.": "証明書発行用のパスワードが間違っています。",
