@@ -575,6 +575,16 @@ static void test_offline_exit_clock_policy(void) {
 
     fake_wall.tv_sec+=60;
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    runtime.time_sequence=runtime.time_sequence_end;
+    fail_commit_on_write=writes+1;
+    restore_manual_clock_after_boot(&runtime,ESP_RST_SW);
+    fail_commit_on_write=0;
+    assert(store_get_status(&runtime.store,NULL,NULL,NULL)==STORE_UNAVAILABLE);
+    assert(!clock_sample(runtime.boot_domain).utc_valid && runtime.utc_source==0);
+    publish_ui_owner(&runtime);
+    assert(manual_clock_prompt_required(&runtime));
+
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
     restore_manual_clock_after_boot(&runtime,ESP_RST_SW);
     ClockSample current=clock_sample(runtime.boot_domain);
     assert(current.utc_valid && current.quality==CLOCK_HOLDOVER && runtime.utc_source==3);

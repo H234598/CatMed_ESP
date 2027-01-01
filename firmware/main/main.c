@@ -1438,10 +1438,13 @@ static void restore_manual_clock_after_boot(Runtime *rt, esp_reset_reason_t reas
     if(!uses_manual_clock)return;
 
     struct timeval wall;
-    if(gettimeofday(&wall,NULL)!=0 || !katmed_time_accept_utc(&rt->time,monotonic_ms(),
-            (int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER))return;
-    ClockSample manual=clock_sample(rt->boot_domain);
-    if(apply_time_sample(rt,&manual))rt->utc_source=3;
+    if (gettimeofday(&wall, NULL) != 0) return;
+    const KatmedTime previous = rt->time;
+    if (!katmed_time_accept_utc(&rt->time, monotonic_ms(),
+            (int64_t)wall.tv_sec * 1000 + wall.tv_usec / 1000, CLOCK_HOLDOVER)) return;
+    const ClockSample manual = clock_sample(rt->boot_domain);
+    if (apply_time_sample(rt, &manual)) rt->utc_source = 3;
+    else rt->time = previous;
 }
 
 static bool start_setup_ap(Runtime *rt) {
