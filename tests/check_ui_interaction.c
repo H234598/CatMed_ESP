@@ -173,6 +173,25 @@ int main(int argc, char **argv)
     ++interaction.authority_generation;
     project(&state, &local, &clock, 4450);
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* Losing synchronization without disconnecting must end local replay. */
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 6,
+        .impulse_id = 100, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4460);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    const unsigned consumed_before_loss = consumed;
+    interaction.synchronized = false;
+    project(&state, &local, &clock, 4500);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    interaction.impulse_count = 1;
+    interaction.impulses[0].impulse_id = 101;
+    project(&state, &local, &clock, 4510);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    assert(consumed == consumed_before_loss);
+    interaction.impulse_count = 0;
+    interaction.synchronized = true;
+    project(&state, &local, &clock, 4520);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Reception is visible on every other normal page, preserves its view. */
     UiView views[] = {CLOCK, SETTINGS, UI_VIEW_STATUS, UI_VIEW_PLACEHOLDER};
     for (unsigned n = 0; n < 4; ++n) {

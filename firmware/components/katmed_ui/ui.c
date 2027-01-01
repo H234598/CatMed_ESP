@@ -2556,9 +2556,10 @@ static void update_interaction(uint64_t now)
         if (!lv_color_eq(lv_obj_get_style_bg_color(ui.page, LV_PART_MAIN), color))
             lv_obj_set_style_bg_color(ui.page, color, LV_PART_MAIN);
     }
-    bool white = !ui.state.alarm_active && !ui.interaction.owns_token &&
+    const bool receiving_authority = ui.interaction.connected && ui.interaction.synchronized;
+    bool white = receiving_authority && !ui.state.alarm_active && !ui.interaction.owns_token &&
         ((ui.interaction.receive_white && now < ui.interaction.receive_until_ms) || now < ui.rx_until);
-    if (!white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
+    if (receiving_authority && !white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
         KatmedInteractionImpulse impulse = ui.interaction.impulses[0];
         if (interaction_input(KATMED_INTERACTION_CONSUME_IMPULSE, 0,
                               impulse.impulse_id, impulse.grant_id, now) &&
@@ -2571,7 +2572,7 @@ static void update_interaction(uint64_t now)
             white = true;
         }
     }
-    if (ui.state.alarm_active || !ui.interaction.connected) {
+    if (ui.state.alarm_active || !receiving_authority) {
         white = false;
         ui.rx_until = 0;
     }
