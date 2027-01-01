@@ -118,6 +118,8 @@ static size_t total_bytes = 1024u * 1024u;
 static size_t used_bytes;
 static int fail_validation;
 static bool fail_mutex;
+static int mutex_wait_ticks;
+static unsigned source_leases;
 static size_t fail_read_after = (size_t)-1;
 static size_t bytes_read;
 static unsigned random_id = 0x12345678u;
@@ -169,7 +171,12 @@ esp_err_t esp_littlefs_info(const char *label, size_t *total, size_t *used)
 uint32_t esp_random(void) { return ++random_id; }
 const char *esp_err_to_name(esp_err_t error) { (void)error; return "test"; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
-int xSemaphoreTake(SemaphoreHandle_t mutex, int ticks) { (void)mutex; (void)ticks; return fail_mutex ? 0 : pdTRUE; }
+int xSemaphoreTake(SemaphoreHandle_t mutex, int ticks)
+{
+    (void)mutex;
+    mutex_wait_ticks = ticks;
+    return fail_mutex ? 0 : pdTRUE;
+}
 int xSemaphoreGive(SemaphoreHandle_t mutex) { (void)mutex; return pdTRUE; }
 
 static void load_jpeg(const char *path, unsigned slot)
@@ -213,8 +220,12 @@ static unsigned count_managed(void)
     return count;
 }
 
-bool katmed_source_writer_enter(void) { return true; }
-void katmed_source_writer_leave(void) {}
+bool katmed_source_writer_enter(void) { ++source_leases; return true; }
+void katmed_source_writer_leave(void)
+{
+    assert(source_leases > 0);
+    --source_leases;
+}
 
 static void seed_file(const char *path, unsigned slot)
 {
@@ -243,11 +254,21 @@ static void check_paged_inventory(void)
                                    &count, &stats)==KATMED_IMAGE_IO_ERROR);
     assert(!fail_directory_close && count==0);
     KatmedLocalImageInventory inventory = {.selected=99};
+    const uint32_t generation = katmed_image_store_local_generation();
+    const unsigned reads_before_contention = directory_reads;
+    fail_mutex = true;
+    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_UNAVAILABLE);
+    assert(mutex_wait_ticks == 0);
+    assert(directory_reads == reads_before_contention && inventory.selected == 99);
+    assert(source_leases == 0 && katmed_image_store_local_generation() == generation);
+    fail_mutex = false;
+
     fail_directory_close = true;
     assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_IO_ERROR);
     assert(!fail_directory_close && inventory.selected==99);
     assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_OK);
     assert(inventory.contains_current && inventory.count==34 && inventory.selected==2);
+    puts("Slideshow selection skips a held store lock and recovers on the next call");
     puts("A failed directory close invalidates the image page and slideshow selection");
     const struct { uint32_t offset; size_t length; unsigned scans; } pages[] = {
         {0, 16, 1}, {16, 16, 3}, {17, 16, 4}, {32, 2, 4}, {UINT32_MAX, 0, 1},

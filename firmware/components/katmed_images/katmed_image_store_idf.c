@@ -54,16 +54,21 @@ static ReaderSlot readers[STORE_MAX_READERS];
 static uint32_t next_token = 1u;
 static bool mounted;
 
-static bool enter_store(void)
+static bool enter_store_with_wait(bool wait_for_mutex)
 {
     if (!mounted || store_lock == NULL || !katmed_source_writer_enter()) return false;
     katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,true,0);
-    const BaseType_t acquired=xSemaphoreTake(store_lock, portMAX_DELAY);
+    const BaseType_t acquired=xSemaphoreTake(store_lock, wait_for_mutex ? portMAX_DELAY : 0);
     katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,false,
                                (uint8_t)(acquired==pdTRUE));
     if (acquired == pdTRUE) return true;
     katmed_source_writer_leave();
     return false;
+}
+
+static bool enter_store(void)
+{
+    return enter_store_with_wait(true);
 }
 
 static void leave_store(void)
@@ -596,7 +601,8 @@ KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
                                                 uint32_t entropy,
                                                 KatmedLocalImageInventory *out)
 {
-    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    /* Main already retries this selection without delaying alarm or touch processing. */
+    if (!out || !enter_store_with_wait(false)) return KATMED_IMAGE_UNAVAILABLE;
     DIR *directory = opendir(STORE_DIRECTORY);
     if (!directory) {
         leave_store();
