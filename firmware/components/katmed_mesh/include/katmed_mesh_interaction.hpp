@@ -113,7 +113,16 @@ class Interaction {
     void apply(uint64_t device,Peer *p,const InteractionMessage &m,uint64_t now,uint32_t transport_age){
         if(p){if(p->entry!=m.entry)p->done=0;p->entry=m.entry;p->last=now;if(m.ack>=p->done)p->done=0;}
         else if(m.ack>=local_done)local_done=0;
-        if(owner==device&&(m.closed>=grant||!m.entry||(m.flags&2))){close_root(!(m.flags&2));return;}
+        if (owner == device && (m.closed >= grant || !m.entry || (m.flags & 2))) {
+            // Only signal completion after the coordinator observed the sender.
+            close_root(root_revision != 0 && !(m.flags & 2));
+            return;
+        }
+        if (owner == device && root_revision == 0 && m.grant != grant &&
+            (!(m.flags & 1) || m.entry != owner_entry || m.request != owner_request)) {
+            // The request changed before the sender accepted the outstanding grant.
+            close_root(false);
+        }
         if(!owner&&m.entry&&m.request&&(m.flags&1)&&!(m.flags&2)&&now>=settle&&(!p||!p->done)){
             if(grant_seq==UINT64_MAX)return;
             owner=device;grant=++grant_seq;owner_entry=m.entry;owner_request=m.request;lease_end=add(now,2000);

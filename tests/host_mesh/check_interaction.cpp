@@ -5,6 +5,8 @@ using katmed::Interaction;
 using katmed::InteractionMessage;
 struct Mesh {
  Interaction root,a,b;uint64_t now=1;bool deliver_b=true;
+ bool delay_a_grant=false;
+ InteractionMessage delayed_a_grant;
  explicit Mesh(uint64_t warmup=3000){tick(warmup);}
  void step(){
   root.bind(11,11,1,true,true,now);a.bind(22,11,1,false,true,now);b.bind(33,11,1,false,true,now);
@@ -14,7 +16,10 @@ struct Mesh {
   if(root.transmit(now,dest,m)){
    uint8_t bytes[256];unsigned n=katmed::interaction_encode(m,bytes);InteractionMessage parsed;
    assert(n<=256&&katmed::interaction_decode(bytes,n,parsed));
-   if(dest==22)assert(a.receive(11,parsed,now));
+   if(dest==22){
+    if(delay_a_grant&&parsed.owner==22&&!delayed_a_grant.query)delayed_a_grant=parsed;
+    else assert(a.receive(11,parsed,now));
+   }
    else if(deliver_b)assert(b.receive(11,parsed,now));
   }
  }
@@ -47,6 +52,36 @@ int main(){
   m.tick(200);
   assert(m.status(m.a).owns_token&&!m.status(m.a).key_down);
  }
+ for(bool press_again : {false,true}){
+  Mesh m;
+  assert(m.input(m.a,KATMED_INTERACTION_ENTER));
+  assert(m.input(m.b,KATMED_INTERACTION_ENTER));
+  m.tick(300);
+  m.delay_a_grant=true;
+  assert(m.input(m.a,KATMED_INTERACTION_DOWN,1));
+  for(unsigned i=0;i<20&&!m.delayed_a_grant.query;++i)m.tick(25);
+  assert(m.delayed_a_grant.query);
+  assert(m.status(m.root).sender_id==22&&!m.status(m.a).owns_token);
+  const auto cancelled_grant=m.delayed_a_grant.grant;
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  if(press_again)assert(m.input(m.a,KATMED_INTERACTION_DOWN,2));
+  assert(m.a.receive(11,m.delayed_a_grant,m.now));
+  assert(!m.status(m.a).key_down&&!m.status(m.b).receive_white);
+
+  m.tick(500);
+  assert(!m.status(m.b).sender_finished);
+  if(press_again){
+   assert(m.status(m.a).owns_token&&m.status(m.a).grant_id!=cancelled_grant);
+   assert(m.status(m.a).key_down&&m.status(m.b).receive_white);
+  }else{
+   assert(!m.status(m.root).sender_id&&m.status(m.b).can_request);
+   assert(!m.status(m.b).receive_white&&!m.status(m.b).impulse_count);
+   assert(m.input(m.b,KATMED_INTERACTION_DOWN,1));
+   m.tick(500);
+   assert(m.status(m.b).owns_token&&m.status(m.b).grant_id!=cancelled_grant);
+  }
+ }
+ std::puts("Morse decline: unused late grant released without a pulse or completion; next contacts granted");
  {
   Interaction solo; uint64_t now=3001;
   solo.bind(11,11,1,true,true,1);solo.bind(11,11,1,true,true,now);
