@@ -22,7 +22,8 @@ def cstr(text):
 
 def display():
     rows = []
-    for key in SOURCE["display"]:
+    # Match the byte ordering used by strcmp in the generated lookup.
+    for key in sorted(SOURCE["display"], key=str.encode):
         values = [cstr(key)]
         for code in ORDER:
             if code == "de":
@@ -55,9 +56,15 @@ const char *katmed_i18n_text(const char *source) {
     if (!source) return "";
     const uint8_t language = katmed_i18n_selected();
     if (language == KATMED_LANG_DE) return source;
-    for (size_t i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i)
-        if (strcmp(entries[i].source, source) == 0)
-            return entries[i].value[language] ? entries[i].value[language] : source;
+    size_t first = 0, end = sizeof(entries)/sizeof(entries[0]);
+    while (first < end) {
+        const size_t middle = first + (end - first) / 2;
+        const Entry *entry = &entries[middle];
+        const int order = strcmp(source, entry->source);
+        if (order == 0) return entry->value[language] ? entry->value[language] : source;
+        if (order < 0) end = middle;
+        else first = middle + 1;
+    }
     return source;
 }
 '''

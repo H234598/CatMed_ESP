@@ -24,6 +24,11 @@ def main():
     extracted = module.collect()
     assert {part: set(keys) for part, keys in source.items()} == {
         part: set(keys) for part, keys in extracted.items()}, 'catalog/source drift'
+    generated = (ROOT / 'firmware/components/katmed_ui/i18n_catalog.c').read_text()
+    decoder = json.JSONDecoder()
+    display_keys = [decoder.raw_decode(line.removeprefix('    {'))[0]
+                    for line in generated.splitlines() if line.startswith('    {"')]
+    assert display_keys == sorted(source['display'], key=str.encode), 'display lookup requires UTF-8 byte order'
     missing = [code for code in ORDER if not (CAT / f'{code}.json').exists()]
     for code in ORDER:
         path = CAT / f'{code}.json'
