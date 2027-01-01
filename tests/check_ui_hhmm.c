@@ -119,6 +119,17 @@ static void hhmm_flow(lv_obj_t *screen)
     assert(app_berlin_local_time(refinement_state()->deadline.effective_utc.ms,&local)==APP_OK);
     assert(local.hour==12&&local.minute==22);
     right_swipe();hhmm_status(screen,"12:22");
+
+    refinement_fail_commit(false);
+    click_label(screen,"Nächste Fälligkeit HH:MM");
+    hhmm_type(screen,"0230");
+    click_label(screen,"Speichern");
+    assert(refinement_state()->deadline.night_advanced);
+    hhmm_status(screen,"00:00");
+    const unsigned before_reopen=refinement_writes();
+    click_label(screen,"Nächste Fälligkeit HH:MM");
+    hhmm_expect(screen,"02:30");
+    assert(refinement_writes()==before_reopen);
 }
 static void hhmm_decimal(lv_obj_t *screen)
 {

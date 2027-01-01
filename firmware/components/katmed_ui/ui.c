@@ -952,8 +952,8 @@ static void open_edit(EditKind edit)
                      ui.state.settings.medication_seconds : ui.state.settings.image_seconds);
     else if (edit == EDIT_NEXT_TIME) {
         LocalDateTime current;
-        if (ui.state.deadline.effective_utc.valid &&
-            app_berlin_local_time(ui.state.deadline.effective_utc.ms, &current) == APP_OK)
+        if (ui.state.deadline.regular_utc.valid &&
+            app_berlin_local_time(ui.state.deadline.regular_utc.ms, &current) == APP_OK)
             snprintf(ui.entry, sizeof(ui.entry), "%02u:%02u", current.hour, current.minute);
     }
     ui.preview_valid = false;

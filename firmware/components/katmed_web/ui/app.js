@@ -209,6 +209,9 @@
     if (config.next_due_hhmm !== null && typeof config.next_due_hhmm !== "string") return false;
     if (!["none", "active", "paused_boot"].includes(config.next_due_state)) return false;
     if ((config.next_due_state === "none") !== (config.next_due_hhmm === null)) return false;
+    if (config.next_due_regular_hhmm !== undefined && (config.next_due_state !== "active" ||
+        typeof config.next_due_regular_hhmm !== "string" ||
+        !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(config.next_due_regular_hhmm))) return false;
     if (!["none", "expired", "conflict"].includes(config.restore_status)) return false;
     if (!["digital_large", "digital_date", "analog"].includes(config.clock_style)) return false;
     if (![0, 90, 180, 270].includes(config.orientation)) return false;
@@ -236,6 +239,7 @@
   }
   function configFieldValue(config, field) {
     if (field === "orientation" && config.orientation_automatic) return "auto";
+    if (field === "next_due_hhmm" && config.next_due_regular_hhmm) return config.next_due_regular_hhmm;
     return String(config[field] ?? "");
   }
 

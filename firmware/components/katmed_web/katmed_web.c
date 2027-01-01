@@ -1708,6 +1708,8 @@ static cJSON *config_object(const KatmedConfigSnapshot *snapshot)
         cJSON_AddNullToObject(obj, "next_due_hhmm");
     else
         cJSON_AddStringToObject(obj, "next_due_hhmm", snapshot->next_due_hhmm);
+    if (snapshot->next_due_regular_hhmm[0])
+        cJSON_AddStringToObject(obj, "next_due_regular_hhmm", snapshot->next_due_regular_hhmm);
     cJSON_AddStringToObject(obj, "next_due_state", due_state_name(snapshot->next_due_state));
     cJSON_AddStringToObject(obj, "restore_status",
                             restore_status_name(snapshot->restore_status));

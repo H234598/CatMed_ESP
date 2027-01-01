@@ -1368,9 +1368,11 @@ static void config_snapshot(const Runtime *rt, KatmedConfigSnapshot *out)
     } else if (!rt->state.alarm_active && rt->state.deadline.effective_utc.valid) {
         LocalDateTime local;
         if (app_berlin_local_time(rt->state.deadline.effective_utc.ms,&local)==APP_OK) {
-            (void)snprintf(out->next_due_hhmm,sizeof(out->next_due_hhmm),
-                           "%02u:%02u",local.hour,local.minute);
+            config_write_hhmm(out->next_due_hhmm,local.hour,local.minute);
             out->next_due_state=KATMED_DUE_ACTIVE;
+            if (rt->state.deadline.night_advanced && rt->state.deadline.regular_utc.valid &&
+                app_berlin_local_time(rt->state.deadline.regular_utc.ms,&local)==APP_OK)
+                config_write_hhmm(out->next_due_regular_hhmm,local.hour,local.minute);
         }
     }
     config_revision(rt,out->revision);

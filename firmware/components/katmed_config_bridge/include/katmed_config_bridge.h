@@ -105,7 +105,8 @@ typedef struct {
     char medication_hours[24];
     char image_hours[24];
     char system_datetime[17]; /* Current Berlin minute; empty when clock unavailable. */
-    char next_due_hhmm[6];
+    char next_due_hhmm[6]; /* Effective alarm, or the paused manual time. */
+    char next_due_regular_hhmm[6]; /* Editor value when it differs from the effective alarm. */
     KatmedDueState next_due_state;
     KatmedRestoreStatus restore_status;
     ClockStyle clock_style;

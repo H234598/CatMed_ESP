@@ -955,6 +955,12 @@ async function checkRuntimeSetupActions(first) {
     night_copy:{local_saved:false,active:false,finished:false,membership_known:false,expected:0,acknowledged:0,rejected:0}};
   assert.equal(window.__validConfig({...config,brightness:"0"}),false);
   assert.equal(window.__validConfig({...config,night_end:"22:00"}),false);
+  window.__renderConfig({...config,next_due_state:"active",
+    next_due_hhmm:"00:00",next_due_regular_hhmm:"02:30"});
+  assert.equal(element("due-time").value,"02:30");
+  assert.match(element("due-current").textContent,/00:00/);
+  window.__renderConfig({...config,next_due_state:"paused_boot",next_due_hhmm:"02:30"});
+  assert.equal(element("due-time").value,"02:30");
   window.__renderConfig(config);
   const dueTime = element("due-time");
   const previewButton = element("preview-due");

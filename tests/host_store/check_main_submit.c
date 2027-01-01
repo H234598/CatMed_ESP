@@ -733,6 +733,12 @@ static void test_night_due_backlight(void)
     next.value.local_time.minute=5;
     assert(app_preview_local_time(&now,0,5,&next.value.local_time.preview)==APP_OK);
     assert(submit_ui(&runtime,&next)==UI_SUBMIT_COMMITTED);
+    const KatmedConfigRequest get_config={.operation=KATMED_CONFIG_GET};
+    KatmedConfigResponse config={0};
+    config_execute(&runtime,&get_config,&config);
+    assert(config.status==KATMED_CONFIG_OK && config.snapshot.next_due_state==KATMED_DUE_ACTIVE);
+    assert(strcmp(config.snapshot.next_due_hhmm,"00:00")==0);
+    assert(strcmp(config.snapshot.next_due_regular_hhmm,"00:05")==0);
 
     runtime.backlight_applied=true;
     backlight_enabled=true;

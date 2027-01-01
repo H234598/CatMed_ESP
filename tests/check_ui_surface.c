@@ -3340,6 +3340,7 @@ int main(int argc, char **argv)
     puts("A changed regular or effective due time requires a fresh Save press");
 
     /* Reproject the committed deadline, as Main does after accepting a save. */
+    state.deadline.regular_utc = host.last_request.value.local_time.preview.regular_utc;
     state.deadline.effective_utc = host.last_request.value.local_time.preview.effective_utc;
     ui_render(&state, &local, SETTINGS, &clock);
     click_label(screen, "Nächste Fälligkeit HH:MM");
