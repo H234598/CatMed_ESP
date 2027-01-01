@@ -3018,9 +3018,11 @@ static void update_background_image(const AppState *state, const LocalSettings *
             ui.image_retry_ms = clock->monotonic_ms + 1000;
         }
     }
+    /* Without factory images, retry the same upload even when rotation is off. */
+    const bool retry_local = !state->alarm_active &&
+                             (state->settings.rotation != ROTATION_OFF || state->image_count == 0);
     const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
-                           (!local_image ||
-                            (!state->alarm_active && state->settings.rotation != ROTATION_OFF));
+                           (!local_image || retry_local);
     bool show_standard_fallback = ui.fallback_image_retry_ms &&
                                  clock->monotonic_ms >= ui.fallback_image_retry_ms;
     if (new_target || retry_due) {

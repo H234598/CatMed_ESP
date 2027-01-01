@@ -2352,7 +2352,7 @@ static int check_local_image_retry(void)
     uint32_t selected = KATMED_DISPLAY_LOCAL_IMAGE | 42;
     const UiServices services = {.context = &selected, .display_image = selected_test_upload};
     ui_set_services(&services);
-    AppState state = {.settings.rotation = ROTATION_NAME_ORDER, .image_id = 3};
+    AppState state = {.settings.rotation = ROTATION_NAME_ORDER, .image_count = 4, .image_id = 3};
     LocalSettings local = {.orientation = ORIENTATION_0, .clock_style = DIGITAL_LARGE};
     ClockSample clock = {.monotonic_ms = 1000, .domain = 1};
     local_image_failure = KATMED_IMAGE_UNAVAILABLE;
@@ -2519,6 +2519,29 @@ static int check_local_image_retry(void)
         ui_render(&state, &local, ALARM, &clock);
         assert(standard_image_attempts == fallback_before + 1 && local_image_attempts == upload_before);
         puts("UI retry: failed refresh of a standard fallback recovers once during an alarm PASS");
+
+        /* With no factory catalog, the selected upload is the only background. */
+        ++selected;
+        state.image_count = 0;
+        state.image_id = 0;
+        state.alarm_active = false;
+        local_image_failure = KATMED_IMAGE_BUSY;
+        standard_image_failure = KATMED_IMAGE_BAD_ID;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == upload_before + 1);
+        local_image_failure = KATMED_IMAGE_OK;
+        clock.monotonic_ms += 999;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(local_image_attempts == upload_before + 1);
+        ++clock.monotonic_ms;
+        ui_render(&state, &local, BACKGROUND, &clock);
+        if (local_image_attempts != upload_before + 2 || last_presented_image != selected) {
+            fputs("UI retry: upload-only background did not recover with rotation off\n", stderr);
+            lv_display_delete(display);
+            lv_deinit();
+            return 1;
+        }
+        puts("UI retry: upload-only background recovers with rotation off without changing image PASS");
     }
     lv_display_delete(display);
     lv_deinit();
