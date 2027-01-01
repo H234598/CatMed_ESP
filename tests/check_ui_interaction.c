@@ -237,6 +237,21 @@ int main(int argc, char **argv)
     assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
     project(&state, &local, &clock, 4980);
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* A newer live pulse may arrive before a delayed replay has finished. */
+    interaction.grant_id = 11;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 11,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4981);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.impulse_id = 2;
+    interaction.receive_white = true;
+    interaction.receive_until_ms = 5740;
+    project(&state, &local, &clock, 4990);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.receive_white = false;
+    project(&state, &local, &clock, 4995);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Reception is visible on every other normal page, preserves its view. */
     UiView views[] = {CLOCK, SETTINGS, UI_VIEW_STATUS, UI_VIEW_PLACEHOLDER};
     for (unsigned n = 0; n < 4; ++n) {

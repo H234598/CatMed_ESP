@@ -2558,8 +2558,15 @@ static void update_interaction(uint64_t now)
             lv_obj_set_style_bg_color(ui.page, color, LV_PART_MAIN);
     }
     const bool receiving_authority = ui.interaction.connected && ui.interaction.synchronized;
-    bool white = receiving_authority && !ui.state.alarm_active && !ui.interaction.owns_token &&
-        ((ui.interaction.receive_white && now < ui.interaction.receive_until_ms) || now < ui.rx_until);
+    const bool may_receive = receiving_authority && !ui.state.alarm_active &&
+        !ui.interaction.owns_token;
+    const bool live_white = may_receive && ui.interaction.receive_white &&
+        now < ui.interaction.receive_until_ms;
+    if (live_white) {
+        /* A newer live pulse supersedes an older replay and its trailing gap. */
+        ui.rx_until = ui.rx_gap_until = 0;
+    }
+    bool white = live_white || (may_receive && now < ui.rx_until);
     if (receiving_authority && !white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
         KatmedInteractionImpulse impulse = ui.interaction.impulses[0];
         if (interaction_input(KATMED_INTERACTION_CONSUME_IMPULSE, 0,
