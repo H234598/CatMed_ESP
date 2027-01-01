@@ -138,7 +138,7 @@ assert.strictEqual(window.KATMED_I18N.values.de, window.KATMED_I18N.keys);
 const translations = (code) => JSON.parse(fs.readFileSync(
   path.join(__dirname, "../../firmware/i18n", `${code}.json`), "utf8"));
 const sourceCopy = translations("de");
-const sourceKeys = [...sourceCopy.web_static, ...sourceCopy.web_dynamic];
+const sourceKeys = [...new Set([...sourceCopy.web_static, ...sourceCopy.web_dynamic])];
 assert.deepEqual(Array.from(window.KATMED_I18N.keys), sourceKeys);
 for (const code of supported) {
   const copy = translations(code);

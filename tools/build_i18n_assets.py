@@ -71,7 +71,8 @@ const char *katmed_i18n_text(const char *source) {
 
 
 def browser():
-    keys = list(SOURCE["web_static"]) + list(SOURCE["web_dynamic"])
+    # Static and dynamic UI text share the same browser lookup.
+    keys = list(dict.fromkeys(SOURCE["web_static"] + SOURCE["web_dynamic"]))
     data = {"keys": keys, "values": {}}
     for code in ORDER:
         if code == "de":
