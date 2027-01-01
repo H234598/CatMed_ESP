@@ -41,8 +41,10 @@
 #include "lwip/priv/sockets_priv.h"
 #include "lwip/sys.h"
 #endif
-#ifdef KATMED_WEB_SECURITY_JS_GZIP
+#if defined(KATMED_WEB_SECURITY_JS_GZIP) || defined(KATMED_WEB_JS_BLOCKS)
 #include "miniz.h"
+#endif
+#ifdef KATMED_WEB_SECURITY_JS_GZIP
 #include "esp_rom_crc.h"
 #endif
 
@@ -870,6 +872,14 @@ static const char *json_string(const cJSON *obj, const char *key, size_t max_len
     return item->valuestring;
 }
 
+#if defined(KATMED_WEB_SECURITY_JS_GZIP) || defined(KATMED_WEB_JS_BLOCKS)
+static uint32_t script_le32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+#endif
+
 #ifdef KATMED_WEB_SECURITY_JS_GZIP
 /* Only the two build-generated gzip members reach this path. Never allocate
  * their full decoded size: one ROM inflater and one 32 KiB history ring suffice.
@@ -879,12 +889,6 @@ typedef struct {
     unsigned char dictionary[TINFL_LZ_DICT_SIZE];
 } ScriptInflate;
 _Static_assert(sizeof(ScriptInflate) <= 44u * 1024u, "script workspace exceeds bound");
-
-static uint32_t script_le32(const unsigned char *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
-           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
 
 /* Validate before committing a 200 response, then replay the immutable flash
  * member into chunks with the same workspace. A send failure returns directly
@@ -995,17 +999,59 @@ static int script_coding(httpd_req_t *req)
 }
 #endif
 
+#ifdef KATMED_WEB_JS_BLOCKS
+#define SCRIPT_BLOCK_BYTES 1024u /* Must match tools/build_web_gzip.py. */
+typedef struct {
+    tinfl_decompressor inflater;
+    unsigned char output[SCRIPT_BLOCK_BYTES];
+} ScriptInflate;
+_Static_assert(sizeof(ScriptInflate) <= POST_LARGEST_INTERNAL, "C3 script workspace exceeds bound");
+
+/* The build stores independent zlib blocks. Each stream fits in the output
+ * buffer, and miniz checks its Adler-32 before the block can be sent. */
+static esp_err_t script_inflate(ScriptInflate *work, const unsigned char *start,
+                                size_t length, size_t raw_limit, httpd_req_t *req)
+{
+    if (length < 4) return ESP_FAIL;
+    size_t remaining = script_le32(start);
+    if (remaining > raw_limit) return ESP_FAIL;
+    size_t offset = 4;
+    while (remaining) {
+        if (length - offset < 2) return ESP_FAIL;
+        size_t block_size = (size_t)start[offset] | (size_t)start[offset + 1] << 8;
+        offset += 2;
+        if (!block_size || block_size > length - offset) return ESP_FAIL;
+
+        size_t produced = remaining < SCRIPT_BLOCK_BYTES ? remaining : SCRIPT_BLOCK_BYTES;
+        const size_t expected = produced;
+        size_t consumed = block_size;
+        tinfl_init(&work->inflater);
+        tinfl_status status = tinfl_decompress(&work->inflater, start + offset, &consumed,
+            work->output, work->output, &produced,
+            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if (status != TINFL_STATUS_DONE || produced != expected || consumed != block_size)
+            return ESP_FAIL;
+        if (req) {
+            esp_err_t result = httpd_resp_send_chunk(req, (const char *)work->output, produced);
+            if (result != ESP_OK) return result;
+        }
+        remaining -= produced;
+        offset += consumed;
+    }
+    return offset == length ? ESP_OK : ESP_FAIL;
+}
+#endif
+
 static esp_err_t asset_reply(httpd_req_t *req, const unsigned char *start,
                               const unsigned char *end, const char *type,
-                              bool gzip_encoded, size_t raw_limit)
+                              bool script_encoded, size_t raw_limit)
 {
     char host[KATMED_WEB_IDENTIFIER_MAX];
     if (!request_host(req, host)) return error_reply(req, "403 Forbidden", "host");
-#ifndef KATMED_WEB_SECURITY_JS_GZIP
-    (void)raw_limit;
-#endif
+    bool send_gzip = false;
+#if defined(KATMED_WEB_SECURITY_JS_GZIP) || defined(KATMED_WEB_JS_BLOCKS)
+    if (script_encoded) {
 #ifdef KATMED_WEB_SECURITY_JS_GZIP
-    if (gzip_encoded) {
         httpd_resp_set_hdr(req, "Vary", "Accept-Encoding");
         int coding = script_coding(req);
         if (coding < 0) return error_reply(req, "400 Bad Request", "accept_encoding");
@@ -1015,7 +1061,9 @@ static esp_err_t asset_reply(httpd_req_t *req, const unsigned char *start,
             start[0] != 0x1f || start[1] != 0x8b || start[2] != 8 || start[3] != 0 ||
             script_le32(end - 4) > raw_limit))
             return error_reply(req, "500 Internal Server Error", "script_data");
-        if (coding == 1) {
+        send_gzip = coding == 2;
+#endif
+        if (!send_gzip) {
             ScriptInflate *work = malloc(sizeof(*work));
             if (!work) return error_reply(req, "503 Service Unavailable", "script_memory");
             esp_err_t result = script_inflate(work, start, (size_t)(end - start), raw_limit, NULL);
@@ -1036,12 +1084,15 @@ static esp_err_t asset_reply(httpd_req_t *req, const unsigned char *start,
             return httpd_resp_send_chunk(req, NULL, 0);
         }
     }
+#else
+    (void)script_encoded;
+    (void)raw_limit;
 #endif
     httpd_resp_set_type(req, type);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
-    if (gzip_encoded) {
+    if (send_gzip) {
         httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     }
     httpd_resp_set_hdr(req, "Content-Security-Policy",
@@ -1064,7 +1115,7 @@ static esp_err_t script_get(httpd_req_t *req)
 {
     return asset_reply(req, _binary_app_js_start, _binary_app_js_end,
                        "application/javascript; charset=utf-8",
-#ifdef KATMED_WEB_SECURITY_JS_GZIP
+#if defined(KATMED_WEB_SECURITY_JS_GZIP) || defined(KATMED_WEB_JS_BLOCKS)
                        true, 128u * 1024u);
 #else
                        false, 128u * 1024u);
@@ -1074,7 +1125,7 @@ static esp_err_t language_script_get(httpd_req_t *req)
 {
     return asset_reply(req, _binary_i18n_js_start, _binary_i18n_js_end,
                        "application/javascript; charset=utf-8",
-#ifdef KATMED_WEB_SECURITY_JS_GZIP
+#if defined(KATMED_WEB_SECURITY_JS_GZIP) || defined(KATMED_WEB_JS_BLOCKS)
                        true, 143u * 1024u);
 #else
                        false, 143u * 1024u);
