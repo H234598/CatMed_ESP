@@ -1549,6 +1549,29 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(element("save-status").textContent,"Aktuelle Werte geladen.");
   assert.equal(replies.length,0);
 
+  let finishQueueHead;
+  const queueHead = new Promise(resolve => { finishQueueHead = resolve; });
+  const queuedStart = calls.length;
+  const savedNotice = element("notice").textContent;
+  window.__testState.wifiProfiles = [{id:1,ssid:"Synthetic",priority:1,secured:true}];
+  replies.push({status:200,body:{},hold:queueHead}, {status:200,body:{}});
+  window.__testState.bootstrap = olderBootstrap;
+  const headRequest = window.__testApi("/api/probe-before-session-change");
+  const oldReconnect = invoke("wifi-reconnect");
+  window.__testState.bootstrap = newerBootstrap;
+  finishQueueHead();
+  await headRequest;
+  await oldReconnect;
+  assert.deepEqual(calls.slice(queuedStart).map(call => call.url),["/api/probe-before-session-change"],
+    "queued WLAN changes from the previous session must never be transmitted");
+  assert.equal(element("notice").textContent,savedNotice,"a discarded action must not change the new view");
+  await invoke("wifi-reconnect");
+  const currentReconnect = calls.at(-1);
+  assert.equal(currentReconnect.url,"/api/wifi/reconnect");
+  assert.equal(currentReconnect.options.method,"POST");
+  assert.equal(currentReconnect.options.headers["X-Katmed-CSRF"],"newer");
+  assert.equal(replies.length,0);
+
   // Execute the ACTUAL registered language submit handler in the real app VM.
   // Minimal synthetic catalog only enables a second locale; translation quality
   // is not the subject of this host regression.

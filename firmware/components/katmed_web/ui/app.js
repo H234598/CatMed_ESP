@@ -139,6 +139,8 @@
     for (const control of form.querySelectorAll(selector)) control.disabled = busy;
   }
 
+  const passwordDenied = error => error.status === 401 && error.code === "denied";
+
   function errorText(error) {
     if (error instanceof TypeError || error.name === "TypeError") return tr("Das Gerät ist derzeit nicht erreichbar.");
     if (error.status === 401) return tr("Die Anmeldung ist abgelaufen. Bitte erneut anmelden.");
@@ -156,11 +158,13 @@
     return tr("Anfrage fehlgeschlagen. Bitte erneut versuchen.");
   }
 
-  // Serialize HTTPS requests through JSON consumption, even after rejection.
   let apiTail = null;
+  const retiredRequest = new Error();
   function api(path, method = "GET", body = null) {
-    const request = apiTail ? apiTail.then(() => apiRequest(path, method, body)) :
-      apiRequest(path, method, body);
+    const bootstrap = state.bootstrap;
+    const send = () => method !== "GET" && state.bootstrap !== bootstrap ?
+      Promise.reject(retiredRequest) : apiRequest(path, method, body);
+    const request = apiTail ? apiTail.then(send) : send();
     const finished = request.then(clear, clear);
     apiTail = finished;
     function clear() { if (apiTail === finished) apiTail = null; }
@@ -694,6 +698,7 @@
   }
 
   async function handleFailure(error, refresh = false) {
+    if (error === retiredRequest) return;
     if (refresh && error.status === 409) {
       const bootstrap = state.bootstrap;
       try {
@@ -717,6 +722,11 @@
     notice(errorText(error), true);
   }
 
+  async function handleCertificateFailure(error) {
+    if (passwordDenied(error)) notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
+    else await handleFailure(error);
+  }
+
   async function handleLoginFailure(error) {
     if (error.status === 401) {
       notice(tr("Anmeldung fehlgeschlagen. Passwort oder Clientzertifikat prüfen."), true);
@@ -734,7 +744,7 @@
       let config=await api("/api/config","PUT",{field:"copy_night",value:"copy",revision});
       if(!state.config || state.bootstrap!==bootstrap)return;
       if(!validConfig(config))throw new Error("Invalid configuration response");
-      // Copy sends the saved night settings without editing the form.
+      // Copy uses only saved values.
       if(state.config.revision===revision){
         state.config={...state.config,revision:config.revision,night_copy:config.night_copy};
         if(config.revision!==revision)resetPreview();
@@ -859,7 +869,7 @@
       notice(tr("Passwort eingerichtet. Bitte anmelden."));
       await refreshBootstrap();
     } catch (error) {
-      if (error.status === 401 && error.code === "denied")
+      if (passwordDenied(error))
         notice(tr("Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen."), true);
       else await handleFailure(error);
     } finally { setBusy(form, false); }
@@ -937,9 +947,7 @@
       await loadCertificate();
       notice(tr("Clientzertifikat freigegeben."));
     } catch (error) {
-      if (error.status === 401 && error.code === "denied")
-        notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
-      else await handleFailure(error);
+      await handleCertificateFailure(error);
     }
     finally { setBusy(form, false); }
   });
@@ -959,9 +967,7 @@
       form.reset();
       notice(tr("Vertrauensanker gespeichert."));
     } catch (error) {
-      if (error.status === 401 && error.code === "denied")
-        notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
-      else await handleFailure(error);
+      await handleCertificateFailure(error);
     }
     finally { setBusy(form, false); }
   });
@@ -981,7 +987,7 @@
       serverIdentityKey = "Übernahme ausstehend; nach der Unterbrechung erneut anmelden und den Status aktualisieren.";
       $("server-identity-state").textContent = tr(serverIdentityKey);
     } catch (error) {
-      if (error.status === 401 && error.code === "denied")
+      if (passwordDenied(error))
         notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
       else if (error.code === "time_unavailable") notice(tr("Für die Zertifikatsprüfung ist eine synchronisierte Uhr erforderlich."), true);
       else if (error.code === "anchor_unavailable") notice(tr("Ein separat gespeicherter Vertrauensanker fehlt."), true);
@@ -1001,7 +1007,7 @@
       await loadCertificate();
       notice(tr("Clientzertifikat-Freigabe entfernt."));
     } catch (error) {
-      if (error.status === 401 && error.code === "denied")
+      if (passwordDenied(error))
         notice(tr("Passwort zum Entfernen der Zertifikatsfreigabe ist falsch."), true);
       else await handleFailure(error);
     }
@@ -1024,6 +1030,7 @@
       await Promise.all([loadWifi(), loadImages(), loadCatalog()]);
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
+      if (error === retiredRequest) return;
       if (!saved) applyLocale(state.language, language);
       if (!saved || error.status === 401) await handleFailure(error);
       else notice(`${tr("Einstellung gespeichert.")} ${tr("Status unbekannt.")}`, true);
@@ -1266,7 +1273,7 @@
       dialog.close();
       $("reset-status").textContent = tr("Vorbereitung abgebrochen.");
     } catch (error) {
-      if (poll !== resetPoll) return;
+      if (poll !== resetPoll || error === retiredRequest) return;
       if (error.status === 401) return handleFailure(error);
       if (error.status === 409 && error.code === "reset_not_prepared") {
         ++resetPoll;
