@@ -280,7 +280,7 @@
   function setRuntimeSetupBusy(busy) {
     setupPending = busy;
     const unavailable = busy || !setupRevision;
-    setBusy($("runtime-setup-form"), unavailable, "button, input, select");
+    setBusy($("runtime-setup-form"), unavailable, "button,input,select");
     $("runtime-setup-exit").disabled = unavailable;
     $("runtime-setup-refresh").disabled = busy;
   }
