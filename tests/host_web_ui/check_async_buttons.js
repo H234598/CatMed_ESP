@@ -1596,8 +1596,7 @@ async function checkRuntimeSetupActions(first) {
     assert.equal(languageButton.disabled,true,"language submit must retain its busy guard");
     await pendingLanguage;
     assert.equal(languageButton.disabled,false,"all completion paths release the busy guard");
-    // The real apiTail must finish independent queued JSON consumers even when
-    // Promise.all rejected. A later independent operation must still succeed.
+    // A dependent failure must leave the request queue usable.
     await window.__testApi("/api/probe-after-failure");
     const actual = calls.slice(beforeLanguage);
     assert.deepEqual(actual.map(call=>call.url),["/api/language","/api/wifi",
@@ -1622,6 +1621,49 @@ async function checkRuntimeSetupActions(first) {
       assert.equal(element("notice").textContent,"Einstellung gespeichert.");
     }
   }
+  const languageBootstrap = {setup_required:false,authenticated:true,csrf_token:"language-session"};
+  window.__testState.bootstrap = languageBootstrap;
+  window.__testState.config = config;
+  window.__testShow("private-view");
+  element("language-select").value = "de";
+  scenario = {bodies:{...bodies,"/api/language":{language:"de"},
+    "/api/bootstrap":{setup_required:false,authenticated:false}},
+    statuses:{"/api/wifi":503,"/api/catalog/images?offset=0":401},
+    active:0,peak:0,completed:[]};
+  const expiryStart = calls.length;
+  await submit("language-form");
+  assert.equal(element("private-view").hidden,true,
+    "a Wi-Fi read failure must not mask a later expired session");
+  assert.equal(element("login-view").hidden,false);
+  assert.equal(window.__testState.config,null);
+  assert.equal(document.documentElement.lang,"de","expiry does not undo the committed language");
+  assert.match(element("notice").textContent,/Die Anmeldung ist abgelaufen/);
+  assert.deepEqual(calls.slice(expiryStart).map(call => [call.options.method,call.url]), [
+    ["PUT","/api/language"], ["GET","/api/wifi"], ["GET","/api/images?offset=0"],
+    ["GET","/api/catalog/images?offset=0"], ["GET","/api/bootstrap"]
+  ]);
+  assert.equal(languageButton.disabled,false);
+
+  scenario = null;
+  let releaseOldLanguage;
+  const oldLanguage = new Promise(resolve => { releaseOldLanguage = resolve; });
+  window.__testState.bootstrap = languageBootstrap;
+  window.__testState.config = config;
+  window.__testState.language = "en";
+  element("language-select").value = "de";
+  replies.push({status:200,body:{language:"de"},hold:oldLanguage});
+  const staleStart = calls.length;
+  const staleLanguage = submit("language-form");
+  await new Promise(resolve => setImmediate(resolve));
+  window.__testState.bootstrap = newerBootstrap;
+  element("notice").textContent = "Current session";
+  releaseOldLanguage();
+  await staleLanguage;
+  assert.deepEqual(calls.slice(staleStart).map(call => call.url),["/api/language"],
+    "an old save response must not start loaders for a replacement session");
+  assert.equal(window.__testState.language,"en");
+  assert.equal(element("notice").textContent,"Current session");
+  assert.equal(languageButton.disabled,false);
   languageForm.querySelectorAll = oldLanguageButtons;
   scenario = null;
   console.log("Language save remains confirmed after Wi-Fi or image reload failure: OK");

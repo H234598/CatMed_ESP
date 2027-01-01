@@ -1018,19 +1018,26 @@
   $("language-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    const bootstrap = state.bootstrap;
     const language = $("language-select").value;
     setBusy(form, true);
     let saved = false;
     try {
       const response = await api("/api/language", "PUT", {language});
+      if (state.bootstrap !== bootstrap) return;
       if (typeof response?.language !== "string") throw new Error("Invalid language response");
       saved = true;
       applyLocale(response.language, language);
       if (state.config) renderConfigPreservingDrafts(state.config);
-      await Promise.all([loadWifi(), loadImages(), loadCatalog()]);
+      const results = await Promise.allSettled([loadWifi(), loadImages(), loadCatalog()]);
+      if (state.bootstrap !== bootstrap) return;
+      const failures = results.filter(result => result.status === "rejected");
+      const expired = failures.find(result => result.reason.status === 401);
+      if (expired) throw expired.reason;
+      if (failures.length) throw failures[0].reason;
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
-      if (error === retiredRequest) return;
+      if (state.bootstrap !== bootstrap || error === retiredRequest) return;
       if (!saved) applyLocale(state.language, language);
       if (!saved || error.status === 401) await handleFailure(error);
       else notice(`${tr("Einstellung gespeichert.")} ${tr("Status unbekannt.")}`, true);
