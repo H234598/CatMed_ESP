@@ -42,7 +42,7 @@ replies.push({status:200,body:{language:"en"}});
 vm.runInNewContext(script.replace("const state = {", "const state = window.__testState = {")
   .replace("void start();", "window.__testStartup=start();")
   .replace("async function loadRuntimeEinrichtung() {", "window.__loadRuntimeSetup=loadRuntimeEinrichtung; async function loadRuntimeEinrichtung() {")
-  .replace("async function loadAcmeIdentifier() {", "window.__loadAcmeIdentifier=loadAcmeIdentifier; async function loadAcmeIdentifier() {")
+  .replace("async function loadAcmeIdentifier(", "window.__loadAcmeIdentifier=loadAcmeIdentifier; async function loadAcmeIdentifier(")
   .replace("async function loadWifi() {", "window.__loadWifi=loadWifi; async function loadWifi() {")
   .replace("async function loadCatalog(append = false) {", "window.__loadCatalog=loadCatalog; async function loadCatalog(append = false) {")
   .replace("function renderConfig(config) {", "window.__renderConfig=renderConfig; window.__validConfig=validConfig; window.__saveField=saveField; function renderConfig(config) {")
@@ -854,6 +854,34 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(calls.length,identifierCalls+1,"failed reload invalidates the previous token; recover with GET only");
   assert.equal(calls.at(-1).options.method,"GET");
   assert.equal(element("acme-identifier").value,"latest.example.invalid");
+  const identifier = element("acme-identifier");
+  async function submitIdentifierWhileEditing(submitted, draft, response, followup) {
+    identifier.value = submitted;
+    let finish;
+    const hold = new Promise(resolve => { finish = resolve; });
+    replies.push({...response, hold});
+    if (followup) replies.push(followup);
+    const saving = submit("acme-identifier-form");
+    identifier.value = draft;
+    finish();
+    await saving;
+    assert.equal(identifier.value, draft, "a newer identifier draft stays in the input");
+  }
+  await submitIdentifierWhileEditing("saved.example.invalid", "new-draft.example.invalid",
+    {status:200,body:{identifier:"saved.example.invalid"}});
+  replies.push({status:200,body:{identifier:"new-draft.example.invalid"}});
+  await submit("acme-identifier-form");
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
+    identifier:"new-draft.example.invalid", previous:"saved.example.invalid"
+  });
+  await submitIdentifierWhileEditing("stale.example.invalid", "conflict-draft.example.invalid",
+    {status:409,body:{error:"stale"}}, {status:200,body:{identifier:"external.example.invalid"}});
+  replies.push({status:200,body:{identifier:"conflict-draft.example.invalid"}});
+  await submit("acme-identifier-form");
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
+    identifier:"conflict-draft.example.invalid", previous:"external.example.invalid"
+  });
+  console.log("ACME identifier saves and conflict reloads preserve newer drafts: OK");
   }
   const config={revision:"synthetic-r1",medication_hours:"6",image_hours:"8",
     system_datetime:null,
