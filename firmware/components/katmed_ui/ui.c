@@ -1665,6 +1665,10 @@ static bool reset_abandon(void)
     if (ui.services.reset_cancel &&
         !ui.services.reset_cancel(ui.services.context)) return false;
     reset_dialog_close();
+    /* A finger held on the modal must release before it can act elsewhere. */
+    ui.touch_armed = false;
+    if (ui.touch_down) ui.reject_contact = true;
+    ui.lv_blocked = true;
     return true;
 }
 
@@ -3029,7 +3033,9 @@ void ui_render(const AppState *state, const LocalSettings *local,
     if (rebuild && !ui_prepare_display_rebuild()) return;
     bool alarm_started = state->alarm_active && ui.view != ALARM;
     if (alarm_started) close_certificate_status(false);
-    if (alarm_started && ui.reset_stage && !reset_abandon()) return;
+    /* A due reminder can replace the boot notice within the ALARM view. */
+    if (ui.reset_stage && state->alarm_active &&
+        (alarm_started || state->start_reason != START_BOOT) && !reset_abandon()) return;
     bool round_changed = ui.have_state && ui.state.alarm_active && state->alarm_active &&
                          !same_round(ui.state.round, state->round);
     /* Mesh can apply a confirmation before this render. Compare the accepted

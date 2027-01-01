@@ -85,7 +85,8 @@ static unsigned fake_reconnect_calls;
 bool katmed_mesh_schedule_reconnect(void){++fake_reconnect_calls;return true;}
 static AppEvent fake_shared_event;
 static uint32_t fake_random_counter=UINT32_C(0x12345678);
-static bool reset_marker;
+static bool reset_marker, fail_reset_marker_cancel;
+static unsigned reset_marker_cancel_calls;
 static uint8_t applied_brightness;
 static unsigned brightness_calls;
 static bool fail_brightness;
@@ -167,7 +168,13 @@ void esp_fill_random(void *out,size_t length)
     for (size_t i=0;i<length;i++) bytes[i]=(unsigned char)(i+1);
 }
 bool katmed_reset_idf_prepare(void) { reset_marker=true; return true; }
-bool katmed_reset_idf_cancel_preparation(void) { reset_marker=false; return true; }
+bool katmed_reset_idf_cancel_preparation(void)
+{
+    ++reset_marker_cancel_calls;
+    if (fail_reset_marker_cancel) return false;
+    reset_marker=false;
+    return true;
+}
 bool katmed_reset_idf_take_preparation(bool *prepared)
 {
     *prepared=reset_marker;
@@ -2987,6 +2994,9 @@ int main(int argc, char **argv)
     assert(!reset_expired_locked(&runtime,armed_at+90000));
     assert(reset_expired_locked(&runtime,armed_at+90001));
     assert(katmed_runtime_reset_confirm(&runtime,"stale",5)==1 && !runtime.reset_requested);
+    fail_reset_marker_cancel=true;
+    assert(!katmed_runtime_reset_cancel(&runtime) && reset_marker && runtime.reset_prepared);
+    fail_reset_marker_cancel=false;
     assert(katmed_runtime_reset_cancel(&runtime) && !reset_marker);
     assert(katmed_reset_idf_take_preparation(&runtime.reset_warning_ready) &&
            !runtime.reset_warning_ready);
@@ -3012,6 +3022,19 @@ int main(int argc, char **argv)
     assert(web_reset_status(&runtime)==KATMED_WEB_RESET_IDLE);
     assert(!runtime.reset_requested && !runtime.reset_active);
     assert(!katmed_runtime_reset_prepare(&runtime,reset_token,sizeof(reset_token),&reset_length));
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    memset(&runtime,0,sizeof(runtime));
+    assert(katmed_reset_idf_take_preparation(&runtime.reset_warning_ready) &&
+           runtime.reset_warning_ready && !reset_marker);
+    assert(katmed_runtime_reset_prepare(&runtime,reset_token,sizeof(reset_token),&reset_length));
+    const unsigned marker_cancels=reset_marker_cancel_calls;
+    fail_reset_marker_cancel=true;
+    /* This is the same callback that ui_render uses to make room for a due alarm. */
+    assert(katmed_runtime_reset_cancel(&runtime) && "the consumed marker cannot block closing the warning");
+    assert(reset_marker_cancel_calls==marker_cancels && !runtime.reset_warning_ready && !reset_marker);
+    assert(katmed_runtime_reset_confirm(&runtime,reset_token,reset_length)==1 && !runtime.reset_requested);
+    fail_reset_marker_cancel=false;
+
     assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
     memset(&runtime,0,sizeof(runtime));
     assert(katmed_reset_idf_take_preparation(&runtime.reset_warning_ready) &&

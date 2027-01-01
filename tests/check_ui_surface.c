@@ -3761,6 +3761,29 @@ int main(int argc, char **argv)
     lv_obj_send_event(no, LV_EVENT_CLICKED, NULL);
     assert(host.reset_confirms == 1 && !host.reset_warning);
 
+    /* A real dose reminder can replace the boot notice without leaving ALARM. */
+    ui_touch_sample(false, host.width / 2, host.height / 2, true, clock.monotonic_ms);
+    const int before_reset_alarm = host.submit_calls;
+    host.reset_marker = true;
+    reset_simulate_hardware_boot(&host, true);
+    ui_reset_show_warning();
+    yes = lv_obj_get_parent(find_label(screen, "Ja, zurücksetzen"));
+    lv_obj_send_event(yes, LV_EVENT_PRESSED, NULL);
+    assert(ui_current_view() == ALARM && host.reset_warning && host.reset_confirmation.valid);
+    state.start_reason = START_CONFIRMATION;
+    clock.monotonic_ms += 1000;
+    ui_render(&state, &local, ui_current_view(), &clock);
+    assert(!find_label(screen, "Ja, zurücksetzen") && "a due alarm must dismiss the boot reset warning");
+    assert(ui_current_view() == ALARM && !host.reset_warning && !host.reset_confirmation.valid);
+    assert(host.reset_confirms == 1);
+    ui_touch_sample(true, host.width / 2, host.height / 2, true, clock.monotonic_ms + 25);
+    ui_touch_sample(false, host.width / 2, host.height / 2, true, clock.monotonic_ms + 85);
+    assert(host.submit_calls == before_reset_alarm && "a held reset contact cannot confirm the alarm");
+    ui_touch_sample(true, host.width / 2, host.height / 2, true, clock.monotonic_ms + 110);
+    ui_touch_sample(false, host.width / 2, host.height / 2, true, clock.monotonic_ms + 170);
+    assert(host.submit_calls == before_reset_alarm + 1 && host.last_request.kind == UI_REQUEST_CONFIRM);
+    puts("A due alarm replaces the boot reset warning and requires a fresh touch");
+
     /* Real LVGL glyph lookup and framebuffer snapshots for non-Latin copy. */
     lv_font_glyph_dsc_t glyph = {0};
     const uint32_t codepoint[] = {0x0627, 0x0651, 0xfe8d, 0x6307, 0x7d0b, 0x7eb9, 0x836f, 0x85ac,

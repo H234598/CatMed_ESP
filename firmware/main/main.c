@@ -207,8 +207,11 @@ static bool katmed_runtime_reset_arm(void *context,bool from_web)
 
 static bool reset_cancel_locked(Runtime *rt)
 {
+    /* Boot already erased the one-use marker before opening this warning.
+     * Its remaining authority lives in RAM and can be revoked without NVS. */
+    const bool warning_only=rt->reset_warning_ready && !rt->reset_prepared;
     const bool ok=!rt->reset_requested && !rt->reset_active &&
-        katmed_reset_idf_cancel_preparation();
+        (warning_only || katmed_reset_idf_cancel_preparation());
     if (ok) {
         rt->reset_prepared=false;
         rt->reset_warning_ready=false;
