@@ -48,7 +48,7 @@
     return `${date} ${time}${zone ? ` ${zone}` : ""}`;
   }
 
-  function applyLocale(language) {
+  function applyLocale(language, previous = state.language) {
     if (!Object.hasOwn(catalog.values, language)) language = "en";
     const localeChanged = language !== state.language;
     state.language = language;
@@ -59,7 +59,8 @@
     for (const [element, attr, key] of originalAttrs)
       element.setAttribute(attr, tr(key));
     document.title = tr(originalTitle);
-    if ($("language-select")) $("language-select").value = language;
+    const select = $("language-select");
+    if (!select.value || select.value === previous) select.value = language;
     if (setupRevision !== null)
       $("runtime-setup-state").textContent = setupConfigured ?
         tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") :
@@ -998,30 +999,22 @@
   $("language-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const previous = state.language;
+    const language = $("language-select").value;
     setBusy(form, true);
-    let response;
+    let saved = false;
     try {
-      response = await api("/api/language", "PUT",
-                           {language: $("language-select").value});
-      if (!response || typeof response.language !== "string")
-        throw new Error("Invalid language response");
-    } catch (error) {
-      applyLocale(previous);
-      await handleFailure(error);
-      setBusy(form, false);
-      return;
-    }
-    applyLocale(response.language);
-    if (state.config) renderConfigPreservingDrafts(state.config);
-    try {
+      const response = await api("/api/language", "PUT", {language});
+      if (typeof response?.language !== "string") throw new Error("Invalid language response");
+      saved = true;
+      applyLocale(response.language, language);
+      if (state.config) renderConfigPreservingDrafts(state.config);
       await Promise.all([loadWifi(), loadImages(), loadCatalog()]);
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
-      if (error.status === 401) await handleFailure(error);
+      if (!saved) applyLocale(state.language, language);
+      if (!saved || error.status === 401) await handleFailure(error);
       else notice(`${tr("Einstellung gespeichert.")} ${tr("Status unbekannt.")}`, true);
-    }
-    finally { setBusy(form, false); }
+    } finally { setBusy(form, false); }
   });
   $("advanced-back").addEventListener("click", () => closeAdvanced());
   window.addEventListener("popstate", (event) => {

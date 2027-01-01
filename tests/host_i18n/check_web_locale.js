@@ -35,7 +35,7 @@ function element(id) {
       this.listeners ||= {};
       this.listeners[type] = callback;
     }, querySelector() { return null; }, querySelectorAll() { return []; },
-    append() {}, replaceChildren() {}, reset() {}, close() {}, showModal() {},
+    focus() {}, append() {}, replaceChildren() {}, reset() {}, close() {}, showModal() {},
   });
   return elements.get(id);
 }
@@ -61,6 +61,7 @@ const document = {
 const setupReplies = [];
 let languageReply = null;
 let languagePutStatus = 200;
+let languageHold = null;
 let serverIdentityState = "legacy";
 let serverIdentityError = null;
 let serverAnchorRequests = 0;
@@ -94,9 +95,12 @@ const context = { window, document, NodeFilter: { SHOW_TEXT: 4 },
       assert.ok(reply, "unexpected runtime-setup request");
       return jsonResponse(200, reply);
     }
-    if (url === "/api/language" && options.method === "PUT")
-      return jsonResponse(languagePutStatus,
-        languagePutStatus === 200 ? {language: languageReply} : {error: "commit_unknown"});
+    if (url === "/api/language") {
+      await languageHold;
+      const status = options.method === "PUT" ? languagePutStatus : 200;
+      return jsonResponse(status,
+        status === 200 ? {language: languageReply} : {error: "commit_unknown"});
+    }
     if (url === "/api/wifi")
       return jsonResponse(503, {error: "wifi_unavailable"});
     if (url === "/api/acme-identifier" || url === "/api/client-cert" ||
@@ -106,7 +110,7 @@ const context = { window, document, NodeFilter: { SHOW_TEXT: 4 },
   } };
 vm.runInNewContext(fs.readFileSync(path.join(ui, "i18n.js"), "utf8"), context);
 const app = fs.readFileSync(path.join(ui, "app.js"), "utf8")
-  .replace("function applyLocale(language) {", "window.__applyLocale = applyLocale; function applyLocale(language) {")
+  .replace("function applyLocale(", "window.__applyLocale = applyLocale; function applyLocale(")
   .replace("function resetPreview() {", "window.__resetPreview = resetPreview; function resetPreview() {")
   .replace("async function applyBootstrap(bootstrap) {", "window.__applyBootstrap = applyBootstrap; async function applyBootstrap(bootstrap) {")
   .replace("function renderConfig(config) {", "window.__renderConfig = renderConfig; function renderConfig(config) {")
@@ -166,6 +170,44 @@ assert.equal(nodes[0].nodeValue, " Einstellungen ");
 assert.equal(nodes[1].nodeValue, "My own alarm text");
 
 (async () => {
+  const languageSelect = element("language-select");
+  const languageForm = element("language-form");
+  window.__applyLocale("en");
+  let reply;
+  languageHold = new Promise((resolve) => { reply = resolve; });
+  languageReply = "de";
+  element("open-advanced").listeners.click();
+  languageSelect.value = "fr";
+  reply();
+  await new Promise(setImmediate);
+  assert.equal(document.documentElement.lang, "de", "the read applies the stored language");
+  assert.equal(languageSelect.value, "fr", "opening settings must retain the newer draft");
+
+  for (const status of [200, 503]) {
+    languagePutStatus = status;
+    languageReply = "fr";
+    languageSelect.value = "fr";
+    languageHold = new Promise((resolve) => { reply = resolve; });
+    const pending = languageForm.listeners.submit({preventDefault() {}, currentTarget: languageForm});
+    languageSelect.value = "ja";
+    reply();
+    await pending;
+    assert.equal(document.documentElement.lang, "fr", "the confirmed locale remains active");
+    assert.equal(languageSelect.value, "ja", "the completed save must retain a newer draft");
+  }
+  languageHold = new Promise((resolve) => { reply = resolve; });
+  languageReply = "nl";
+  element("open-advanced").listeners.click();
+  languageSelect.value = "ja";
+  const failedSave = languageForm.listeners.submit({preventDefault() {}, currentTarget: languageForm});
+  reply();
+  await failedSave;
+  assert.equal(document.documentElement.lang, "nl", "a failed write must retain a confirmed read");
+  assert.equal(languageSelect.value, "nl", "the unchanged submitted input reverts to the confirmed locale");
+  languageHold = null;
+  languagePutStatus = 200;
+  console.log("Language settings retain a newer selection during reads and writes: OK");
+
   // Use the registered browser controls and real catalog for each state and locale.
   const identityStates = {
     legacy: "Bisherige Serveridentität aktiv.",
