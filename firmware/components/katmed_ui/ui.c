@@ -109,6 +109,7 @@ typedef struct {
     size_t reset_token_length;
     ManualClockPrompt manual_clock_prompt;
     bool clock_prompt_from_background;
+    bool system_time_save_pending;
     bool shared_pending;
     int8_t shared_result_status; /* 0 unknown, 1 accepted, -1 rejected. */
     ManualTimePreview preview;
@@ -540,7 +541,9 @@ static UiSubmitResult request_action(const UiRequest *request)
         ui.shared_pending = true;
         ui.shared_result_status = 0;
     }
-    if ((result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) && ui.keypad) {
+    if (result == UI_SUBMIT_QUEUED && request->kind == UI_REQUEST_SET_SYSTEM_TIME && ui.keypad) {
+        ui.system_time_save_pending = true;
+    } else if ((result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) && ui.keypad) {
         cancel_edit(NULL);
         if (ui.feedback) lv_obj_move_foreground(ui.feedback);
     }
@@ -563,6 +566,10 @@ void ui_deferred_result(const UiRequest *request,UiSubmitResult result)
     if(result==UI_SUBMIT_STALE)ui.preview_valid=false;
     if((result==UI_SUBMIT_COMMITTED || result==UI_SUBMIT_DISMISSED) && ui.services.read_model)
         ui.services.read_model(ui.services.context,&ui.state,&ui.local,&ui.clock);
+    if (request->kind == UI_REQUEST_SET_SYSTEM_TIME && ui.system_time_save_pending) {
+        ui.system_time_save_pending = false;
+        if (result == UI_SUBMIT_COMMITTED) cancel_edit(NULL);
+    }
     if(request->kind==UI_REQUEST_SET_BRIGHTNESS && ui.brightness_pending){
         ui.brightness_pending=false;
         if(ui.brightness_slider)lv_obj_remove_state(ui.brightness_slider,LV_STATE_DISABLED);
@@ -802,6 +809,7 @@ static void refresh_entry(void)
 
 static void key_press(lv_event_t *event)
 {
+    if (ui.system_time_save_pending) return;
     lv_obj_t *keys = lv_event_get_target(event);
     uint32_t selected = lv_buttonmatrix_get_selected_button(keys);
     const char *key = lv_buttonmatrix_get_button_text(keys, selected);
@@ -840,6 +848,7 @@ static void key_press(lv_event_t *event)
 static void cancel_edit(lv_event_t *event)
 {
     (void)event;
+    ui.system_time_save_pending = false;
     if (ui.keypad) lv_obj_delete(ui.keypad);
     ui.keypad = NULL;
     ui.entry_label = NULL;
@@ -858,6 +867,7 @@ static void cancel_edit(lv_event_t *event)
 static void save_edit(lv_event_t *event)
 {
     (void)event;
+    if (ui.system_time_save_pending) return;
     if (ui.edit == EDIT_NEXT_TIME) {
         const ManualTimePreview reviewed = ui.preview;
         const bool reviewed_valid = ui.preview_valid;
@@ -2104,6 +2114,7 @@ static void build_screen(int16_t width, int16_t height)
     ui.brightness_slider=ui.brightness_percent=NULL;
     ui.slider_contact=ui.lv_slider_contact=false;
     ui.keypad = NULL;
+    ui.system_time_save_pending = false;
     ui.feedback = NULL;
     ui.morse_layer = NULL;
     ui.morse_color_valid = false;

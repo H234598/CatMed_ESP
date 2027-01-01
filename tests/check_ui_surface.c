@@ -685,6 +685,20 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
         assert(host->submit_calls == 2 && host->last_request.kind == UI_REQUEST_SET_SYSTEM_TIME);
         assert(strcmp(host->last_request.value.local_datetime, "2026-10-23T14:25") == 0);
         assert_readable_clock_label(screen, "Änderung vorgemerkt");
+        /* Queuing is not a successful save. Keep the date editable on failure. */
+        assert_readable_clock_label(screen, "YYYYMMDDHHMM Berlin");
+        assert(gated_pointer_tap(display, pointer, save));
+        type_clock_digits(display, pointer, "<");
+        assert(host->submit_calls == 2);
+        assert_readable_clock_label(screen, "2026-10-23T14:25");
+        ui_deferred_result(&host->last_request, UI_SUBMIT_REJECTED);
+        assert_readable_clock_label(screen, "Änderung abgelehnt");
+        assert_readable_clock_label(screen, "2026-10-23T14:25");
+        type_clock_digits(display, pointer, "<6");
+        assert_readable_clock_label(screen, "2026-10-23T14:26");
+        assert(gated_pointer_tap(display, pointer, save));
+        assert(host->submit_calls == 3 && host->last_request.kind == UI_REQUEST_SET_SYSTEM_TIME);
+        assert(strcmp(host->last_request.value.local_datetime, "2026-10-23T14:26") == 0);
         host->manual_clock_required = false;
         ui_deferred_result(&host->last_request, UI_SUBMIT_COMMITTED);
         assert_readable_clock_label(screen, "Gespeichert");
@@ -705,7 +719,7 @@ static void check_offline_clock(lv_display_t *display, Host *host, const char *a
     assert(!find_label(screen, "Einstellungen"));
     assert(!find_label(screen, "Datum und Uhrzeit"));
     assert(ui_current_view() == BACKGROUND);
-    assert(host->submit_calls == (saving ? 2 : 1));
+    assert(host->submit_calls == (saving ? 3 : 1));
 
     /* The same editor opened explicitly must restore its Settings caller. */
     if (strcmp(action, "cancel") == 0) {
