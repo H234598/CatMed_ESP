@@ -178,12 +178,13 @@ UI_PREFIX = r'''
 #define LV_STATE_DISABLED 1
 #include "katmed_ui.h"
 typedef struct {uintptr_t data;} lv_event_t;
-static struct {struct {void *context;UiSubmitResult (*submit)(void*,const UiRequest*);bool (*read_model)(void*,AppState*,LocalSettings*,ClockSample*);} services;AppState state;LocalSettings local;ClockSample clock;bool brightness_pending,confirmed_round,morse_alarm_paused,morse_alarm_confirmed,shared_pending,preview_valid;AlarmRoundId confirmed_id;int shared_result_status;void *brightness_slider,*style_title;int pending_style;} ui;
+static struct {struct {void *context;UiSubmitResult (*submit)(void*,const UiRequest*);bool (*read_model)(void*,AppState*,LocalSettings*,ClockSample*);} services;AppState state;LocalSettings local;ClockSample clock;bool brightness_pending,confirmed_round,morse_alarm_paused,morse_alarm_confirmed,shared_pending,preview_valid,system_time_save_pending;AlarmRoundId confirmed_id;int shared_result_status;void *brightness_slider,*style_title;int pending_style;} ui;
 static UiRequest captured;
 static unsigned calls,reads;static UiSubmitResult result=UI_SUBMIT_QUEUED;static const char *feedback;
 static void *lv_event_get_user_data(lv_event_t *e){return (void*)e->data;}
 static const char *result_text(UiSubmitResult r){return r==UI_SUBMIT_QUEUED?"queued":r==UI_SUBMIT_COMMITTED?"committed":"unavailable";}
 static void show_feedback(const char *s){feedback=s;}
+static void cancel_edit(lv_event_t *e){(void)e;assert(false);}
 static void lv_obj_remove_state(void *x,int state){(void)x;(void)state;}
 static void sync_brightness_slider(void){}
 static unsigned style_closes;static const char *style_message;
