@@ -3,6 +3,13 @@
 #include <cstdio>
 using katmed::Interaction;
 using katmed::InteractionMessage;
+static InteractionMessage through_wire(const InteractionMessage &message){
+ uint8_t bytes[256];
+ const unsigned n=katmed::interaction_encode(message,bytes);
+ InteractionMessage parsed;
+ assert(n<=sizeof(bytes)&&katmed::interaction_decode(bytes,n,parsed));
+ return parsed;
+}
 struct Mesh {
  Interaction root,a,b;uint64_t now=1;bool deliver_b=true;
  bool delay_a_grant=false;
@@ -11,11 +18,10 @@ struct Mesh {
  void step(){
   root.bind(11,11,1,true,true,now);a.bind(22,11,1,false,true,now);b.bind(33,11,1,false,true,now);
   uint64_t dest;InteractionMessage m;
-  if(a.transmit(now,dest,m)){assert(dest==11);assert(root.receive(22,m,now));}
-  if(b.transmit(now,dest,m)){assert(dest==11);assert(root.receive(33,m,now));}
+  if(a.transmit(now,dest,m)){assert(dest==11);assert(root.receive(22,through_wire(m),now));}
+  if(b.transmit(now,dest,m)){assert(dest==11);assert(root.receive(33,through_wire(m),now));}
   if(root.transmit(now,dest,m)){
-   uint8_t bytes[256];unsigned n=katmed::interaction_encode(m,bytes);InteractionMessage parsed;
-   assert(n<=256&&katmed::interaction_decode(bytes,n,parsed));
+   const auto parsed=through_wire(m);
    if(dest==22){
     if(delay_a_grant&&parsed.owner==22&&!delayed_a_grant.query)delayed_a_grant=parsed;
     else assert(a.receive(11,parsed,now));
@@ -176,6 +182,58 @@ int main(){
   Mesh m;m.grant();assert(m.input(m.a,KATMED_INTERACTION_UP,1));m.tick(400);
   for(unsigned k=2;k<=6;++k){assert(m.input(m.a,KATMED_INTERACTION_DOWN,k));m.tick(180);assert(m.input(m.a,KATMED_INTERACTION_UP,k));m.tick(2000);assert(!m.status(m.a).overflow&&!m.status(m.root).overflow);}
  }
+ {
+  Mesh m;
+  m.grant();
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  m.tick(180);
+  for(unsigned contact=2;contact<=7;++contact){
+   assert(m.input(m.a,KATMED_INTERACTION_DOWN,contact));
+   m.tick(180);
+   assert(m.status(m.root).receive_white&&m.status(m.b).receive_white);
+   assert(m.input(m.a,KATMED_INTERACTION_UP,contact));
+   m.tick(180);
+   assert(!m.status(m.root).receive_white&&!m.status(m.b).receive_white);
+   assert(!m.status(m.a).overflow&&!m.status(m.root).overflow&&!m.status(m.b).overflow);
+  }
+ }
+ {
+  Mesh m;
+  m.grant();
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  m.tick(300);
+  m.deliver_b=false;
+  assert(m.input(m.a,KATMED_INTERACTION_DOWN,2));
+  m.tick(180);
+  assert(m.status(m.root).receive_white&&!m.status(m.b).receive_white);
+  assert(m.input(m.a,KATMED_INTERACTION_UP,2));
+  m.tick(100);
+  m.deliver_b=true;
+  m.tick(800);
+  auto b=m.status(m.b);
+  assert(b.impulse_count==1&&b.impulses[0].impulse_id==2);
+  KatmedInteractionInput consumed{};
+  consumed.kind=KATMED_INTERACTION_CONSUME_IMPULSE;
+  consumed.grant_id=b.grant_id;
+  consumed.impulse_id=2;
+  assert(m.b.input(consumed,m.now));
+  m.tick(200);
+  assert(!m.status(m.b).impulse_count&&!m.status(m.b).overflow);
+ }
+ {
+  Mesh m;
+  m.grant();
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  m.tick(100);
+  for(unsigned contact=2;contact<=8;++contact){
+   assert(m.input(m.a,KATMED_INTERACTION_DOWN,contact));
+   m.tick(100);
+   assert(m.input(m.a,KATMED_INTERACTION_UP,contact));
+   m.tick(100);
+   assert(!m.status(m.a).overflow&&!m.status(m.root).overflow&&!m.status(m.b).overflow);
+  }
+ }
+ std::puts("Morse buffers: confirmed 180ms and 100ms contacts, replay after missed reply, no false overflow");
  {
   Mesh m;m.grant();assert(m.input(m.a,KATMED_INTERACTION_UP,1));m.tick(1100);
   for(unsigned k=2;k<=6;++k){assert(m.input(m.a,KATMED_INTERACTION_DOWN,k));m.now+=10;assert(m.input(m.a,KATMED_INTERACTION_UP,k));m.now+=10;}
