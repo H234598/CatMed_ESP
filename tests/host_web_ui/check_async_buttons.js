@@ -302,7 +302,39 @@ async function checkCatalogRefreshDuringPagination() {
   assert.equal(button.disabled, false);
   assert.equal(window.__testState.catalogOffset, 2);
   assert.equal(replies.length, 0);
-  console.log("Catalog refresh invalidates the old pagination offset: OK");
+
+  const delayedAppend = new Promise(resolve => { release = resolve; });
+  replies.push({status: 200, body: page(2, [2, 3]), hold: delayedAppend},
+    {status: 503, body: {error: "catalog_unavailable"}});
+  const oldPage = invoke(button.id);
+  const failedRefresh = assert.rejects(window.__loadCatalog(), error => error.status === 503);
+  release();
+  await Promise.all([oldPage, failedRefresh]);
+  assert.equal(window.__testState.catalogOffset, 2);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+
+  const delayedFailure = new Promise(resolve => { release = resolve; });
+  replies.push({status: 503, body: {error: "catalog_unavailable"}, hold: delayedFailure},
+    {status: 200, body: page(0, [0, 1])});
+  const superseded = window.__loadCatalog();
+  const current = window.__loadCatalog();
+  release();
+  await Promise.all([superseded, current]);
+  assert.equal(window.__testState.catalogOffset, 2);
+
+  const delayedSession = new Promise(resolve => { release = resolve; });
+  replies.push({status: 200, body: page(0, [0]), hold: delayedSession});
+  const previousSession = window.__testState.bootstrap;
+  const obsoleteSession = window.__loadCatalog();
+  window.__testState.bootstrap = null;
+  release();
+  await obsoleteSession;
+  assert.equal(window.__testState.catalogOffset, 2);
+  assert.equal(button.disabled, false);
+  window.__testState.bootstrap = previousSession;
+  assert.equal(replies.length, 0);
+  console.log("Catalog refresh discards superseded pages, errors and session replies: OK");
 }
 
 async function checkConcurrentImageRefresh() {
@@ -1280,6 +1312,7 @@ async function checkRuntimeSetupActions(first) {
   await checkImageUpload();
   await checkImageWriteRefresh();
   await checkConcurrentImageRefresh();
+  await checkCatalogRefreshDuringPagination();
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
   console.log("async buttons, Advanced scroll restore and physical reset web flow: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

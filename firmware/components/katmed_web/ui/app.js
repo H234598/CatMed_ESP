@@ -602,16 +602,23 @@
     $("catalog-more").hidden = state.catalogOffset >= page.catalog_count;
   }
 
-  let catalogLoads = 0;
+  let catalogLoad = 0;
   async function loadCatalog(append = false) {
-    if (append && catalogLoads) return;
     const button = $("catalog-more");
+    if (append && button.disabled) return;
+    const load = ++catalogLoad;
+    const bootstrap = state.bootstrap;
+    const isCurrent = () => load === catalogLoad && bootstrap === state.bootstrap;
     button.disabled = true;
-    ++catalogLoads;
     try {
       const offset = append ? state.catalogOffset : 0;
-      renderCatalog(await api(`/api/catalog/images?offset=${offset}`), append);
-    } finally { button.disabled = --catalogLoads > 0; }
+      const page = await api(`/api/catalog/images?offset=${offset}`);
+      if (isCurrent()) renderCatalog(page, append);
+    } catch (error) {
+      if (isCurrent()) throw error;
+    } finally {
+      if (load === catalogLoad) button.disabled = false;
+    }
   }
 
   async function applyBootstrap(bootstrap) {
