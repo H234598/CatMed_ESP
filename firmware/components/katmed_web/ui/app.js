@@ -61,10 +61,7 @@
     document.title = tr(originalTitle);
     const select = $("language-select");
     if (!select.value || select.value === previous) select.value = language;
-    if (setupRevision !== null)
-      $("runtime-setup-state").textContent = setupConfigured ?
-        tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") :
-        tr("Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.");
+    if (setupRevision !== null) renderSetupState();
     if (serverIdentityKey !== null)
       $("server-identity-state").textContent = tr(serverIdentityKey);
     if (localeChanged) resetPreview();
@@ -77,7 +74,6 @@
     applyLocale(response.language);
   }
   const views = ["setup-view", "login-view", "private-view"];
-  const fields = ["medication_hours", "image_hours", "next_due_hhmm", "clock_style", "orientation", "rotation", "brightness", "night_enabled", "night_start", "night_end", "system_datetime"];
   const controls = {
     medication_hours: "medication-hours", image_hours: "image-hours",
     next_due_hhmm: "due-time", clock_style: "clock-style",
@@ -85,6 +81,7 @@
     night_enabled:"night-enabled", night_start:"night-start", night_end:"night-end",
     system_datetime:"system-datetime"
   };
+  const fields = Object.keys(controls);
   let advancedTouchStart = null;
   let resetPoll = 0;
   let resetPending = false, resetLeaving = false, resetCsrf = null;
@@ -159,8 +156,7 @@
     return tr("Anfrage fehlgeschlagen. Bitte erneut versuchen.");
   }
 
-  // The HTTPS server admits one client session. Keep API bursts bounded through
-  // JSON consumption; rejection must not prevent independent callers running.
+  // Serialize HTTPS requests through JSON consumption, even after rejection.
   let apiTail = null;
   function api(path, method = "GET", body = null) {
     const request = apiTail ? apiTail.then(() => apiRequest(path, method, body)) :
@@ -202,7 +198,7 @@
 
   function validConfig(config) {
     if (!config || typeof config.revision !== "string" || !config.revision) return false;
-    if (!fields.every((field) => Object.prototype.hasOwnProperty.call(config, field))) return false;
+    if (!fields.every(field => Object.hasOwn(config, field))) return false;
     if (typeof config.medication_hours !== "string" || typeof config.image_hours !== "string") return false;
     if (config.system_datetime !== null && (typeof config.system_datetime !== "string" ||
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(config.system_datetime))) return false;
@@ -285,6 +281,12 @@
     $("runtime-setup-refresh").disabled = busy;
   }
 
+  function renderSetupState() {
+    $("runtime-setup-state").textContent = setupConfigured ?
+      tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") :
+      tr("Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.");
+  }
+
   async function loadRuntimeEinrichtung() {
     const bootstrap = state.bootstrap;
     const value = await api("/api/runtime-setup");
@@ -297,7 +299,7 @@
     $("network-mode").value = String(value.mode);
     $("runtime-time-source").value = value.time_source;
     $("group-action").value = value.configured ? "0" : "1";
-    $("runtime-setup-state").textContent = value.configured ? tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") : tr("Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.");
+    renderSetupState();
     $("runtime-setup-active").hidden = !value.setup_open;
     $("runtime-setup-exit").hidden = !value.setup_open;
     $("runtime-setup-refresh").hidden = true;
@@ -338,7 +340,9 @@
   let acmeIdentifier = null;
   const acmeInput = $("acme-identifier");
   async function loadAcmeIdentifier(draft = acmeInput.value) {
+    const bootstrap = state.bootstrap;
     const value = await api("/api/acme-identifier");
+    if (state.bootstrap !== bootstrap) return;
     if (!value || typeof value.identifier !== "string" || value.identifier.length > 253)
       throw new Error("Invalid identifier response");
     acmeIdentifier = value.identifier;
@@ -383,11 +387,15 @@
   }
 
   async function loadCertificate() {
-    renderCertificate(await api("/api/client-cert"));
+    const bootstrap = state.bootstrap;
+    const certificate = await api("/api/client-cert");
+    if (state.bootstrap === bootstrap) renderCertificate(certificate);
   }
 
   async function loadServerIdentity() {
+    const bootstrap = state.bootstrap;
     const result = await api("/api/server-identity");
+    if (state.bootstrap !== bootstrap) return;
     const labels = {
       legacy: "Bisherige Serveridentität aktiv.",
       pending: "Übernahme ausstehend; die Verbindung kann kurz unterbrochen werden.",
@@ -402,7 +410,9 @@
 
   let wifiWriting = false;
   async function loadWifi() {
+    const bootstrap = state.bootstrap;
     const wifi = await api("/api/wifi");
+    if (state.bootstrap !== bootstrap) return;
     if (!wifi || typeof wifi.configured !== "boolean" ||
         typeof wifi.recovery_available !== "boolean" ||
         !Number.isSafeInteger(wifi.profile_limit) || wifi.profile_limit < 0 ||
@@ -546,6 +556,8 @@
   let imageListLoad = 0;
   async function loadImages() {
     const load = ++imageListLoad;
+    const bootstrap = state.bootstrap;
+    const isCurrent = () => load === imageListLoad && state.bootstrap === bootstrap;
     const images = new Map();
     let count;
     let generation;
@@ -553,7 +565,7 @@
     try {
       do {
         page = await api(`/api/images?offset=${images.size}`);
-        if (load !== imageListLoad) return;
+        if (!isCurrent()) return;
         validateImagePage(page);
         count ??= page.image_count;
         generation ??= page.generation;
@@ -566,7 +578,7 @@
       } while (page.next_offset);
       renderImages(page, images.values());
     } catch (error) {
-      if (load === imageListLoad) throw error;
+      if (isCurrent()) throw error;
     }
   }
 
@@ -657,10 +669,11 @@
     const [config, ...details] = await Promise.allSettled([
       loadConfig(), loadAcmeIdentifier(), loadRuntimeEinrichtung(), loadCertificate(),
       loadServerIdentity(), loadWifi(), loadImages().catch(error => {
-        $("media-usage").textContent = tr("Status unbekannt.");
+        if (state.bootstrap === bootstrap) $("media-usage").textContent = tr("Status unbekannt.");
         throw error;
       }), loadCatalog()
     ]);
+    if (state.bootstrap !== bootstrap) return;
     if ([config, ...details].some(result => result.status === "rejected" && result.reason.status === 401)) {
       state.bootstrap = null;
       state.config = null;
@@ -728,7 +741,7 @@
         renderNightCopy(config.night_copy);
       }
       notice(tr("Lokal gespeichert; Mesh-Bestätigungen prüfen"));
-      // Status polling leaves the editor's draft fields and save revision intact.
+      // Polling preserves drafts and the save revision.
       for(let count=0;config.night_copy.active && count<12;++count){
         await new Promise(resolve=>setTimeout(resolve,1000));
         if(!state.config || state.bootstrap!==bootstrap)return;
@@ -884,13 +897,10 @@
       await api("/api/logout", "POST", {});
       state.bootstrap = null;
       state.config = null;
-      // The server has invalidated the session. Do not keep private data
-      // visible if the following bootstrap request cannot complete.
+      // Hide private data even if the next bootstrap request fails.
       show("login-view");
-      $("cert-form").reset();
-      $("cert-remove-form").reset();
-      $("server-anchor-form").reset();
-      $("server-identity-form").reset();
+      for (const id of ["cert-form", "cert-remove-form", "server-anchor-form", "server-identity-form"])
+        $(id).reset();
       await refreshBootstrap();
       notice("Abgemeldet.");
     } catch (error) { await handleFailure(error); }

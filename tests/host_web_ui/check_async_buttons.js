@@ -1504,7 +1504,51 @@ async function checkRuntimeSetupActions(first) {
   assert.deepEqual(scenario.completed.filter(url=>url!=="/api/probe-after-failure").sort(),initialPaths,
     "one failed loader must not poison or discard the independent queued loaders");
   assert.equal(scenario.completed.at(-1),"/api/probe-after-failure");
-  scenario=null;
+  scenario = null;
+
+  // Replace an authenticated view while one of its original responses is held.
+  // A stale private 401 must not lock the newer view, and successful stale
+  // responses must not update its fields while the newer requests are pending.
+  let finishOld, finishNew;
+  const oldResponse = new Promise(resolve => { finishOld = resolve; });
+  const newResponse = new Promise(resolve => { finishNew = resolve; });
+  const olderBootstrap = {setup_required:false,authenticated:true,csrf_token:"older"};
+  const newerBootstrap = {setup_required:false,authenticated:true,csrf_token:"newer"};
+  const firstHydration = Object.keys(bodies).filter(url => url !== "/api/probe-after-failure");
+  for (const url of firstHydration) {
+    if (url === "/api/config") replies.push({status:401,body:{error:"session_expired"},hold:oldResponse});
+    else if (url === "/api/acme-identifier") replies.push({status:200,body:{identifier:"older.invalid"}});
+    else if (url === "/api/client-cert") replies.push({status:200,body:{enrolled:true,subject:"Older certificate"}});
+    else if (url === "/api/server-identity") replies.push({status:200,body:{state:"pending"}});
+    else if (url === "/api/images?offset=0") replies.push({status:200,body:{...bodies[url],used_bytes:100}});
+    else if (url === "/api/wifi") replies.push({status:200,body:{...bodies[url],
+      profiles:[{id:1,ssid:"Old network",priority:1,secured:true}]}});
+    else replies.push({status:200,body:bodies[url]});
+  }
+  for (const url of firstHydration)
+    replies.push({status:200,body:bodies[url],hold:url === "/api/config" ? newResponse : undefined});
+  const acmeIdentifier = element("acme-identifier");
+  acmeIdentifier.value = "";
+  const detailIds = ["cert-state", "server-identity-state", "media-usage"];
+  const detailsBefore = detailIds.map(id => element(id).textContent);
+  const oldHydration = window.__testApplyBootstrap(olderBootstrap);
+  const newHydration = window.__testApplyBootstrap(newerBootstrap);
+  finishOld();
+  await oldHydration;
+  assert.equal(window.__testState.bootstrap,newerBootstrap,
+    "a stale private 401 must not invalidate the newer authenticated view");
+  assert.equal(element("private-view").hidden,false);
+  assert.equal(acmeIdentifier.value,"","the old ACME reply must not populate the new view");
+  assert.equal(window.__testState.wifiProfiles.length,0,"the old WLAN reply must not populate the new view");
+  assert.deepEqual(detailIds.map(id => element(id).textContent),detailsBefore,
+    "the older certificate and image responses must not replace the details");
+  assert.equal(element("save-status").textContent,"Aktuelle Werte werden geladen.");
+  finishNew();
+  await newHydration;
+  assert.equal(window.__testState.config,config);
+  assert.equal(element("save-status").textContent,"Aktuelle Werte geladen.");
+  assert.equal(replies.length,0);
+
   // Execute the ACTUAL registered language submit handler in the real app VM.
   // Minimal synthetic catalog only enables a second locale; translation quality
   // is not the subject of this host regression.
