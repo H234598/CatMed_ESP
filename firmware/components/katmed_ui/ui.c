@@ -2409,7 +2409,7 @@ static void update_interaction(uint64_t now)
     }
     if (ui.rx_authority != ui.interaction.authority_id ||
         ui.rx_generation != ui.interaction.authority_generation ||
-        (ui.rx_until && ui.rx_grant != ui.interaction.grant_id)) {
+        ((ui.rx_until || ui.rx_gap_until) && ui.rx_grant != ui.interaction.grant_id)) {
         ui.rx_until = ui.rx_gap_until = 0;
         ui.rx_authority = ui.interaction.authority_id;
         ui.rx_generation = ui.interaction.authority_generation;

@@ -222,6 +222,21 @@ int main(int argc, char **argv)
     assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
     project(&state, &local, &clock, 4780);
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* A gap separates impulses of one grant, but must not delay a new sender. */
+    const unsigned consumed_before_gap = consumed;
+    interaction.impulse_count = 1;
+    interaction.impulses[0].impulse_id = 2;
+    project(&state, &local, &clock, 4790);
+    assert(consumed == consumed_before_gap);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    interaction.grant_id = 10;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 10,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4800);
+    assert(consumed == consumed_before_gap + 1);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    project(&state, &local, &clock, 4980);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Reception is visible on every other normal page, preserves its view. */
     UiView views[] = {CLOCK, SETTINGS, UI_VIEW_STATUS, UI_VIEW_PLACEHOLDER};
     for (unsigned n = 0; n < 4; ++n) {
