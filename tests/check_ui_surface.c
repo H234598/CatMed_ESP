@@ -3286,7 +3286,29 @@ int main(int argc, char **argv)
     snprintf(name, sizeof(name), "%s_dst_gap_preview", prefix);
     snapshot(&host, dir, name);
     click_label(screen, "Abbrechen");
-    clock.utc_ms = 1791973800000LL;
+
+    /* At midnight, 02:30 remains the regular time but no longer advances to midnight. */
+    clock.utc_ms = 1792015199000LL;
+    ui_render(&state, &local, SETTINGS, &clock);
+    const int before_night_due = host.submit_calls;
+    click_label(screen, "Nächste Fälligkeit HH:MM");
+    click_label(screen, "0");
+    click_label(screen, "2");
+    click_label(screen, "3");
+    click_label(screen, "0");
+    lv_obj_t *night_preview = find_label_prefix(screen, "Wirksam:");
+    assert(night_preview && strstr(lv_label_get_text(night_preview), "00:00"));
+    clock.utc_ms += 1000;
+    clock.monotonic_ms += 1000;
+    ui_render(&state, &local, SETTINGS, &clock);
+    click_label(screen, "Speichern");
+    assert(host.submit_calls == before_night_due &&
+           "an effective time change alone requires renewed confirmation");
+    night_preview = find_label_prefix(screen, "Wirksam:");
+    assert(night_preview && strstr(lv_label_get_text(night_preview), "02:30"));
+    click_label(screen, "Abbrechen");
+
+    clock.utc_ms = 1791973799000LL; /* One second before today's 12:30 in Berlin. */
     ui_render(&state, &local, SETTINGS, &clock);
     const int before_due_edit = host.submit_calls;
     click_label(screen, "Nächste Fälligkeit HH:MM");
@@ -3296,7 +3318,16 @@ int main(int argc, char **argv)
     /* The HHMM keypad inserts its separator after digit entry. */
     click_label(screen, "3");
     click_label(screen, "0");
-    assert(find_label_prefix(screen, "Wirksam:"));
+    lv_obj_t *due_preview = find_label_prefix(screen, "Wirksam:");
+    assert(due_preview && strstr(lv_label_get_text(due_preview), "14.10.2026"));
+    clock.utc_ms += 1000; /* The previously displayed occurrence is now due. */
+    clock.monotonic_ms += 1000;
+    ui_render(&state, &local, SETTINGS, &clock);
+    click_label(screen, "Speichern");
+    assert(host.submit_calls == before_due_edit && "a changed preview requires a second press");
+    assert(find_label(screen, "Vorschau veraltet; erneut prüfen"));
+    due_preview = find_label_prefix(screen, "Wirksam:");
+    assert(due_preview && strstr(lv_label_get_text(due_preview), "15.10.2026"));
     draw();
     snprintf(name, sizeof(name), "%s_hhmm_preview", prefix);
     snapshot(&host, dir, name);
@@ -3306,6 +3337,7 @@ int main(int argc, char **argv)
     assert(host.last_request.value.local_time.minute == 30);
     assert(host.last_request.value.local_time.preview.effective_utc.valid);
     assert(host.submit_calls == before_due_edit + 1);
+    puts("A changed regular or effective due time requires a fresh Save press");
 
     /* Reproject the committed deadline, as Main does after accepting a save. */
     state.deadline.effective_utc = host.last_request.value.local_time.preview.effective_utc;

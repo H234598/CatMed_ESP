@@ -858,6 +858,19 @@ static void cancel_edit(lv_event_t *event)
 static void save_edit(lv_event_t *event)
 {
     (void)event;
+    if (ui.edit == EDIT_NEXT_TIME) {
+        const ManualTimePreview reviewed = ui.preview;
+        const bool reviewed_valid = ui.preview_valid;
+        update_preview();
+        /* A clock change can select a different occurrence while the editor
+         * stays open. Show it and wait for an explicit new confirmation. */
+        if (ui.preview_valid && (!reviewed_valid ||
+            reviewed.regular_utc.ms != ui.preview.regular_utc.ms ||
+            reviewed.effective_utc.ms != ui.preview.effective_utc.ms)) {
+            show_feedback(result_text(UI_SUBMIT_STALE));
+            return;
+        }
+    }
     if (!ui.preview_valid) {
         show_feedback(T("Eingabe ungültig; bitte prüfen"));
         return;
