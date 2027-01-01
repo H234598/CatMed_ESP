@@ -307,8 +307,34 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         await client.KatmedClient(session,'192.0.2.1','synthetic',object()).read()
         self.assertEqual(len(session.calls), 4)
 
+    async def test_forbidden_login_is_a_connection_failure(self):
+        for reason in ('origin', 'setup_required'):
+            with self.subTest(reason=reason):
+                response = Response({'error': reason}, status=403)
+                session = Session([response])
+                with self.assertRaises(client.CannotConnect):
+                    await client.KatmedClient(session, '192.0.2.1', 'synthetic', object()).read()
+                self.assertEqual(len(session.calls), 1)
+                self.assertEqual(response.exits, [client.CannotConnect])
+
+    async def test_forbidden_status_leaves_the_session_available_for_the_next_poll(self):
+        forbidden = Response({'error': 'host'}, status=403)
+        session = Session([Response(LOGIN_WITH_CSRF, cookie='a'*64), forbidden,
+                           Response(sample()), Response({'authenticated': False})])
+        device = client.KatmedClient(session, '192.0.2.1', 'synthetic', object())
+        with self.assertRaises(client.CannotConnect):
+            await device.read()
+        self.assertEqual(forbidden.exits, [client.CannotConnect])
+        self.assertEqual([url.rsplit('/', 1)[1] for _, url, _ in session.calls],
+                         ['login', 'status'])
+        self.assertEqual((await device.read()).device_id, sample()['device_id'])
+        await device.logout()
+        self.assertEqual([url.rsplit('/', 1)[1] for _, url, _ in session.calls],
+                         ['login', 'status', 'status', 'logout'])
+        self.assertEqual(session.calls[-1][2]['headers']['Cookie'], 'katmed_session='+'a'*64)
+
     async def test_unauthorized_stops_after_single_renewal(self):
-        session = Session([Response(LOGIN,cookie='a'*64),Response(status=401),Response(LOGIN,cookie='b'*64),Response(status=403)])
+        session = Session([Response(LOGIN,cookie='a'*64),Response(status=401),Response(LOGIN,cookie='b'*64),Response(status=401)])
         with self.assertRaises(client.InvalidAuth):
             await client.KatmedClient(session,'192.0.2.1','synthetic',object()).read()
         self.assertEqual(len(session.calls),4)
@@ -451,6 +477,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_refresh_transport_and_auth_failures_close_session(self):
         for status, error, message in (
             (503, self.update_failed, "^Device unavailable or unsupported response$"),
+            (403, self.update_failed, "^Device unavailable or unsupported response$"),
             (401, self.ha_exceptions.ConfigEntryAuthFailed, "^Web authentication required$"),
         ):
             with self.subTest(status=status):

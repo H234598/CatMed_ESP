@@ -110,7 +110,8 @@ class KatmedClient:
                 ssl=self._ssl, server_hostname=self._tls_server_name, allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
-                if response.status in (401, 403):
+                # The device uses 403 for Host/Origin checks and unfinished setup.
+                if response.status == 401:
                     raise InvalidAuth
                 if response.status != 200 or response.content_type != "application/json":
                     raise CannotConnect
