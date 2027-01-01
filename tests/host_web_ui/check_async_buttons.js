@@ -650,7 +650,15 @@ async function checkRuntimeSetupActions(first) {
   const form = element("runtime-setup-form");
   const saveButton = element("runtime-setup-save-fixture");
   const exitButton = element("runtime-setup-exit");
-  form.querySelectorAll = selector => selector === "button" ? [saveButton] : [];
+  const inputIds = ["setup-group", "setup-secret", "runtime-ssid", "runtime-password",
+    "runtime-time-source", "runtime-datetime"];
+  const fields = [...inputIds, "network-mode", "group-action"].map(element);
+  form.querySelectorAll = selector => {
+    const tags = selector.split(",").map(tag => tag.trim());
+    return [...(tags.includes("button") ? [saveButton] : []),
+      ...(tags.includes("input") ? inputIds.map(element) : []),
+      ...(tags.includes("select") ? [element("network-mode"), element("group-action")] : [])];
+  };
   const save = () => submit("runtime-setup-form");
   const exit = () => invoke("runtime-setup-exit");
   const stateText = element("runtime-setup-state");
@@ -673,6 +681,7 @@ async function checkRuntimeSetupActions(first) {
   const assertControls = (disabled) => {
     assert.equal(saveButton.disabled, disabled, "Save control availability");
     assert.equal(exitButton.disabled, disabled, "Leave control availability");
+    assert.ok(fields.every(field => field.disabled === disabled), "Runtime Setup field availability");
   };
   const requestsSince = (start) => calls.slice(start).map(({url, options}) =>
     [options.method, url, JSON.parse(options.body).revision]);
@@ -700,7 +709,7 @@ async function checkRuntimeSetupActions(first) {
     replies.push({...(failure || {status:200,body:action.response}), hold},
       {status: 409, body: {error: "conflict"}}, {status: 409, body: {error: "conflict"}});
     const pending = action.run();
-    const controlsWhilePending = [saveButton.disabled, exitButton.disabled];
+    const controlsWhilePending = [saveButton, exitButton, ...fields].every(control => control.disabled);
     const overlap = action.other();
     const duplicate = action.run();
     assert.deepEqual(requestsSince(start), expected, "only the first fetch may start while held");
@@ -708,7 +717,7 @@ async function checkRuntimeSetupActions(first) {
     release();
     await Promise.all([pending, overlap, duplicate]);
     assert.deepEqual(requestsSince(start), expected, `${first} overlap/duplicate queued a stale request`);
-    assert.deepEqual(controlsWhilePending, [true, true], "both controls disabled while waiting");
+    assert.ok(controlsWhilePending, "Runtime Setup fields and controls remain disabled while waiting");
     assert.equal(replies.splice(0).length, 2, "conflict replies must stay unused");
     assertControls(true);
     assert.equal(element("runtime-setup-refresh").hidden,!fails);
@@ -722,9 +731,15 @@ async function checkRuntimeSetupActions(first) {
       await exit();
       assert.equal(calls.length,afterFailure,"an unconfirmed setup mutation blocks both write actions until readback");
       assert.equal(replies.splice(0).length,2,"neither stale write was sent");
-      replies.push({status: 200, body: {configured: true,mode: 2,setup_open: true,
+      let finishRead;
+      const readHold = new Promise(resolve => { finishRead = resolve; });
+      replies.push({status: 200, hold: readHold, body: {configured: true,mode: 2,setup_open: true,
         clock_required: false,revision:"synthetic-runtime-r2",time_source:""}});
-      await invoke("runtime-setup-refresh");
+      const reading = invoke("runtime-setup-refresh");
+      const fieldsDisabled = fields.every(field => field.disabled);
+      finishRead();
+      await reading;
+      assert.ok(fieldsDisabled, "a pending read must not allow edits that its reply could overwrite");
       assert.deepEqual(calls.slice(afterFailure).map(({url,options})=>[url,options.method]),
         [["/api/runtime-setup","GET"]],"refresh only reads the current state");
       assertControls(false);
@@ -765,7 +780,7 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(element("setup-secret").value,"","group input is cleared when authentication is lost");
   assert.equal(element("runtime-password").value,"","Wi-Fi input is cleared when authentication is lost");
   assert.equal(replies.length, 0);
-  console.log(`runtime setup ${first}: mutual exclusion, validation, uncertainty readback and success PASS`);
+  console.log(`runtime setup ${first}: field availability, mutual exclusion, validation and uncertainty readback PASS`);
 }
 
 (async () => {

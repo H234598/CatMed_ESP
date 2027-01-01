@@ -138,8 +138,8 @@
     $("device-info").textContent = trf("Gerät: {0}", name);
   }
 
-  function setBusy(form, busy) {
-    for (const button of form.querySelectorAll("button")) button.disabled = busy;
+  function setBusy(form, busy, selector = "button") {
+    for (const control of form.querySelectorAll(selector)) control.disabled = busy;
   }
 
   function errorText(error) {
@@ -280,7 +280,7 @@
   function setRuntimeSetupBusy(busy) {
     setupPending = busy;
     const unavailable = busy || !setupRevision;
-    setBusy($("runtime-setup-form"), unavailable);
+    setBusy($("runtime-setup-form"), unavailable, "button, input, select");
     $("runtime-setup-exit").disabled = unavailable;
     $("runtime-setup-refresh").disabled = busy;
   }
@@ -453,7 +453,7 @@
   function updateWifiActions() {
     const form = $("wifi-profile-form");
     const save = $("wifi-profile-save");
-    for (const input of form.querySelectorAll("input")) input.disabled = wifiWriting;
+    setBusy(form, wifiWriting, "input");
     $("wifi-password").disabled = wifiWriting || $("wifi-open").checked;
     $("wifi-reconnect").disabled = wifiWriting || !state.wifiProfiles.length;
     save.textContent = form.dataset.editId ? tr("Profiländerung speichern") : tr("Profil zur Liste hinzufügen");
