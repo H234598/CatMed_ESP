@@ -42,7 +42,7 @@ class Interaction {
     uint8_t own_n=0,rx_n=0,relay_n=0;
     uint64_t local=0,authority=0,generation=0,clock=0,settle=0;
     bool is_root=false,online=false,alarm=false,menu=false,held=false,dirty=false,synced=false;
-    bool overflow=false,live=false,waiting=false,prompt=false,needs_ack=false,rx_baseline=true;
+    bool overflow=false,live=false,prompt=false,needs_ack=false,rx_baseline=true;
     uint64_t entry=0,contact=0,request=0,local_grant=0,closed=0;
     uint64_t own_impulse=0,own_revision=0,down_at=0,edge_time=0,last_up=0,prompt_at=0,prompt_serial=0;
     uint64_t qseq=0,pending=0,pending_at=0,last_tx=0,remote_challenge=0;
@@ -58,7 +58,7 @@ class Interaction {
     static uint64_t add(uint64_t a,uint64_t b){return a>UINT64_MAX-b?UINT64_MAX:a+b;}
     static uint32_t age(uint64_t now,uint64_t then){return now>=then&&now-then<=UINT32_MAX?uint32_t(now-then):UINT32_MAX;}
     void append(Record *r,uint8_t &n,const Record &p){if(n==4){for(unsigned i=1;i<4;++i)r[i-1]=r[i];--n;lost();}r[n++]=p;}
-    void close_local(){closed=local_grant>closed?local_grant:closed;local_grant=0;held=false;request=0;waiting=false;prompt=false;own_n=0;dirty=true;}
+    void close_local(){closed=local_grant>closed?local_grant:closed;local_grant=0;held=false;request=0;prompt=false;own_n=0;dirty=true;}
     void close_root(bool finished=true){
         if(!owner)return;
         if(finished){
@@ -83,7 +83,7 @@ class Interaction {
             n=uint8_t(kept);
         };
         prune(own,own_n,1000);prune(relay,relay_n,2500);
-        if(live&&now>=white_end){live=false;consumed=live_seen>consumed?live_seen:consumed;rx_baseline=true;synced=false;waiting=false;pending=0;}
+        if(live&&now>=white_end){live=false;consumed=live_seen>consumed?live_seen:consumed;rx_baseline=true;synced=false;pending=0;}
         if(local_grant&&(!online||now>=own_lease_end))close_local();
         if(is_root&&owner&&now>=lease_end)close_root(false);
         // Joining the mesh does not keep application-level authority current.
@@ -210,7 +210,7 @@ public:
             if(captured>now||captured<edge_time)return false;
             if(in.kind==KATMED_INTERACTION_UP&&local_grant&&captured<down_at)return false;
         }
-        if(in.kind==KATMED_INTERACTION_ALARM){if(alarm==in.active)return true;alarm=in.active;rx_baseline=true;if(alarm){close_local();live=false;rx_n=0;if(is_root&&owner==local)close_root(false);}else {synced=false;waiting=false;pending=0;}return true;}
+        if(in.kind==KATMED_INTERACTION_ALARM){if(alarm==in.active)return true;alarm=in.active;rx_baseline=true;if(alarm){close_local();live=false;rx_n=0;if(is_root&&owner==local)close_root(false);}else {synced=false;pending=0;}return true;}
         if(in.kind==KATMED_INTERACTION_ENTER){if(!in.menu_entry||menu)return false;entry=in.menu_entry;menu=true;local_done=0;contact=0;needs_ack=false;completion=0;acknowledged=0;dirty=true;return true;}
         if(in.kind==KATMED_INTERACTION_CONSUME_IMPULSE){for(unsigned i=0;i<rx_n;++i)if(i==0&&in.grant_id==seen_grant&&in.impulse_id==received[i].pulse.id){consumed=in.impulse_id>consumed?in.impulse_id:consumed;for(unsigned j=i+1;j<rx_n;++j)received[j-1]=received[j];--rx_n;return true;}return false;}
         if(!menu||in.menu_entry!=entry)return false;
@@ -221,7 +221,7 @@ public:
         if(in.kind==KATMED_INTERACTION_CANCEL){if((in.grant_id&&in.grant_id!=local_grant)||(in.contact_id&&in.contact_id!=contact))return false;close_local();return true;}
         if(in.kind==KATMED_INTERACTION_DOWN){
             if(!online||!synced||alarm||needs_ack||held||!in.contact_id||in.contact_id<=contact||(owner&&owner!=local))return false;
-            edge_time=captured;contact=in.contact_id;request=contact;held=true;waiting=!local_grant;prompt=false;
+            edge_time=captured;contact=in.contact_id;request=contact;held=true;prompt=false;
             if(local_grant)begin_local(captured);
             dirty=true;return true;
         }
@@ -229,7 +229,7 @@ public:
             if(!held||in.contact_id!=contact)return false;
             if(local_grant){if(own_revision==UINT64_MAX){close_local();return false;}++own_revision;
                 Pulse p{own_impulse,own_revision,age(captured,down_at),0};append(own,own_n,Record{p,captured});}
-            edge_time=captured;held=false;last_up=now;waiting=false;if(!local_grant)request=0;dirty=true;
+            edge_time=captured;held=false;last_up=now;if(!local_grant)request=0;dirty=true;
             // A local coordinator has already reached the authority: consume its
             // completion immediately instead of retaining an outbound retry copy.
             if(is_root&&local_grant){auto m=control(now);apply(local,nullptr,m,now,0);own_n=0;}
@@ -246,7 +246,7 @@ public:
             return true;
         }
         if(m.op!=2||sender!=authority||!pending||m.query!=pending||age(now,pending_at)>750)return false;
-        uint32_t transit=age(now,pending_at);pending=0;waiting=false;accept(m,now,transit);return true;
+        uint32_t transit=age(now,pending_at);pending=0;accept(m,now,transit);return true;
     }
     bool transmit(uint64_t now,uint64_t &destination,InteractionMessage &m){
         expire(now);if(!online)return false;
@@ -261,9 +261,11 @@ public:
         out.authority_id=authority;out.authority_generation=generation;out.menu_entry=entry;out.sender_id=owner;out.grant_id=local_grant?local_grant:grant;
         out.owns_token=local_grant!=0;out.key_down=held&&local_grant;out.receive_white=live&&!alarm&&owner!=local;out.receive_until_ms=white_end;
         out.impulse_id=local_grant?own_impulse:live_seen;out.state_revision=local_grant?own_revision:root_revision;
-        out.can_request=online&&synced&&menu&&!alarm&&!needs_ack&&(!owner||owner==local);out.finish_prompt=prompt;out.prompt_id=prompt_serial;
+        // An authority reply without a grant does not end a held request.
+        const bool requesting = held && !local_grant;
+        out.can_request=online&&synced&&menu&&!alarm&&!needs_ack&&!requesting&&(!owner||owner==local);out.finish_prompt=prompt;out.prompt_id=prompt_serial;
         out.sender_finished=needs_ack;out.completion_id=completion;out.overflow=overflow;
-        out.mode=!online?KATMED_INTERACTION_OFFLINE:!synced?KATMED_INTERACTION_SYNCING:needs_ack?KATMED_INTERACTION_FINISHED:local_grant?KATMED_INTERACTION_OWNER:owner?KATMED_INTERACTION_REMOTE:waiting?KATMED_INTERACTION_REQUESTING:KATMED_INTERACTION_READY;
+        out.mode=!online?KATMED_INTERACTION_OFFLINE:!synced?KATMED_INTERACTION_SYNCING:needs_ack?KATMED_INTERACTION_FINISHED:local_grant?KATMED_INTERACTION_OWNER:owner?KATMED_INTERACTION_REMOTE:requesting?KATMED_INTERACTION_REQUESTING:KATMED_INTERACTION_READY;
         out.impulse_count=rx_n;for(unsigned i=0;i<rx_n;++i){const auto &p=received[i];out.impulses[i]={owner,seen_grant,p.pulse.id,p.pulse.rev,p.ended,p.pulse.duration};}
     }
 };

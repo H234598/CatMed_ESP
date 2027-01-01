@@ -5,7 +5,7 @@ using katmed::Interaction;
 using katmed::InteractionMessage;
 struct Mesh {
  Interaction root,a,b;uint64_t now=1;bool deliver_b=true;
- Mesh(){tick(3000);}
+ explicit Mesh(uint64_t warmup=3000){tick(warmup);}
  void step(){
   root.bind(11,11,1,true,true,now);a.bind(22,11,1,false,true,now);b.bind(33,11,1,false,true,now);
   uint64_t dest;InteractionMessage m;
@@ -26,6 +26,27 @@ struct Mesh {
  void grant(){assert(input(a,KATMED_INTERACTION_ENTER));assert(input(a,KATMED_INTERACTION_DOWN,1));tick(300);assert(status(a).owns_token);}
 };
 int main(){
+ {
+  // A fresh authority answers polls before its settling interval permits a grant.
+  Mesh m(300);
+  assert(m.input(m.a,KATMED_INTERACTION_ENTER));
+  assert(m.input(m.a,KATMED_INTERACTION_DOWN,1));
+  m.tick(400);
+  auto waiting=m.status(m.a);
+  assert(waiting.synchronized&&waiting.mode==KATMED_INTERACTION_REQUESTING);
+  assert(!waiting.can_request&&!waiting.owns_token&&!waiting.key_down);
+
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  m.tick(200);
+  assert(m.status(m.a).mode==KATMED_INTERACTION_READY&&m.status(m.a).can_request);
+  assert(m.input(m.a,KATMED_INTERACTION_DOWN,2));
+  m.tick(1400);
+  auto granted=m.status(m.a);
+  assert(granted.mode==KATMED_INTERACTION_OWNER&&granted.owns_token&&granted.key_down);
+  assert(m.input(m.a,KATMED_INTERACTION_UP,2));
+  m.tick(200);
+  assert(m.status(m.a).owns_token&&!m.status(m.a).key_down);
+ }
  {
   Interaction solo; uint64_t now=3001;
   solo.bind(11,11,1,true,true,1);solo.bind(11,11,1,true,true,now);
