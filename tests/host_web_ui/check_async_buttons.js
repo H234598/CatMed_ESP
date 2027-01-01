@@ -1327,6 +1327,35 @@ async function checkRuntimeSetupActions(first) {
   element("factory-reset-dialog").close();
   assert.equal(calls.some((call) => call.url === "/api/factory-reset/confirm"), false);
   assert.equal(replies.length, 0);
+  for (const [phase, control] of [
+    ["prepare", "factory-reset-start"], ["status", "factory-reset-status"], ["cancel", "factory-reset-no"]
+  ]) {
+    window.__testState.bootstrap = {authenticated: true, csrf_token: "reset-session"};
+    window.__testState.config = config;
+    element("private-view").hidden = false;
+    element("login-view").hidden = true;
+    if (phase !== "prepare") {
+      replies.push({status: 202, body: {display: "preparing"}},
+        {status: 200, body: {display: "press_reset"}});
+      await invoke("factory-reset-start");
+      assert.equal(element("factory-reset-dialog").open, true);
+    }
+    const beforeExpiry = calls.length;
+    replies.push({status: 401, body: {error: "authentication_required"}},
+      {status: 200, body: {authenticated: false, setup_required: false}});
+    await invoke(control);
+    assert.deepEqual(calls.slice(beforeExpiry).map(call => call.url),
+      [`/api/factory-reset/${phase}`, "/api/bootstrap"]);
+    assert.equal(element("private-view").hidden, true);
+    assert.equal(element("login-view").hidden, false);
+    assert.equal(element("factory-reset-dialog").open, false);
+    assert.equal(window.__testState.config, null);
+    assert.match(element("notice").textContent, /Die Anmeldung ist abgelaufen/);
+    if (phase !== "prepare") await timers.shift()();
+    assert.equal(calls.length, beforeExpiry + 2, "stale reset polls must not make requests");
+    assert.equal(replies.length, 0);
+  }
+  console.log("Expired reset session closes the dialog and stops polling: OK");
   // Execute the real authenticated initial loader path, not scheduler internals.
   const bodies = {
     "/api/config": config, "/api/acme-identifier": {identifier:""},

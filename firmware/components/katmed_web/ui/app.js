@@ -691,6 +691,7 @@
     if (error.status === 401) {
       state.bootstrap = null;
       state.config = null;
+      resetCsrf = null;
       show("login-view");
       try { await refreshBootstrap(); } catch (_) { /* Keep locked view. */ }
     }
@@ -1218,9 +1219,8 @@
     } catch (error) {
       resetPending = false;
       if (resetLeaving) { resetLeaving = false; return; }
-      status.textContent = errorText(error);
-      notice(errorText(error), true);
-      return;
+      if (poll !== resetPoll) return;
+      return handleFailure(error);
     }
     resetPending = false;
     if (resetLeaving) { cancelResetOnLeave(); resetLeaving = false; return; }
@@ -1247,7 +1247,9 @@
       if (["preparing", "press_reset", "confirm_on_display", "reset_stop_pending"].includes(display) && $("factory-reset-dialog").open)
         setTimeout(() => refreshResetStatus(poll), display === "preparing" ? 500 : 5000);
     } catch (error) {
-      if (poll === resetPoll) $("reset-status").textContent = errorText(error);
+      if (poll !== resetPoll) return;
+      if (error.status === 401) return handleFailure(error);
+      $("reset-status").textContent = errorText(error);
     }
   }
 
@@ -1262,6 +1264,7 @@
       $("reset-status").textContent = tr("Vorbereitung abgebrochen.");
     } catch (error) {
       if (poll !== resetPoll) return;
+      if (error.status === 401) return handleFailure(error);
       if (error.status === 409 && error.code === "reset_not_prepared") {
         ++resetPoll;
         dialog.close();
