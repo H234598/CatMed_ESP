@@ -463,6 +463,54 @@ async function checkWifiValidEdit() {
   console.log("Wi-Fi valid edit preserves target ID, other profile and CSRF: OK");
 }
 
+async function checkWifiEditorPending() {
+  const form = element("wifi-profile-form");
+  const query = form.querySelectorAll;
+  const reset = form.reset;
+  const inputs = ["wifi-ssid", "wifi-password", "wifi-priority", "wifi-open"].map(element);
+  let resets = 0;
+  form.querySelectorAll = selector => selector === "input" ? inputs : query(selector);
+  form.reset = () => {
+    resets++;
+    element("wifi-ssid").value = "";
+    element("wifi-password").value = "";
+    element("wifi-open").checked = false;
+  };
+  try {
+    for (const status of [200, 503]) {
+      await loadWifiEdit();
+      const saved = status === 200;
+      element("wifi-open").checked = saved;
+      element("wifi-password").value = saved ? "" : "synthetic-passphrase";
+      element("wifi-open").listeners.change();
+      let release;
+      const hold = new Promise((resolve) => { release = resolve; });
+      replies.push({status, body: {}, hold});
+      if (status === 200) replies.push(wifiReply([keptWifi, editedWifi]));
+      const before = calls.length;
+      const pending = submit(form.id);
+      try {
+        assert.ok(inputs.every(input => input.disabled), "Wi-Fi editor remains locked until the reply");
+        await submit(form.id);
+      } finally {
+        release();
+        await pending;
+      }
+      assert.equal(calls.slice(before).filter(call => call.options.method === "PUT").length, 1);
+      assert.equal(element("wifi-ssid").disabled, false);
+      assert.equal(element("wifi-priority").disabled, false);
+      assert.equal(element("wifi-open").disabled, false);
+      assert.equal(element("wifi-password").disabled, false);
+      assert.equal(resets, 1, "only a confirmed write resets the editor");
+      assert.equal(element("wifi-password").value, saved ? "" : "synthetic-passphrase");
+    }
+  } finally {
+    form.querySelectorAll = query;
+    form.reset = reset;
+  }
+  console.log("Wi-Fi profile editor guards input until write result: OK");
+}
+
 async function checkWifiWriteRefresh() {
   const request = (call) => [call.options.method, call.url];
   for (const action of ["save", "delete"]) {
@@ -1512,6 +1560,7 @@ async function checkRuntimeSetupActions(first) {
   console.log("confirmed logout hides private view despite follow-up bootstrap failure: OK");
   await checkWifiValidEdit();
   await checkWifiStaleEdit();
+  await checkWifiEditorPending();
   await checkWifiWriteRefresh();
   await checkWifiReconnectCanBeRequestedAgain();
   await checkRuntimeSetupActions("save");

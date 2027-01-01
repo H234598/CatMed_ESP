@@ -447,15 +447,18 @@
       item.append(summary, actions);
       list.append(item);
     }
-    $("wifi-profile-save").textContent = $("wifi-profile-form").dataset.editId ?
-      tr("Profiländerung speichern") : tr("Profil zur Liste hinzufügen");
     updateWifiActions();
   }
 
   function updateWifiActions() {
+    const form = $("wifi-profile-form");
+    const save = $("wifi-profile-save");
+    for (const input of form.querySelectorAll("input")) input.disabled = wifiWriting;
+    $("wifi-password").disabled = wifiWriting || $("wifi-open").checked;
     $("wifi-reconnect").disabled = wifiWriting || !state.wifiProfiles.length;
-    $("wifi-profile-save").disabled = wifiWriting || state.wifiLimit === null ||
-      (state.wifiProfiles.length >= state.wifiLimit && !$("wifi-profile-form").dataset.editId);
+    save.textContent = form.dataset.editId ? tr("Profiländerung speichern") : tr("Profil zur Liste hinzufügen");
+    save.disabled = wifiWriting || state.wifiLimit === null ||
+      (state.wifiProfiles.length >= state.wifiLimit && !form.dataset.editId);
   }
 
   async function refreshWifiAfterWrite() {
@@ -1090,16 +1093,13 @@
   });
 
   $("wifi-open").addEventListener("change", () => {
-    const password = $("wifi-password");
-    password.disabled = $("wifi-open").checked;
-    password.required = false;
-    if (password.disabled) password.value = "";
+    if ($("wifi-open").checked) $("wifi-password").value = "";
+    updateWifiActions();
   });
 
   function resetWifiEditor(form) {
     form.reset();
     delete form.dataset.editId;
-    $("wifi-password").disabled = false;
     $("wifi-priority").value = "1";
   }
 
@@ -1167,10 +1167,8 @@
       form.dataset.editId = String(profile.id);
       $("wifi-ssid").value = profile.ssid;
       $("wifi-password").value = "";
-      $("wifi-password").disabled = !profile.secured;
       $("wifi-open").checked = !profile.secured;
       $("wifi-priority").value = String(profile.priority);
-      $("wifi-profile-save").textContent = tr("Profiländerung speichern");
       updateWifiActions();
       $("wifi-ssid").focus();
       return;
