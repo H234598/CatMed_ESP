@@ -46,6 +46,7 @@ class Interaction {
     uint64_t entry=0,contact=0,request=0,local_grant=0,closed=0;
     uint64_t own_impulse=0,own_revision=0,down_at=0,edge_time=0,last_up=0,prompt_at=0,prompt_serial=0;
     uint64_t qseq=0,pending=0,pending_at=0,last_tx=0,remote_challenge=0;
+    uint64_t last_authority_rx=0;
     uint64_t owner=0,grant=0,grant_seq=0,owner_entry=0,owner_request=0,lease_end=0;
     uint64_t root_revision=0,root_impulse=0,root_last_pulse=0,root_down_until=0;
     uint64_t own_lease_end=0,seen_grant=0,consumed=0,live_seen=0,white_end=0;
@@ -85,6 +86,16 @@ class Interaction {
         if(live&&now>=white_end){live=false;consumed=live_seen>consumed?live_seen:consumed;rx_baseline=true;synced=false;waiting=false;pending=0;}
         if(local_grant&&(!online||now>=own_lease_end))close_local();
         if(is_root&&owner&&now>=lease_end)close_root(false);
+        // Joining the mesh does not keep application-level authority current.
+        if (!is_root && (synced || owner || held) && age(now, last_authority_rx) >= 1500) {
+            close_local();
+            synced = false;
+            rx_baseline = true;
+            live = false;
+            rx_n = 0;
+            owner = 0;
+            grant = 0;
+        }
         if(local_grant&&!held){
             if(!prompt&&now-last_up>=10000){if(prompt_serial==UINT64_MAX){close_local();return;}++prompt_serial;prompt=true;prompt_at=now;}
             if(prompt&&now-prompt_at>=30000){close_local();if(is_root)close_root();}
@@ -135,7 +146,9 @@ class Interaction {
         return m;
     }
     void accept(const InteractionMessage &m,uint64_t now,uint32_t transit){
-        synced=true;remote_challenge=m.challenge;
+        synced = true;
+        remote_challenge = m.challenge;
+        last_authority_rx = now;
         if(m.grant!=seen_grant){seen_grant=m.grant;consumed=0;live_seen=0;rx_n=0;live=false;}
         if(rx_baseline){
             for(unsigned i=0;i<m.count;++i)if(m.pulses[i].id>consumed)consumed=m.pulses[i].id;

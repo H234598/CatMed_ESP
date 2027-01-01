@@ -158,5 +158,56 @@ int main(){
   edge.kind=KATMED_INTERACTION_UP;edge.contact_time_ms=captured+180;assert(m.root.input(edge,m.now));
   m.tick(300);assert(!m.status(m.b).impulse_count); // old capture cannot gain a new display budget
  }
+ {
+  // The transport can remain joined even when application replies are lost.
+  Mesh m;
+  assert(m.input(m.b,KATMED_INTERACTION_ENTER));
+  m.tick(300);
+  assert(m.status(m.b).can_request);
+  m.grant();
+  assert(m.input(m.a,KATMED_INTERACTION_UP,1));
+  m.tick(400);
+  auto before=m.status(m.b);
+  assert(before.connected&&before.synchronized&&before.sender_id==22&&!before.receive_white);
+
+  m.deliver_b=false;
+  m.tick(1750);
+  auto stale=m.status(m.b);
+  assert(stale.connected&&!stale.synchronized&&stale.mode==KATMED_INTERACTION_SYNCING);
+  assert(!stale.can_request&&!stale.sender_id&&!stale.grant_id&&!stale.receive_white);
+  assert(!m.input(m.b,KATMED_INTERACTION_DOWN,1));
+
+  // Follow the current authority on recovery, without reopening history.
+  m.deliver_b=true;
+  m.tick(1000);
+  auto recovered=m.status(m.b);
+  assert(recovered.connected&&recovered.synchronized&&recovered.sender_id==22);
+  assert(!recovered.receive_white&&!recovered.impulse_count&&!recovered.can_request);
+  assert(m.input(m.a,KATMED_INTERACTION_LEAVE));
+  m.tick(300);
+  auto finished=m.status(m.b);
+  assert(finished.sender_finished);
+  assert(m.input(m.b,KATMED_INTERACTION_ACK_FINISHED,0,finished.completion_id));
+  m.tick(200);
+  assert(m.input(m.b,KATMED_INTERACTION_DOWN,2));
+  m.tick(300);
+  assert(m.status(m.b).owns_token);
+ }
+ {
+  Mesh m;
+  m.grant();
+  assert(m.status(m.b).receive_white);
+  m.deliver_b=false;
+  m.tick(1750);
+  auto stale=m.status(m.b);
+  assert(stale.connected&&!stale.synchronized&&!stale.receive_white);
+  assert(!stale.sender_id&&!stale.grant_id&&!stale.impulse_count);
+  m.deliver_b=true;
+  m.tick(1000);
+  auto recovered=m.status(m.b);
+  assert(recovered.synchronized&&recovered.sender_id==22&&!recovered.receive_white);
+  assert(!recovered.impulse_count); // A held impulse must not relight after expiration.
+ }
+ std::puts("Morse authority timeout clears idle and white receive state; recovery requires fresh status");
  std::printf("interaction: three participants, first completed impulse, all-screen/root RX, no duplicates, next contact, token/DONE, 10/30s, cancel/alarm/root-change passed; RAM=%zu wire=%zu\n",sizeof(Interaction),sizeof(InteractionMessage));
 }
