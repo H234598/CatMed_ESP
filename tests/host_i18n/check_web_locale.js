@@ -414,7 +414,7 @@ assert.equal(nodes[1].nodeValue, "My own alarm text");
     window.__state.bootstrap = {authenticated: true, csrf_token: "synthetic"};
     await element("logout").listeners.click({currentTarget: element("logout")});
     const expected = code === "de" ? "Abgemeldet." : translations(code).web_dynamic["Abgemeldet."];
-    assert.equal(element("notice").textContent, expected, code + " logout notice");
+    assert.equal(element("notice").textContent, expected, `Logout notice for ${code}`);
   }
   console.log("All 12 Web locales, RTL, DOM text and live Setup state: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
