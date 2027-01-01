@@ -940,7 +940,11 @@
       });
       form.reset();
       notice(tr("Vertrauensanker gespeichert."));
-    } catch (error) { await handleFailure(error); }
+    } catch (error) {
+      if (error.status === 401 && error.code === "denied")
+        notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
+      else await handleFailure(error);
+    }
     finally { setBusy(form, false); }
   });
   $("server-identity-form").addEventListener("submit", async (event) => {
@@ -959,7 +963,9 @@
       serverIdentityKey = "Übernahme ausstehend; nach der Unterbrechung erneut anmelden und den Status aktualisieren.";
       $("server-identity-state").textContent = tr(serverIdentityKey);
     } catch (error) {
-      if (error.code === "time_unavailable") notice(tr("Für die Zertifikatsprüfung ist eine synchronisierte Uhr erforderlich."), true);
+      if (error.status === 401 && error.code === "denied")
+        notice(tr("Passwort zur Zertifikatsfreigabe ist falsch."), true);
+      else if (error.code === "time_unavailable") notice(tr("Für die Zertifikatsprüfung ist eine synchronisierte Uhr erforderlich."), true);
       else if (error.code === "anchor_unavailable") notice(tr("Ein separat gespeicherter Vertrauensanker fehlt."), true);
       else if (error.code === "invalid_identity") notice(tr("Zertifikatskette, DNS-Name, Schlüssel oder Gültigkeit konnte nicht bestätigt werden."), true);
       else await handleFailure(error);

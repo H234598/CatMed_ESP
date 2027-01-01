@@ -1109,6 +1109,36 @@ async function checkRuntimeSetupActions(first) {
   replies.push({ status: 401, body: { error: "denied" } });
   await submit("cert-remove-form");
   assert.match(element("notice").textContent, /Entfernen der Zertifikatsfreigabe/);
+  for (const [form, field, endpoint] of [
+    ["server-anchor-form", "server-anchor-file", "/api/server-anchor"],
+    ["server-identity-form", "server-chain-file", "/api/server-identity"]
+  ]) {
+    const bootstrap = {csrf_token:"synthetic-confirmation"};
+    element(field).files = element("cert-file").files;
+    window.__testState.bootstrap = bootstrap;
+    element("server-key").value = "ab".repeat(32);
+    element("private-view").hidden = false;
+    element("login-view").hidden = true;
+    const beforeDenied = calls.length;
+    replies.push({status:401, body:{error:"denied"}});
+    await submit(form);
+    assert.deepEqual(calls.slice(beforeDenied).map(call => call.url), [endpoint]);
+    assert.equal(window.__testState.bootstrap, bootstrap,
+      `invalid confirmation on ${endpoint} must preserve the authenticated session`);
+    assert.equal(element("private-view").hidden, false);
+    assert.equal(element("login-view").hidden, true);
+    assert.match(element("notice").textContent, /Passwort zur Zertifikatsfreigabe ist falsch/);
+
+    element("server-key").value = "ab".repeat(32);
+    const beforeExpired = calls.length;
+    replies.push({status:401, body:{error:"authentication_required"}}, {network:true});
+    await submit(form);
+    assert.deepEqual(calls.slice(beforeExpired).map(call => call.url), [endpoint,"/api/bootstrap"]);
+    assert.equal(window.__testState.bootstrap, null);
+    assert.equal(element("private-view").hidden, true);
+    assert.equal(element("login-view").hidden, false);
+    assert.match(element("notice").textContent, /Die Anmeldung ist abgelaufen/);
+  }
   // Advanced owns the three interval fields and restores the parent scroll.
   await invoke("open-advanced");
   assert.equal(element("main-settings").hidden, true);
