@@ -17,7 +17,7 @@ static unsigned inventory_reads;
 extern "C" uint32_t katmed_image_store_local_generation(void) { return upload_generation; }
 
 extern "C" KatmedImageStatus katmed_image_store_local_pick(
-    uint32_t current, bool random, uint32_t entropy, KatmedLocalImageInventory *out)
+    uint32_t current, bool random, KatmedLocalImageInventory *out)
 {
     ++inventory_reads;
     if (upload_inventory_status != KATMED_IMAGE_OK) return upload_inventory_status;
@@ -25,7 +25,7 @@ extern "C" KatmedImageStatus katmed_image_store_local_pick(
     for (const auto id : uploads) {
         ++out->count;
         if (id == current) out->contains_current = true;
-        else if (random ? (!out->selected || entropy % 2 == 0) :
+        else if (random ? !out->selected :
                          (id > current && (!out->selected || id < out->selected))) out->selected = id;
     }
     return KATMED_IMAGE_OK;

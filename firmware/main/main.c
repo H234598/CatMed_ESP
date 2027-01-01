@@ -622,7 +622,7 @@ static void refresh_local_playback(LocalPlayback *playback, uint32_t standard,
         return;
     playback->inventory_attempted = generation;
     KatmedLocalImageInventory inventory;
-    KatmedImageStatus status = katmed_image_store_local_pick(local, false, 0, &inventory);
+    KatmedImageStatus status = katmed_image_store_local_pick(local, false, &inventory);
     if (status != KATMED_IMAGE_OK) {
         /* Retry the same generation after a temporary writer or directory error. */
         playback->inventory_retry_ms = now_ms + 1000;
@@ -692,7 +692,7 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
     }
     KatmedLocalImageInventory inventory;
     const KatmedImageStatus status = katmed_image_store_local_pick(
-        local, random, random ? esp_random() : 0, &inventory);
+        local, random, &inventory);
     if (status != KATMED_IMAGE_OK) {
         /* Preserve the due pick until the Store responds with a complete result. */
         playback->remaining_ms = 0;

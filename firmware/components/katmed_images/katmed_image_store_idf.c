@@ -598,7 +598,6 @@ uint32_t katmed_image_store_local_generation(void)
 }
 
 KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
-                                                uint32_t entropy,
                                                 KatmedLocalImageInventory *out)
 {
     /* Main already retries this selection without delaying alarm or touch processing. */
@@ -619,9 +618,14 @@ KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
         if (id == current) {
             inventory.contains_current = true;
         } else if (random) {
-            /* Reservoir sampling needs only one pass and no directory copy. */
-            entropy = entropy * UINT32_C(1664525) + UINT32_C(1013904223);
-            if (entropy % ++eligible == 0) inventory.selected = id;
+            /* Use an independent draw for each step of the one-pass sample. */
+            ++eligible;
+            const uint32_t reject_below = (0u - eligible) % eligible;
+            uint32_t word;
+            do {
+                word = esp_random();
+            } while (word < reject_below);
+            if (word % eligible == 0) inventory.selected = id;
         } else if (id > current && (inventory.selected == 0 || id < inventory.selected)) {
             inventory.selected = id;
         }

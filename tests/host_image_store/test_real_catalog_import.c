@@ -123,6 +123,7 @@ static unsigned source_leases;
 static size_t fail_read_after = (size_t)-1;
 static size_t bytes_read;
 static unsigned random_id = 0x12345678u;
+static uint32_t slideshow_rng_state;
 
 void test_set_space(size_t total, size_t used) { total_bytes = total; used_bytes = used; }
 
@@ -168,7 +169,16 @@ esp_err_t esp_littlefs_info(const char *label, size_t *total, size_t *used)
 {
     (void)label; *total = total_bytes; *used = used_bytes; return ESP_OK;
 }
-uint32_t esp_random(void) { return ++random_id; }
+uint32_t esp_random(void)
+{
+    if (!slideshow_rng_state) return ++random_id;
+    uint32_t word = slideshow_rng_state;
+    word ^= word << 13;
+    word ^= word >> 17;
+    word ^= word << 5;
+    slideshow_rng_state = word;
+    return word;
+}
 const char *esp_err_to_name(esp_err_t error) { (void)error; return "test"; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 int xSemaphoreTake(SemaphoreHandle_t mutex, int ticks)
@@ -257,19 +267,40 @@ static void check_paged_inventory(void)
     const uint32_t generation = katmed_image_store_local_generation();
     const unsigned reads_before_contention = directory_reads;
     fail_mutex = true;
-    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_image_store_local_pick(1, false, &inventory)==KATMED_IMAGE_UNAVAILABLE);
     assert(mutex_wait_ticks == 0);
     assert(directory_reads == reads_before_contention && inventory.selected == 99);
     assert(source_leases == 0 && katmed_image_store_local_generation() == generation);
     fail_mutex = false;
 
     fail_directory_close = true;
-    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_IO_ERROR);
+    assert(katmed_image_store_local_pick(1, false, &inventory)==KATMED_IMAGE_IO_ERROR);
     assert(!fail_directory_close && inventory.selected==99);
-    assert(katmed_image_store_local_pick(1, false, 0, &inventory)==KATMED_IMAGE_OK);
+    assert(katmed_image_store_local_pick(1, false, &inventory)==KATMED_IMAGE_OK);
     assert(inventory.contains_current && inventory.count==34 && inventory.selected==2);
     puts("Slideshow selection skips a held store lock and recovers on the next call");
     puts("A failed directory close invalidates the image page and slideshow selection");
+    unsigned selected[35] = {0};
+    const unsigned reads_before_random = directory_reads;
+    slideshow_rng_state = UINT32_C(0xcc9e2d51);
+    for (unsigned trial = 0; trial < 4096; ++trial) {
+        assert(katmed_image_store_local_pick(1, true, &inventory)==KATMED_IMAGE_OK);
+        assert(inventory.contains_current && inventory.count==34);
+        assert(inventory.selected >= 2 && inventory.selected <= 34);
+        ++selected[inventory.selected];
+    }
+    slideshow_rng_state = 0;
+    /* The mean is about 124. Leave ample room for the deterministic sample
+     * while rejecting the strong positional bias of the old selector. */
+    unsigned smallest = 4096, largest = 0;
+    for (unsigned id = 2; id <= 34; ++id) {
+        if (selected[id] < smallest) smallest = selected[id];
+        if (selected[id] > largest) largest = selected[id];
+    }
+    printf("Random local slideshow: %u–%u picks per eligible image in 4096 selections\n", smallest, largest);
+    assert(smallest >= 72 && largest <= 180);
+    assert(directory_reads == reads_before_random + 4096);
+
     const struct { uint32_t offset; size_t length; unsigned scans; } pages[] = {
         {0, 16, 1}, {16, 16, 3}, {17, 16, 4}, {32, 2, 4}, {UINT32_MAX, 0, 1},
     };
@@ -438,7 +469,7 @@ int main(int argc, char **argv)
     assert(katmed_image_store_page(0,&again,1,&page_count,&page_stats)==KATMED_IMAGE_OK);
     assert(page_count==1 && page_stats.image_count==1 && page_stats.generation==before_remove+1);
     KatmedLocalImageInventory inventory;
-    assert(katmed_image_store_local_pick(uploaded.id,false,0,&inventory)==KATMED_IMAGE_OK);
+    assert(katmed_image_store_local_pick(uploaded.id,false,&inventory)==KATMED_IMAGE_OK);
     assert(!inventory.contains_current && inventory.count==1 && inventory.selected==retained.id);
     katmed_image_store_unmount();
     assert(katmed_image_store_mount()==KATMED_IMAGE_OK);

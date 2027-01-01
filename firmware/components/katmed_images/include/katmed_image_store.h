@@ -104,7 +104,6 @@ typedef struct {
 
 uint32_t katmed_image_store_local_generation(void);
 KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
-                                                uint32_t entropy,
                                                 KatmedLocalImageInventory *out);
 /* Removes only generated uploaded-image and abandoned-upload files. Never
  * formats or touches factory-images in the same filesystem. Idempotent. */
