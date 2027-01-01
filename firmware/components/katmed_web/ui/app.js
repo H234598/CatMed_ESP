@@ -335,19 +335,18 @@
     return true;
   }
   let acmeIdentifier = null;
-  async function loadAcmeIdentifier(observedInput = $("acme-identifier").value) {
-    const input = $("acme-identifier");
+  const acmeInput = $("acme-identifier");
+  async function loadAcmeIdentifier(draft = acmeInput.value) {
     const value = await api("/api/acme-identifier");
     if (!value || typeof value.identifier !== "string" || value.identifier.length > 253)
       throw new Error("Invalid identifier response");
     acmeIdentifier = value.identifier;
-    if (input.value === observedInput) input.value = acmeIdentifier;
+    if (acmeInput.value === draft) acmeInput.value = acmeIdentifier;
   }
   $("acme-identifier-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const input = $("acme-identifier");
-    const submittedInput = input.value;
+    const draft = acmeInput.value;
     setBusy(form, true);
     try {
       if (acmeIdentifier === null) {
@@ -356,16 +355,16 @@
         return;
       }
       const value = await api("/api/acme-identifier", "PUT", {
-        identifier: submittedInput.trim(), previous: acmeIdentifier
+        identifier: draft.trim(), previous: acmeIdentifier
       });
       if (!value || typeof value.identifier !== "string") throw new Error("Invalid identifier response");
       acmeIdentifier = value.identifier;
-      if (input.value === submittedInput) input.value = acmeIdentifier;
+      if (acmeInput.value === draft) acmeInput.value = acmeIdentifier;
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
       if (error.status === 409) {
         acmeIdentifier = null;
-        try { await loadAcmeIdentifier(submittedInput); }
+        try { await loadAcmeIdentifier(draft); }
         catch (reloadError) { await handleFailure(reloadError); return; }
       }
       await handleFailure(error);
