@@ -1991,6 +1991,41 @@ static void check_reset_rotation(lv_display_t *display, lv_indev_t *pointer, Hos
     if (!warning) assert(reset_localized_label(screen, entry_key));
 }
 
+static KatmedInteractionStatus reset_mesh_status;
+
+static void reset_mesh_read(void *context, KatmedInteractionStatus *out, uint64_t now)
+{
+    (void)context;
+    (void)now;
+    *out = reset_mesh_status;
+}
+
+static void check_reset_mesh_overlap(lv_display_t *display, const Host *host,
+                                     const AppState *state, const LocalSettings *local,
+                                     UiView view, const ClockSample *clock)
+{
+    const uint16_t before = host->frame[0];
+    assert(before != UINT16_MAX);
+    reset_mesh_status = (KatmedInteractionStatus){
+        .connected = true, .receive_white = true,
+        .receive_until_ms = clock->monotonic_ms + 1000
+    };
+    ui_render(state, local, view, clock);
+    lv_refr_now(display);
+    const bool pulse_paints_over_reset = host->frame[0] != before;
+
+    reset_mesh_status.greeting_visible = true;
+    reset_mesh_status.greeting_id = 7;
+    reset_mesh_status.greeting_until_ms = clock->monotonic_ms + 1800000;
+    ui_render(state, local, view, clock);
+    lv_refr_now(display);
+    const bool greeting_paints_over_reset =
+        reset_localized_label(lv_screen_active(), "Neues Gerät im Mesh") != NULL;
+    fprintf(stderr, "reset overlap: received Morse=%d mesh welcome=%d\n",
+            pulse_paints_over_reset, greeting_paints_over_reset);
+    assert(!pulse_paints_over_reset && !greeting_paints_over_reset);
+}
+
 static int check_reset_small_pool(int width, int height, bool warning, int from, int to)
 {
     assert((width == 172 && height == 320) || (width == 320 && height == 172));
@@ -2017,7 +2052,7 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
     katmed_i18n_select(KATMED_LANG_AR);
     UiServices services = {.context = &host, .submit = submit, .network_status = network_status,
         .reset_arm = reset_arm, .reset_cancel = reset_cancel, .reset_prepare = reset_prepare_warning,
-        .reset_confirm = reset_confirm};
+        .reset_confirm = reset_confirm, .interaction_status = reset_mesh_read};
     ui_set_services(&services);
     AppState state = {0};
     LocalSettings local = {.clock_style = DIGITAL_LARGE,
@@ -2037,6 +2072,7 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
         assert(host.reset_warning && !host.reset_marker && host.reset_confirms == 0);
         ui_reset_show_warning();
         reset_pool_frame(display, "warning");
+        check_reset_mesh_overlap(display, &host, &state, &local, BACKGROUND, &clock);
         lv_obj_t *text = reset_localized_label(screen,
             "WARNUNG: Löscht WLAN, Laufzeittexte, Mesh, Alarm/Verlauf, Webzugang, Zertifikate/ACME, Uploads und Cache. Firmware und Standardbilder bleiben. In einem privaten Build bleiben einkompilierte private Vorgaben erhalten.");
         lv_obj_t *yes_text = reset_localized_label(screen, "Ja, zurücksetzen");
@@ -2051,6 +2087,10 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
         assert(gated_pointer_tap(display, pointer, no));
         assert(host.reset_cancels == 1 && host.reset_confirms == 0 && !host.reset_warning &&
                !host.reset_confirmation.valid);
+        ui_render(&state, &local, BACKGROUND, &clock);
+        assert(reset_localized_label(screen, "Neues Gerät im Mesh"));
+        reset_mesh_status = (KatmedInteractionStatus){0};
+        ui_render(&state, &local, BACKGROUND, &clock);
         reset_pool_frame(display, "warning-declined");
         host.reset_marker = true;
         reset_simulate_hardware_boot(&host, true);
@@ -2077,6 +2117,7 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
         assert(saved_scroll > 0 && gated_pointer_tap(display, pointer, button));
         assert(host.reset_arms == 1 && host.reset_marker && host.reset_confirms == 0);
         reset_pool_frame(display, "preparation");
+        check_reset_mesh_overlap(display, &host, &state, &local, SETTINGS, &clock);
         const char *instruction_key =
             "Um den Factory Reset durchzuführen, bitte die RESET-Taste links oben auf der Rückseite des Displays drücken, während diese Kachel offen ist.";
         lv_obj_t *instruction = reset_localized_label(screen, instruction_key);
@@ -2095,6 +2136,7 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
         host.reset_cancel_blocked = false;
         assert(gated_pointer_tap(display, pointer, cancel));
         assert(host.reset_cancels == 1 && !host.reset_marker && host.reset_confirms == 0);
+        reset_mesh_status = (KatmedInteractionStatus){0};
         ui_render(&state, &local, SETTINGS, &clock);
         reset_pool_frame(display, "settings-restored");
         entry = reset_localized_label(screen, entry_key);

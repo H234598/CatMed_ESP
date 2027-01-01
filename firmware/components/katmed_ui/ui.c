@@ -2354,7 +2354,7 @@ static bool send_hit(int x, int y)
 
 static unsigned notice_kind(void)
 {
-    if (ui.state.alarm_active) return 0;
+    if (ui.state.alarm_active || ui.reset_stage) return 0;
     if (ui.view == UI_VIEW_INTERACTION && ui.interaction.finish_prompt) return 1;
     if (ui.view == UI_VIEW_INTERACTION && ui.interaction.sender_finished) return 2;
     return ui.interaction.greeting_visible &&
@@ -2560,7 +2560,7 @@ static void update_interaction(uint64_t now)
         white = false;
         ui.rx_until = 0;
     }
-    const bool show_rx = white && ui.view != MORSE;
+    const bool show_rx = white && ui.view != MORSE && !ui.reset_stage;
     if (show_rx && !ui.rx_layer) {
         ui.rx_layer = flat_layer();
         lv_obj_set_style_bg_color(ui.rx_layer, lv_color_white(), 0);
