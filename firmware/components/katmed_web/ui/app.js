@@ -1260,22 +1260,29 @@
     await refreshResetStatus();
   });
 
+  let imageUploadPending = false;
   $("image-upload-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (imageUploadPending) return;
     const form = event.currentTarget;
-    const file = $("image-upload").files[0];
+    const picker = $("image-upload");
+    const file = picker.files[0];
     if (!file || file.type !== "image/jpeg" || file.size === 0 || file.size > 131072) {
       notice(tr("Bitte eine JPEG-Datei bis 128 KiB auswählen."), true);
       return;
     }
+    imageUploadPending = true;
     setBusy(form, true);
     try {
       await api("/api/images", "POST", file);
-      form.reset();
+      if (picker.files[0] === file) form.reset();
       await refreshImagesAfterWrite();
       notice(tr("Bild geprüft und gespeichert."));
     } catch (error) { await handleFailure(error); }
-    finally { setBusy(form, false); }
+    finally {
+      imageUploadPending = false;
+      setBusy(form, false);
+    }
   });
 
   $("image-list").addEventListener("click", async (event) => {

@@ -158,6 +158,42 @@ async function checkImageUpload() {
   assert.equal(element("notice").textContent, "Bild geprüft und gespeichert.");
   assert.equal(resets, 3);
   assert.equal(replies.length, 0);
+
+  window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
+  const picker = element("image-upload");
+  const nextPhoto = new Blob(["second fixture"], {type: "image/jpeg"});
+  const reset = form.reset;
+  form.reset = () => { resets++; picker.files = []; };
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const queued = calls.length;
+  replies.push({status: 201, body: {id: 4}, hold},
+    {status: 200, body: {images: [], used_bytes: 0, free_bytes: 1024, image_count: 0, generation: 8, next_offset: false}});
+  const pending = submit(form.id);
+  picker.files = [nextPhoto];
+  release();
+  await pending;
+  assert.equal(picker.files[0], nextPhoto);
+  assert.equal(resets, 3);
+  assert.equal(calls[queued].options.body, photo);
+
+  let finishSecond;
+  const secondHold = new Promise(resolve => { finishSecond = resolve; });
+  const secondStart = calls.length;
+  replies.push({status: 201, body: {id: 5}, hold: secondHold},
+    {status: 200, body: {images: [], used_bytes: 0, free_bytes: 1024, image_count: 0, generation: 9, next_offset: false}});
+  const second = submit(form.id);
+  const duplicate = submit(form.id);
+  finishSecond();
+  await Promise.all([second, duplicate]);
+  assert.deepEqual(calls.slice(secondStart).map(({url, options}) => [options.method, url]),
+    [["POST", "/api/images"], ["GET", "/api/images?offset=0"]]);
+  assert.equal(calls[secondStart].options.body, nextPhoto);
+  assert.equal(resets, 4);
+  assert.equal(button.disabled, false);
+  assert.equal(replies.length, 0);
+  form.reset = reset;
+  console.log("Image upload preserves a newer file selection and guards duplicate submits: OK");
 }
 
 async function checkImageWriteRefresh() {
