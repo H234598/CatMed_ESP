@@ -608,13 +608,13 @@ static void tick_shared(Runtime *rt, const ClockSample *now)
 static uint32_t display_image(void *context, uint32_t standard)
 {
     const Runtime *rt = context;
-    if (!rt->playback.uploads || rt->state.catalog_mismatch || !rt->state.image_count)
+    if (!rt->playback.uploads || (rt->state.catalog_mismatch && rt->state.image_count))
         return standard;
     return rt->playback.selection;
 }
 
 static void refresh_local_playback(LocalPlayback *playback, uint32_t standard,
-                                   uint32_t local, uint64_t now_ms)
+                                   uint32_t local, bool local_only, uint64_t now_ms)
 {
     const uint32_t generation = katmed_image_store_local_generation();
     if (generation == playback->generation ||
@@ -630,7 +630,9 @@ static void refresh_local_playback(LocalPlayback *playback, uint32_t standard,
     }
     playback->generation = generation;
     playback->uploads = inventory.count;
-    if (local && !inventory.contains_current) playback->selection = standard;
+    if ((local && !inventory.contains_current) || (local_only && !local))
+        playback->selection = local_only && inventory.first
+            ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.first : standard;
 }
 
 static void tick_local_playback(Runtime *rt, const ClockSample *now)
@@ -639,8 +641,10 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
     const AppState *state = &rt->state;
     uint32_t local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
         ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
-    refresh_local_playback(playback, state->image_id, local, now->monotonic_ms);
-    if (!playback->uploads || state->catalog_mismatch || !state->image_count) {
+    /* Local uploads do not depend on the built-in partition being mounted. */
+    const bool local_only = state->image_count == 0;
+    refresh_local_playback(playback, state->image_id, local, local_only, now->monotonic_ms);
+    if (!playback->uploads || (state->catalog_mismatch && !local_only)) {
         playback->selection = state->image_id;
         playback->armed = false;
         playback->pick_retry_ms = 0;
@@ -650,7 +654,7 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
     const bool paused = state->alarm_active || state->settings.rotation == ROTATION_OFF;
     if (!playback->armed || playback->interval != state->settings.image_seconds ||
         playback->rotation != state->settings.rotation) {
-        if (!playback->armed) playback->selection = state->image_id;
+        if (!playback->armed && !local_only) playback->selection = state->image_id;
         playback->armed = true;
         playback->interval = state->settings.image_seconds;
         playback->rotation = state->settings.rotation;
@@ -678,7 +682,7 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
     const uint32_t standard = state->image_count;
     if (!local && playback->selection >= standard) playback->selection = state->image_id;
     const bool random = state->settings.rotation == ROTATION_RANDOM;
-    if (!retrying && random) {
+    if (!retrying && random && !local_only) {
         const uint32_t available_standard = standard - (local == 0);
         uint32_t index = esp_random() % (available_standard + playback->uploads - (local != 0));
         if (index < available_standard) {
@@ -699,6 +703,8 @@ static void tick_local_playback(Runtime *rt, const ClockSample *now)
         playback->pick_retry_ms = now->monotonic_ms + 1000;
         return;
     }
+    if (local_only && !inventory.selected)
+        inventory.selected = random && inventory.contains_current ? local : inventory.first;
     playback->selection = inventory.selected ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.selected :
                           random ? state->image_id : 0;
 }

@@ -471,6 +471,9 @@ int main(int argc, char **argv)
     KatmedLocalImageInventory inventory;
     assert(katmed_image_store_local_pick(uploaded.id,false,&inventory)==KATMED_IMAGE_OK);
     assert(!inventory.contains_current && inventory.count==1 && inventory.selected==retained.id);
+    assert(inventory.first==retained.id);
+    assert(katmed_image_store_local_pick(retained.id,false,&inventory)==KATMED_IMAGE_OK);
+    assert(inventory.contains_current && inventory.selected==0 && inventory.first==retained.id);
     katmed_image_store_unmount();
     assert(katmed_image_store_mount()==KATMED_IMAGE_OK);
     assert(katmed_image_store_list(0,&again)==KATMED_IMAGE_OK && again.id==retained.id);

@@ -99,6 +99,7 @@ KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *
 typedef struct {
     uint32_t count;
     uint32_t selected;
+    uint32_t first;
     bool contains_current;
 } KatmedLocalImageInventory;
 

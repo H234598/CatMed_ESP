@@ -615,6 +615,7 @@ KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
         uint32_t id;
         if (!parse_image_name(entry->d_name, &id)) continue;
         ++inventory.count;
+        if (!inventory.first || id < inventory.first) inventory.first = id;
         if (id == current) {
             inventory.contains_current = true;
         } else if (random) {

@@ -24,6 +24,7 @@ extern "C" KatmedImageStatus katmed_image_store_local_pick(
     *out = {};
     for (const auto id : uploads) {
         ++out->count;
+        if (!out->first || id < out->first) out->first = id;
         if (id == current) out->contains_current = true;
         else if (random ? !out->selected :
                          (id > current && (!out->selected || id < out->selected))) out->selected = id;
@@ -53,6 +54,16 @@ static void local_playback_test()
     }
     assert(picked_upload && state.image_id == shared && state.image_due_pending);
     assert(state.image_count == KATMED_STANDARD_IMAGE_COUNT);
+    state.catalog_mismatch = true;
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == state.image_id);
+    state.catalog_mismatch = false;
+    for (unsigned i = 0; i < 160; ++i) {
+        advance_now(now.monotonic_ms + 1000);
+        refinement_actual_tick(&store, &state, &now);
+        if (refinement_display_selection() & KATMED_DISPLAY_LOCAL_IMAGE) break;
+    }
+    assert(refinement_display_selection() & KATMED_DISPLAY_LOCAL_IMAGE);
 
     const uint32_t displayed = refinement_display_selection();
     const uint32_t id = displayed & ~KATMED_DISPLAY_LOCAL_IMAGE;
@@ -168,11 +179,54 @@ static bool due_pick_retry_test()
     return true;
 }
 
+static bool local_only_playback_test()
+{
+    uploads = {32, 22};
+    ++upload_generation;
+    AppEffects dismissed{};
+    assert(app_dismiss_boot_alarm(&state, &now, &dismissed) == APP_OK);
+    refinement_actual_tick(&store, &state, &now);
+    if (refinement_display_selection() != (KATMED_DISPLAY_LOCAL_IMAGE | 22)) {
+        std::fprintf(stderr, "Missing factory images hid the readable uploaded image\n");
+        return false;
+    }
+    assert(state.image_count == 0 && state.catalog_mismatch && state.image_id == 0);
+    const uint64_t interval_ms = uint64_t{state.settings.image_seconds} * 1000;
+    for (const uint32_t expected : {32u, 22u}) {
+        advance_now(now.monotonic_ms + interval_ms);
+        refinement_actual_tick(&store, &state, &now);
+        assert(refinement_display_selection() == (KATMED_DISPLAY_LOCAL_IMAGE | expected));
+    }
+    uploads = {32};
+    ++upload_generation;
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == (KATMED_DISPLAY_LOCAL_IMAGE | 32));
+
+    state.settings.rotation = ROTATION_RANDOM;
+    refinement_actual_tick(&store, &state, &now);
+    advance_now(now.monotonic_ms + interval_ms);
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == (KATMED_DISPLAY_LOCAL_IMAGE | 32));
+    uploads = {32, 54};
+    ++upload_generation;
+    advance_now(now.monotonic_ms + interval_ms);
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == (KATMED_DISPLAY_LOCAL_IMAGE | 54));
+
+    uploads.clear();
+    ++upload_generation;
+    refinement_actual_tick(&store, &state, &now);
+    assert(refinement_display_selection() == 0 && state.image_id == 0);
+    std::puts("Missing factory images: uploaded playback, wrap, and removal PASS");
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     const bool retry = argc == 2 && !std::strcmp(argv[1], "local-pick-retry");
-    assert(argc == 1 || retry || (argc == 2 && !std::strcmp(argv[1], "local-playback")));
-    const uint32_t standard_count = retry ? 1 : KATMED_STANDARD_IMAGE_COUNT;
+    const bool local_only = argc == 2 && !std::strcmp(argv[1], "local-only");
+    assert(argc == 1 || retry || local_only || (argc == 2 && !std::strcmp(argv[1], "local-playback")));
+    const uint32_t standard_count = local_only ? 0 : retry ? 1 : KATMED_STANDARD_IMAGE_COUNT;
     const uint8_t catalog[KATMED_CATALOG_BYTES]={1,2,3};
     StoreRecovery recovered{};StoreBackend backend{&memory,read_blob,write_blob};
     assert(store_open(&store,backend,11,catalog,standard_count,&recovered)==STORE_OK);
@@ -184,7 +238,9 @@ int main(int argc, char **argv)
     provision.configured=true;store.record.provision=provision;
     std::memcpy(store.record.bound_group,provision.group,16);
     store.record.group_origin=STORE_GROUP_ORIGIN_FIRST_BOUND;
+    if (local_only) recovered.shared.image_seconds = 1;
     assert(app_init(&state,&recovered.shared,&now,recovered.boot_identity,standard_count,catalog)==APP_OK);
+    if (local_only) return local_only_playback_test() ? 0 : 1;
     KatmedMeshServices services{&store,&state,nullptr,shared_result,utc_received,nullptr,nullptr};
     assert(katmed_mesh_start(&provision,&services)==MESH_ACCEPTED);
     host_station_present=true;
