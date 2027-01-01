@@ -374,6 +374,7 @@ static void update_interaction(uint64_t now);
 static void change_page(int horizontal, int vertical, uint64_t now);
 static void update_status(void);
 static void build_settings(void);
+static unsigned notice_kind(void);
 static void cancel_edit(lv_event_t *event);
 static void sync_settings_options(void);
 static void status_button(lv_event_t *event);
@@ -1459,7 +1460,7 @@ static void show_setup_address(const UiNetworkStatus *setup)
 
 static void build_settings(void)
 {
-    if (ui.reset_settings_suspended) return;
+    if (ui.reset_settings_suspended || notice_kind() == 3) return;
     retire_clock_for_menu();
     if (ui.settings) {
         lv_obj_set_hidden(ui.settings, false);
@@ -2374,9 +2375,6 @@ static void welcome_mask_delete(lv_event_t *event)
 
 static void update_interaction(uint64_t now)
 {
-    if (ui.services.interaction_status)
-        ui.services.interaction_status(ui.services.context, &ui.interaction, now);
-    else memset(&ui.interaction, 0, sizeof(ui.interaction));
     if (ui.interaction.overflow && !ui.interaction_overflow_shown && !ui.state.alarm_active) {
         show_feedback(T("Impulse: Speicher voll"));
         ui.interaction_loss_until_ms = ui.feedback_until_ms;
@@ -3122,6 +3120,20 @@ void ui_render(const AppState *state, const LocalSettings *local,
         ui.applied_language=katmed_i18n_selected();
         if (editing_before_rebuild) show_feedback(T("Eingabe nach Drehung verworfen"));
     }
+    if (ui.services.interaction_status)
+        ui.services.interaction_status(ui.services.context, &ui.interaction, clock->monotonic_ms);
+    else memset(&ui.interaction, 0, sizeof(ui.interaction));
+    const bool welcome_over_settings = ui.view == SETTINGS && notice_kind() == 3;
+    if (ui.view == SETTINGS) {
+        /* The opaque welcome and the settings list share the LVGL pool.
+         * Release the covered list or the expired overlay before building its replacement. */
+        if (welcome_over_settings) {
+            if (ui.settings) destroy_menu();
+        } else if (ui.notice) {
+            lv_obj_delete(ui.notice);
+            ui.notice = NULL;
+        }
+    }
     if (ui.view != SETTINGS && ui.view != UI_VIEW_STATUS) {
         if (ui.keypad) cancel_edit(NULL);
         if (ui.style_dialog) style_cancel(NULL);
@@ -3159,7 +3171,7 @@ void ui_render(const AppState *state, const LocalSettings *local,
         open_edit(EDIT_SYSTEM_TIME);
     }
     const bool background_covered =
-        (ui.view == SETTINGS && (ui.settings || ui.keypad || ui.reset_dialog)) ||
+        (ui.view == SETTINGS && (ui.settings || ui.keypad || ui.reset_dialog || welcome_over_settings)) ||
         (ui.view == UI_VIEW_STATUS && ui.status) ||
         (ui.view == UI_VIEW_INTERACTION && ui.page) ||
         (ui.view == MORSE && ui.morse_layer && ui.morse.active);

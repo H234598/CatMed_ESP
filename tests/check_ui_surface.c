@@ -2136,9 +2136,14 @@ static int check_reset_small_pool(int width, int height, bool warning, int from,
         host.reset_cancel_blocked = false;
         assert(gated_pointer_tap(display, pointer, cancel));
         assert(host.reset_cancels == 1 && !host.reset_marker && host.reset_confirms == 0);
-        reset_mesh_status = (KatmedInteractionStatus){0};
         ui_render(&state, &local, SETTINGS, &clock);
-        reset_pool_frame(display, "settings-restored");
+        reset_pool_frame(display, "welcome-after-reset-cancel");
+        assert(reset_localized_label(screen, "Neues Gerät im Mesh"));
+        assert(!reset_localized_label(screen, entry_key));
+        clock.monotonic_ms = reset_mesh_status.greeting_until_ms;
+        ui_render(&state, &local, SETTINGS, &clock);
+        reset_pool_frame(display, "settings-restored-after-welcome");
+        assert(!reset_localized_label(screen, "Neues Gerät im Mesh"));
         entry = reset_localized_label(screen, entry_key);
         assert(entry && lv_obj_get_scroll_y(lv_obj_get_parent(lv_obj_get_parent(entry))) == saved_scroll);
         assert(!reset_localized_label(screen, instruction_key));
