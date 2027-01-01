@@ -912,7 +912,7 @@
       for (const id of ["cert-form", "cert-remove-form", "server-anchor-form", "server-identity-form"])
         $(id).reset();
       await refreshBootstrap();
-      notice("Abgemeldet.");
+      notice(tr("Abgemeldet."));
     } catch (error) { await handleFailure(error); }
     finally { button.disabled = false; }
   });

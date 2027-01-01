@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "The passwords do not match.",
     "Passwort eingerichtet. Bitte anmelden.": "Password set. Please sign in.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "One-time code invalid or expired. Please check the code on the display.",
+    "Abgemeldet.": "Signed out.",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Please select a public PEM certificate up to {0} bytes.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "The file must contain a public client certificate.",
     "Clientzertifikat freigegeben.": "Client certificate approved.",

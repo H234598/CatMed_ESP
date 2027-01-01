@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "De wachtwoorden komen niet overeen.",
     "Passwort eingerichtet. Bitte anmelden.": "Wachtwoord ingesteld. Gelieve te registreren.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Eenmalige code ongeldig of verlopen. Controleer de code op het display.",
+    "Abgemeldet.": "Afgemeld.",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Selecteer een openbaar PEM-certificaat tot {0} bytes.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "Het bestand moet een openbaar clientcertificaat bevatten.",
     "Clientzertifikat freigegeben.": "Clientcertificaat vrijgegeven.",

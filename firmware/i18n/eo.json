@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "La pasvortoj ne kongruas.",
     "Passwort eingerichtet. Bitte anmelden.": "Pasvorto agordita. Bonvolu registriĝi.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Unufoja kodo nevalida aŭ eksvalidiĝis. Bonvolu kontroli la kodon sur la ekrano.",
+    "Abgemeldet.": "Vi elsalutis.",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Bonvolu elekti publikan PEM-atestilon ĝis {0} bajtoj.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "La dosiero devas enhavi publikan klientan atestilon.",
     "Clientzertifikat freigegeben.": "Klienta atestilo liberigita.",

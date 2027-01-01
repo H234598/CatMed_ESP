@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "Die Passwörter stimma ned überei.",
     "Passwort eingerichtet. Bitte anmelden.": "Passwort is eigericht. Meld di bittschön a.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Einmalcode is falsch oder abgloffa. Prüf den Code am Display.",
+    "Abgemeldet.": "Abgmeldt.",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Such bittschön a öffentlichs PEM-Zertifikat bis {0} Byte aus.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "Die Datei muss a öffentlichs Clientzertifikat enthaltn.",
     "Clientzertifikat freigegeben.": "Clientzertifikat freigegebn.",

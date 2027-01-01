@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "密码不匹配。",
     "Passwort eingerichtet. Bitte anmelden.": "密码已设置。请注册。",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "一次性代码无效或已过期。请检查显示屏上的代码。",
+    "Abgemeldet.": "已退出登录。",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "请选择最大 {0} 字节 的公共 PEM 证书。",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "该文件必须包含公共客户端证书。",
     "Clientzertifikat freigegeben.": "客户端证书已发布。",

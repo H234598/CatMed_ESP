@@ -76,6 +76,9 @@ const context = { window, document, NodeFilter: { SHOW_TEXT: 4 },
   history: { pushState() {}, replaceState() {} },
   location: { hostname: "localhost", protocol: "https:", hash: "", pathname: "/", search: "" },
   setTimeout() {}, fetch: async (url, options = {}) => {
+    if (url === "/api/logout" && options.method === "POST") return jsonResponse(200, {});
+    if (url === "/api/bootstrap" && options.method === "GET")
+      return jsonResponse(200, {setup_required: false, authenticated: false});
     if (url === "/api/server-anchor" && options.method === "POST") {
       serverAnchorRequests++;
       return jsonResponse(200, {});
@@ -406,5 +409,12 @@ assert.equal(nodes[1].nodeValue, "My own alarm text");
     window.KATMED_I18N.values.ja[window.KATMED_I18N.keys.indexOf(previewKey)]);
   assert.equal(element("due-time").value, "08:30", "stored configuration remains unchanged");
   assert.equal(nodes[1].nodeValue, "My own alarm text");
+  for (const code of supported) {
+    window.__applyLocale(code);
+    window.__state.bootstrap = {authenticated: true, csrf_token: "synthetic"};
+    await element("logout").listeners.click({currentTarget: element("logout")});
+    const expected = code === "de" ? "Abgemeldet." : translations(code).web_dynamic["Abgemeldet."];
+    assert.equal(element("notice").textContent, expected, code + " logout notice");
+  }
   console.log("All 12 Web locales, RTL, DOM text and live Setup state: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

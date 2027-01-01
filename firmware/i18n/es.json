@@ -361,6 +361,7 @@
     "Die Passwörter stimmen nicht überein.": "Las contraseñas no coinciden.",
     "Passwort eingerichtet. Bitte anmelden.": "Configuración de contraseña. Por favor regístrese.",
     "Einmalcode ungültig oder abgelaufen. Bitte Code am Display prüfen.": "Código de un solo uso no válido o caducado. Por favor verifique el código en la pantalla.",
+    "Abgemeldet.": "Sesión cerrada.",
     "Bitte ein öffentliches PEM-Zertifikat bis {0} Byte auswählen.": "Seleccione un certificado PEM público de hasta {0} bytes.",
     "Die Datei muss ein öffentliches Clientzertifikat enthalten.": "El archivo debe contener un certificado de cliente público.",
     "Clientzertifikat freigegeben.": "Certificado de cliente emitido.",
