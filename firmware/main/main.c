@@ -2744,14 +2744,18 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
         else ui_shared_result(runtime.shared_feedback>0);
         runtime.shared_feedback=0;
     }
-    ui_set_display_awake(display_ui_awake(&runtime));
+    const bool ui_awake = display_ui_awake(&runtime);
+    ui_set_display_awake(ui_awake);
+    /* ui_render skips dark frames. Re-project the current state on wake,
+     * even if the previous dark tick saw the same alarm or orientation. */
+    if (!ui_awake) projected_state_available = false;
     if (contact_interrupted) {
         ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
         contact_interrupted = false;
     }
     /* A new alarm or round must reach the UI before a release is evaluated.
      * This holds even on the 25 ms tick between scheduled redraws. */
-    const bool alarm_changed = state != NULL && local != NULL &&
+    const bool alarm_changed = ui_awake && state != NULL && local != NULL &&
         (!projected_state_available || projected_orientation!=local->orientation ||
         projected_alarm_active != state->alarm_active ||
         (state->alarm_active && !same_alarm_round(projected_round, state->round)));
@@ -2790,7 +2794,8 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
     }
 #endif
     /* Without intervening input, the alarm projection already supplied this frame. */
-    if (render_due && state != NULL && local != NULL && (!alarm_changed || input_processed)) {
+    if (render_due && display_ui_awake(&runtime) && state != NULL && local != NULL &&
+        (!alarm_changed || input_processed)) {
         katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,true,0);
         ui_render(state, local, ui_current_view(), clock);
         katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,false,0);

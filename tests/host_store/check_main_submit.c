@@ -124,7 +124,14 @@ __attribute__((weak)) void ui_touch_sample(bool down,int16_t x,int16_t y,bool va
     if(down && valid)++ui_touch_presses;
 }
 __attribute__((weak)) UiView ui_current_view(void){return CLOCK;}
-__attribute__((weak)) void ui_render(const AppState *state,const LocalSettings *local,UiView view,const ClockSample *clock){(void)state;(void)local;(void)view;(void)clock;}
+static bool ui_rendered_alarm;
+__attribute__((weak)) void ui_render(const AppState *state,const LocalSettings *local,UiView view,const ClockSample *clock)
+{
+    (void)local;
+    (void)view;
+    (void)clock;
+    if (ui_display_awake) ui_rendered_alarm = state->alarm_active;
+}
 
 
 static bool boot_mac_error,boot_mac_zero,boot_zero_epoch;
@@ -732,6 +739,8 @@ static void test_night_due_backlight(void)
     fail_backlight=true;
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && !runtime.backlight_applied && !ui_display_awake);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+    assert(!ui_rendered_alarm);
     const unsigned presses=ui_touch_presses;
     BoardTouch touch={.down=true,.x=120,.y=120,.monotonic_ms=now.monotonic_ms};
     display_touch_sample(&runtime.state,&touch,true);
@@ -742,6 +751,8 @@ static void test_night_due_backlight(void)
     now=clock_sample(runtime.boot_domain);
     display_policy_step(&runtime,&now);
     assert(backlight_enabled && ui_display_awake && backlight_calls==before+2 && applied_brightness==37);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+    assert(ui_rendered_alarm && "alarm must reach the UI on the first lit tick between scheduled redraws");
     touch.monotonic_ms+=10;
     display_touch_sample(&runtime.state,&touch,true);
     assert(ui_touch_presses==presses);
