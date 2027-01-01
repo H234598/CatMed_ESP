@@ -152,6 +152,7 @@ int main(int argc, char **argv)
     interaction.greeting_visible = false;
     /* Four completed impulses survive a single 0/500ms projection gap. */
     ui_render(&state, &local, BACKGROUND, &clock);
+    interaction.grant_id = 4;
     interaction.impulse_count = 4;
     for (unsigned n = 0; n < 4; ++n)
         interaction.impulses[n] = (KatmedInteractionImpulse){.grant_id = 4,
@@ -166,6 +167,7 @@ int main(int argc, char **argv)
     assert(consumed == 4);
     assert(ui_current_view() == BACKGROUND);
     interaction.impulse_count = 1;
+    interaction.grant_id = 5;
     interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 5,
         .impulse_id = 99, .duration_ms = 180, .valid_until_ms = 10000};
     project(&state, &local, &clock, 4400);
@@ -175,6 +177,7 @@ int main(int argc, char **argv)
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Losing synchronization without disconnecting must end local replay. */
     interaction.impulse_count = 1;
+    interaction.grant_id = 6;
     interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 6,
         .impulse_id = 100, .duration_ms = 2300, .valid_until_ms = 7200};
     project(&state, &local, &clock, 4460);
@@ -191,6 +194,33 @@ int main(int argc, char **argv)
     interaction.impulse_count = 0;
     interaction.synchronized = true;
     project(&state, &local, &clock, 4520);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* The coordinator's grant change invalidates replay, even while synchronized. */
+    interaction.grant_id = 7;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 7,
+        .impulse_id = 1, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4530);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.grant_id = 0;
+    project(&state, &local, &clock, 4550);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+
+    interaction.grant_id = 8;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 8,
+        .impulse_id = 1, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4560);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    const unsigned consumed_before_grant_change = consumed;
+    interaction.grant_id = 9;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 9,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4600);
+    assert(consumed == consumed_before_grant_change + 1);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    project(&state, &local, &clock, 4780);
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Reception is visible on every other normal page, preserves its view. */
     UiView views[] = {CLOCK, SETTINGS, UI_VIEW_STATUS, UI_VIEW_PLACEHOLDER};
