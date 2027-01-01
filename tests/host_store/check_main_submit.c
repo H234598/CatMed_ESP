@@ -770,6 +770,55 @@ static void test_night_due_backlight(void)
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && backlight_calls==before+3 && !runtime.display_policy.wake_until_ms);
     assert(runtime.store.record.display.brightness==37);
+
+    touch.down=false;
+    touch.monotonic_ms=now.monotonic_ms+100;
+    display_touch_sample(&runtime.state,&touch,true);
+    fake_microseconds+=250000;
+    now=clock_sample(runtime.boot_domain);
+    touch.down=true;
+    touch.monotonic_ms=now.monotonic_ms;
+    display_touch_sample(&runtime.state,&touch,true);
+    const uint64_t wake_deadline=touch.monotonic_ms+900000;
+    assert(runtime.display_policy.wake_until_ms==wake_deadline);
+    fail_backlight=true;
+    display_policy_step(&runtime,&now);
+    assert(!backlight_enabled && !ui_display_awake);
+    touch.down=false;
+    touch.monotonic_ms+=100;
+    display_touch_sample(&runtime.state,&touch,true);
+
+    fake_microseconds+=INT64_C(60000000);
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(!backlight_enabled);
+    touch.down=true;
+    touch.monotonic_ms=now.monotonic_ms;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses+1);
+    assert(runtime.display_policy.wake_until_ms==wake_deadline &&
+           "a second contact in the dark must not extend the wake window");
+
+    fail_backlight=false;
+    fake_microseconds+=25000;
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(backlight_enabled && ui_display_awake);
+    touch.monotonic_ms=now.monotonic_ms;
+    display_touch_sample(&runtime.state,&touch,true);
+    assert(ui_touch_presses==presses+1);
+    touch.down=false;
+    touch.monotonic_ms+=100;
+    display_touch_sample(&runtime.state,&touch,true);
+
+    fake_microseconds=(int64_t)(wake_deadline-1)*1000;
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(backlight_enabled);
+    fake_microseconds+=1000;
+    now=clock_sample(runtime.boot_domain);
+    display_policy_step(&runtime,&now);
+    assert(!backlight_enabled && !runtime.display_policy.wake_until_ms);
     puts("night due backlight: scheduled alarm, failed wake, queued/held contact quarantine, confirmation and darkening PASS");
 }
 
