@@ -348,9 +348,10 @@
   }
   let acmeIdentifier = null;
   const acmeInput = $("acme-identifier");
-  async function loadAcmeIdentifier(draft = acmeInput.value) {
+  async function loadAcmeIdentifier(draft = acmeInput.value, previous = null) {
     const bootstrap = state.bootstrap;
-    const value = await api("/api/acme-identifier");
+    const request = previous === null ? null : {identifier: draft.trim(), previous};
+    const value = await api("/api/acme-identifier", request ? "PUT" : "GET", request);
     if (state.bootstrap !== bootstrap) return;
     if (!value || typeof value.identifier !== "string" || value.identifier.length > 253)
       throw new Error("Invalid identifier response");
@@ -365,19 +366,9 @@
     const draft = acmeInput.value;
     setBusy(form, true);
     try {
-      if (acmeIdentifier === null) {
-        await loadAcmeIdentifier();
-        if (current()) notice(tr("Aktuelle Werte geladen."));
-        return;
-      }
-      const value = await api("/api/acme-identifier", "PUT", {
-        identifier: draft.trim(), previous: acmeIdentifier
-      });
-      if (!current()) return;
-      if (!value || typeof value.identifier !== "string") throw new Error("Invalid identifier response");
-      acmeIdentifier = value.identifier;
-      if (acmeInput.value === draft) acmeInput.value = acmeIdentifier;
-      notice(tr("Einstellung gespeichert."));
+      const previous = acmeIdentifier;
+      await loadAcmeIdentifier(draft, previous);
+      if (current()) notice(previous === null ? tr("Aktuelle Werte geladen.") : tr("Einstellung gespeichert."));
     } catch (error) {
       if (!current()) return;
       if (error.status === 409) {
