@@ -662,6 +662,9 @@ StoreResult write_record(Store *store, const StoreRecord &next) {
         store->uncertain=true;
         return store->last_error=written;
     }
+    if (store->record.wifi_profile_count!=next.wifi_profile_count ||
+        std::memcmp(store->record.wifi_profiles,next.wifi_profiles,sizeof(next.wifi_profiles)))
+        ++store->wifi_revision;
     store->record=next;
     store->last_error=STORE_OK;
     return STORE_OK;

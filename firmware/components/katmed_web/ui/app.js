@@ -3,7 +3,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const state = { bootstrap: null, config: null, preview: null, wifiProfiles: [],
-    wifiLimit: null, advancedScrollY: 0,
+    wifiLimit: null, wifiRevision: null, advancedScrollY: 0,
     catalogOffset: 0, language: "en" };
   let serverIdentityKey = null;
   const catalog = window.KATMED_I18N || { keys: [], values: {} };
@@ -423,6 +423,7 @@
     if (state.bootstrap !== bootstrap) return;
     if (!wifi || typeof wifi.configured !== "boolean" ||
         typeof wifi.recovery_available !== "boolean" ||
+        typeof wifi.revision !== "string" || !/^[a-f0-9]{32}$/.test(wifi.revision) ||
         !Number.isSafeInteger(wifi.profile_limit) || wifi.profile_limit < 0 ||
         !Array.isArray(wifi.profiles) || wifi.profiles.length > wifi.profile_limit ||
         wifi.profiles.some((p) => !p || !Number.isSafeInteger(p.id) ||
@@ -431,6 +432,7 @@
       throw new Error("Invalid WLAN status response");
     state.wifiProfiles = wifi.profiles.map((p) => ({...p}));
     state.wifiLimit = wifi.profile_limit;
+    state.wifiRevision = wifi.revision;
     $("wifi-state").textContent = tr("Wiederherstellungsweg ") +
       (wifi.recovery_available ? tr("verfügbar.") : tr("nicht verfügbar."));
     $("wifi-limit").textContent = trf("{0} von {1} WLAN-Profilen belegt. Priorität 1 ist die höchste.",
@@ -482,6 +484,7 @@
   async function refreshWifiAfterWrite(bootstrap) {
     try {
       await loadWifi();
+      return true;
     } catch (error) {
       if (state.bootstrap !== bootstrap) return;
       state.wifiLimit = null;
@@ -492,6 +495,7 @@
       renderWifiProfiles();
       if (error.status === 401) throw error;
     }
+    return false;
   }
 
   async function writeWifi(path, method, body, message, saved) {
@@ -507,6 +511,12 @@
       }
       if (state.bootstrap === bootstrap) notice(tr(message));
     } catch (error) {
+      if (state.bootstrap !== bootstrap) return;
+      if (method === "PUT" && error.status === 409) {
+        try {
+          if (!await refreshWifiAfterWrite(bootstrap)) return;
+        } catch (readbackError) { error = readbackError; }
+      }
       if (state.bootstrap === bootstrap) await handleFailure(error);
     } finally { wifiWriting = false; updateWifiActions(); }
   }
@@ -1188,7 +1198,7 @@
     const profiles = state.wifiProfiles.map(({id, ssid, priority}) => id === editId ?
       candidate : {id, ssid, priority, credential: "keep", password: ""});
     if (!editId) profiles.push(candidate);
-    return writeWifi("/api/wifi/profiles", "PUT", {profiles},
+    return writeWifi("/api/wifi/profiles", "PUT", {profiles, revision: state.wifiRevision},
       "WLAN-Profile dauerhaft gespeichert. Zum Anwenden die Prioritäten bewusst neu bewerten lassen.",
       () => resetWifiEditor(form));
   });

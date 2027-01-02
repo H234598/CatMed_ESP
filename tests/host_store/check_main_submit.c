@@ -1881,13 +1881,13 @@ static void test_all_physical_owners(void)
     puts("All physical owner categories: actual producer/backend interleave, copied intent, busy/stale/domain/PENDING_SHARED/result ownership PASS");
 }
 
-typedef struct {unsigned action;bool ok,value;atomic_bool done;size_t count;KatmedWebWifiStatusDiagnostic diagnostic;KatmedWebWifiProfileUpdate update;KatmedWebWifiProfileView views[KATMED_CONFIG_WIFI_MAX];} WifiClient;
+typedef struct {unsigned action;bool ok,value;atomic_bool done;size_t count;char revision[KATMED_WEB_WIFI_REVISION_SIZE];KatmedWebWifiStatusDiagnostic diagnostic;KatmedWebWifiProfileUpdate update;KatmedWebWifiProfileView views[KATMED_CONFIG_WIFI_MAX];} WifiClient;
 static void *wifi_client(void *context)
 {
     WifiClient *c=context;
     switch(c->action){
-    case 0:c->ok=web_wifi_save_profiles(&runtime,&c->update,1);break;
-    case 1:c->ok=web_wifi_list_profiles(&runtime,c->views,KATMED_CONFIG_WIFI_MAX,&c->count);break;
+    case 0:c->ok=web_wifi_save_profiles(&runtime,&c->update,1,c->revision)==KATMED_WEB_WIFI_SAVE_OK;break;
+    case 1:c->ok=web_wifi_list_profiles(&runtime,c->views,KATMED_CONFIG_WIFI_MAX,&c->count,c->revision);break;
     case 2:c->ok=web_wifi_delete_profile(&runtime,c->update.id);break;
     case 3:c->ok=web_wifi_configured(&runtime,&c->value,&c->diagnostic);break;
     case 5:c->ok=web_wifi_recovery_available(&runtime,&c->value,&c->diagnostic);break;
@@ -1898,6 +1898,7 @@ static void *wifi_client(void *context)
 }
 static void wifi_owner_call(WifiClient *c)
 {
+    if(c->action==0)wifi_revision(&runtime,c->revision);
     pthread_t thread;assert(pthread_create(&thread,NULL,wifi_client,c)==0);
     while(!atomic_load(&c->done)){katmed_config_poll(config_execute,&runtime);const struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
     pthread_join(thread,NULL);
@@ -1942,6 +1943,68 @@ static void test_wifi_owner(void)
     status=(WifiClient){.action=5};wifi_owner_call(&status);assert(status.ok && !status.value);
     status=(WifiClient){.action=3};wifi_owner_call(&status);assert(!status.ok);
     puts("Real HTTP WiFi callbacks -> copied bridge -> owner -> real Store: list/KEEP/save/delete/reconnect/invalid/cancel/commitfailure/physical interleave PASS");
+}
+
+static KatmedConfigResponse wifi_owner_request(const KatmedConfigRequest *request)
+{
+    KatmedConfigResponse response={0};
+    config_execute(&runtime,request,&response);
+    return response;
+}
+
+static void test_wifi_list_revision(void)
+{
+    committed_length=0;
+    initialize_runtime();
+    const KatmedConfigRequest list={.operation=KATMED_CONFIG_WIFI_LIST};
+    KatmedConfigResponse initial=wifi_owner_request(&list);
+    assert(initial.status==KATMED_CONFIG_OK && initial.wifi.count==0);
+    KatmedConfigRequest save={.operation=KATMED_CONFIG_WIFI_SAVE,.wifi.count=1};
+    save.wifi.profiles[0]=(KatmedConfigWifiUpdate){
+        .priority=1,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_OPEN,.ssid="synthetic-original"};
+    strcpy(save.revision,initial.snapshot.revision);
+    assert(wifi_owner_request(&save).status==KATMED_CONFIG_OK);
+    KatmedConfigResponse before_add=wifi_owner_request(&list);
+    assert(before_add.wifi.count==1 && before_add.wifi.profiles[0].id);
+    KatmedConfigRequest stale=save;
+    stale.wifi.profiles[0].id=before_add.wifi.profiles[0].id;
+    stale.wifi.profiles[0].credential_action=KATMED_WEB_WIFI_CREDENTIAL_KEEP;
+    strcpy(stale.revision,before_add.snapshot.revision);
+    KatmedConfigRequest add=stale;
+    add.wifi.count=2;
+    add.wifi.profiles[1]=(KatmedConfigWifiUpdate){
+        .priority=2,.credential_action=KATMED_WEB_WIFI_CREDENTIAL_OPEN,.ssid="synthetic-fallback"};
+    assert(wifi_owner_request(&add).status==KATMED_CONFIG_OK);
+
+    strcpy(stale.wifi.profiles[0].ssid,"synthetic-renamed");
+    const unsigned committed_writes=writes;
+    assert(wifi_owner_request(&stale).status==KATMED_CONFIG_STALE);
+    assert(writes==committed_writes && runtime.store.record.wifi_profile_count==2);
+    KatmedConfigResponse after_add=wifi_owner_request(&list);
+    assert(after_add.snapshot.revision[0] &&
+           strcmp(before_add.snapshot.revision,after_add.snapshot.revision));
+    assert(wifi_owner_request(&stale).status==KATMED_CONFIG_STALE);
+    assert(writes==committed_writes);
+    strcpy(add.revision,after_add.snapshot.revision);
+    add.wifi.profiles[0]=stale.wifi.profiles[0];
+    add.wifi.profiles[1].id=after_add.wifi.profiles[1].id;
+    add.wifi.profiles[1].credential_action=KATMED_WEB_WIFI_CREDENTIAL_KEEP;
+    assert(wifi_owner_request(&add).status==KATMED_CONFIG_OK);
+    assert(runtime.store.record.wifi_profile_count==2);
+    assert(runtime.store.record.wifi_profiles[1].id==after_add.wifi.profiles[1].id);
+    KatmedConfigResponse renamed=wifi_owner_request(&list);
+    assert(store_set_language(&runtime.store,1)==STORE_OK);
+    KatmedConfigResponse language_changed=wifi_owner_request(&list);
+    assert(!strcmp(language_changed.snapshot.revision,renamed.snapshot.revision));
+    strcpy(add.revision,renamed.snapshot.revision);
+    add.wifi.profiles[0].credential_action=KATMED_WEB_WIFI_CREDENTIAL_REPLACE;
+    strcpy(add.wifi.profiles[0].password,"synthetic-new-password");
+    assert(wifi_owner_request(&add).status==KATMED_CONFIG_OK);
+    KatmedConfigResponse credentials_changed=wifi_owner_request(&list);
+    assert(strcmp(credentials_changed.snapshot.revision,renamed.snapshot.revision));
+    assert(wifi_owner_request(&add).status==KATMED_CONFIG_STALE);
+    puts("A stale WLAN list cannot overwrite a concurrently added fallback");
+    puts("WLAN revisions track credentials and ignore unrelated settings");
 }
 
 static void test_owner_domain_completion(void)
@@ -2596,6 +2659,7 @@ int main(int argc, char **argv)
     if(argc==2 && !strncmp(argv[1],"physical_category_",18)){test_one_physical_category((unsigned)(argv[1][18]-'0'));return 0;}
     if(argc==2 && !strcmp(argv[1],"physical_owners")){test_all_physical_owners();return 0;}
     if(argc==2 && !strcmp(argv[1],"wifi_owner")){test_wifi_owner();return 0;}
+    if(argc==2 && !strcmp(argv[1],"wifi_list_revision")){test_wifi_list_revision();return 0;}
     if(argc==2 && !strcmp(argv[1],"owner_snapshot")){test_owner_snapshot();return 0;}
     if(argc==2 && !strcmp(argv[1],"language_clock_owner")){return test_language_physical_clock();}
     if(argc==2 && !strcmp(argv[1],"language_http_owner")){test_language_http_owner();return 0;}

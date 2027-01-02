@@ -239,6 +239,12 @@ static char *append_escaped(char *out, const char *value)
     return out;
 }
 
+static bool wifi_revision_valid(const char revision[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    return revision[KATMED_WEB_WIFI_REVISION_SIZE - 1] == '\0' &&
+           strspn(revision, "0123456789abcdef") == KATMED_WEB_WIFI_REVISION_SIZE - 1;
+}
+
 static esp_err_t wifi_get(httpd_req_t *req)
 {
     bool configured = false, recovery = false;
@@ -246,7 +252,8 @@ static esp_err_t wifi_get(httpd_req_t *req)
     KatmedWebWifiProfileView *profiles = NULL;
     char *body = NULL;
     char *cursor;
-    size_t body_capacity = 128;
+    char revision[KATMED_WEB_WIFI_REVISION_SIZE] = {0};
+    size_t body_capacity = 192;
     if (!authorize(req, false)) return ESP_OK;
     KatmedWebWifiRenderSnapshot render={0};
     const bool during_render=wifi_services.render_snapshot &&
@@ -290,9 +297,10 @@ static esp_err_t wifi_get(httpd_req_t *req)
     if (during_render) {
         count=render.count;
         if (count) memcpy(profiles,render.profiles,count*sizeof(*profiles));
+        memcpy(revision,render.revision,sizeof(revision));
     } else list_ok=wifi_services.list_profiles(wifi_services.context, profiles,
-                                               capacity, &count);
-    if (!list_ok || count > limit) {
+                                               capacity, &count, revision);
+    if (!list_ok || count > limit || !wifi_revision_valid(revision)) {
         free(profiles);
         return wifi_error(req, "503 Service Unavailable", "wifi_unavailable",
                           "Die gespeicherten WLAN-Profile sind derzeit nicht verfügbar.");
@@ -306,8 +314,8 @@ static esp_err_t wifi_get(httpd_req_t *req)
     if (!body) { free(profiles); return ESP_ERR_NO_MEM; }
     cursor = body;
     cursor += (size_t)snprintf(cursor, body_capacity,
-        "{\"configured\":%s,\"recovery_available\":%s,\"profile_limit\":%zu,\"profiles\":[",
-        configured ? "true" : "false", recovery ? "true" : "false", limit);
+        "{\"configured\":%s,\"recovery_available\":%s,\"profile_limit\":%zu,\"revision\":\"%s\",\"profiles\":[",
+        configured ? "true" : "false", recovery ? "true" : "false", limit, revision);
     for (size_t i = 0; i < count; ++i) {
         if (i) *cursor++ = ',';
         cursor += (size_t)snprintf(cursor, body_capacity - (size_t)(cursor - body),
@@ -534,34 +542,60 @@ static bool parse_profile(JsonCursor *cursor, KatmedWebWifiProfileUpdate *profil
     return true;
 }
 
-static bool parse_profiles(const char *body, size_t body_length, size_t limit,
-                           KatmedWebWifiProfileUpdate *profiles, size_t *count_out)
+static bool parse_profile_list(JsonCursor *cursor, size_t limit,
+                               KatmedWebWifiProfileUpdate *profiles, size_t *count_out)
 {
-    JsonCursor cursor = {.input = body, .length = body_length, .offset = 0};
-    char key[16];
     size_t count = 0;
-    if (!json_expect(&cursor, '{') || !json_string(&cursor, key, sizeof(key), NULL) ||
-        strcmp(key, "profiles") != 0 || !json_expect(&cursor, ':') ||
-        !json_expect(&cursor, '[')) return false;
-    json_skip_space(&cursor);
-    if (cursor.offset < cursor.length && cursor.input[cursor.offset] != ']') {
+    if (!json_expect(cursor, '[')) return false;
+    json_skip_space(cursor);
+    if (cursor->offset < cursor->length && cursor->input[cursor->offset] != ']') {
         for (;;) {
-            if (count >= limit || !parse_profile(&cursor, &profiles[count])) return false;
+            if (count >= limit || !parse_profile(cursor, &profiles[count])) return false;
             for (size_t j = 0; j < count; ++j) {
                 if ((profiles[count].id && profiles[j].id == profiles[count].id) ||
                     strcmp(profiles[j].ssid, profiles[count].ssid) == 0) return false;
             }
             ++count;
-            json_skip_space(&cursor);
-            if (cursor.offset < cursor.length && cursor.input[cursor.offset] == ']') break;
-            if (!json_expect(&cursor, ',')) return false;
+            json_skip_space(cursor);
+            if (cursor->offset < cursor->length && cursor->input[cursor->offset] == ']') break;
+            if (!json_expect(cursor, ',')) return false;
         }
     }
-    if (!json_expect(&cursor, ']') || !json_expect(&cursor, '}')) return false;
-    json_skip_space(&cursor);
-    if (cursor.offset != cursor.length) return false;
     *count_out = count;
-    return true;
+    return json_expect(cursor, ']');
+}
+
+static bool parse_wifi_revision(JsonCursor *cursor, char revision[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    size_t length = 0;
+    if (!json_string(cursor, revision, KATMED_WEB_WIFI_REVISION_SIZE, &length) ||
+        length != KATMED_WEB_WIFI_REVISION_SIZE - 1) return false;
+    return wifi_revision_valid(revision);
+}
+
+static bool parse_profiles(const char *body, size_t body_length, size_t limit,
+                           KatmedWebWifiProfileUpdate *profiles, size_t *count,
+                           char revision[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    JsonCursor cursor = {.input = body, .length = body_length, .offset = 0};
+    bool have_list = false, have_revision = false;
+    if (!json_expect(&cursor, '{')) return false;
+    for (unsigned field = 0; field < 2; ++field) {
+        char key[16];
+        if ((field && !json_expect(&cursor, ',')) ||
+            !json_string(&cursor, key, sizeof(key), NULL) ||
+            !json_expect(&cursor, ':')) return false;
+        if (!have_list && strcmp(key, "profiles") == 0) {
+            if (!parse_profile_list(&cursor, limit, profiles, count)) return false;
+            have_list = true;
+        } else if (!have_revision && strcmp(key, "revision") == 0) {
+            if (!parse_wifi_revision(&cursor, revision)) return false;
+            have_revision = true;
+        } else return false;
+    }
+    if (!json_expect(&cursor, '}')) return false;
+    json_skip_space(&cursor);
+    return cursor.offset == cursor.length;
 }
 
 static esp_err_t wifi_profiles_save(httpd_req_t *req)
@@ -569,6 +603,7 @@ static esp_err_t wifi_profiles_save(httpd_req_t *req)
     char content_type[48];
     char *body = NULL;
     size_t body_length = 0, limit = 0, count = 0;
+    char revision[KATMED_WEB_WIFI_REVISION_SIZE];
     KatmedWebWifiProfileUpdate *profiles = NULL;
     if (!authorize(req, true)) return ESP_OK;
     if (httpd_req_get_hdr_value_str(req, "Content-Type", content_type,
@@ -589,7 +624,7 @@ static esp_err_t wifi_profiles_save(httpd_req_t *req)
                           "Der WLAN-Speicher ist derzeit nicht verfügbar.");
     }
     if (limit) profiles = calloc(limit, sizeof(*profiles));
-    if ((limit && !profiles) || !parse_profiles(body, body_length, limit, profiles, &count)) {
+    if ((limit && !profiles) || !parse_profiles(body, body_length, limit, profiles, &count, revision)) {
         if (profiles) { secure_wipe(profiles, limit * sizeof(*profiles)); free(profiles); }
         secure_wipe(body, body_length); free(body);
         return wifi_error(req, "422 Unprocessable Content", "wifi_input",
@@ -609,14 +644,15 @@ static esp_err_t wifi_profiles_save(httpd_req_t *req)
     }
     for (size_t i = 0; i < count; ++i)
         profiles[i].priority = (uint32_t)(i + 1);
-    if (!wifi_services.save_profiles_atomic(wifi_services.context, profiles, count)) {
-        if (profiles) { secure_wipe(profiles, limit * sizeof(*profiles)); free(profiles); }
-        secure_wipe(body, body_length); free(body);
-        return wifi_error(req, "503 Service Unavailable", "wifi_save_failed",
-                          "Die WLAN-Profile konnten nicht dauerhaft gespeichert werden.");
-    }
+    const KatmedWebWifiSaveResult result = wifi_services.save_profiles_atomic(
+        wifi_services.context, profiles, count, revision);
     if (profiles) { secure_wipe(profiles, limit * sizeof(*profiles)); free(profiles); }
     secure_wipe(body, body_length); free(body);
+    if (result == KATMED_WEB_WIFI_SAVE_STALE)
+        return wifi_error(req, "409 Conflict", "stale", "Die WLAN-Profile haben sich geändert.");
+    if (result != KATMED_WEB_WIFI_SAVE_OK)
+        return wifi_error(req, "503 Service Unavailable", "wifi_save_failed",
+                          "Die WLAN-Profile konnten nicht dauerhaft gespeichert werden.");
     return wifi_reply(req, "200 OK", "{\"saved\":true,\"reconnect_required\":true}");
 }
 

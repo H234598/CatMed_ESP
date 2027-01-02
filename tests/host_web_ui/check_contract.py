@@ -62,13 +62,12 @@ def expect(status, result):
 
 def run(info):
     files = {name: (ASSETS / name).read_bytes() for name in ("index.html", "style.css", "app.js", "i18n.js")}
-    # Twelve-language setup, brightness/night controls and copy progress now
-    # include localized setup exit guidance. Keep a tight 214 KiB host-asset bound;
-    # this is not a target RAM budget. Native gzip and app-slot bounds remain
-    # independently enforced by firmware builds and their existing checks.
+    # Keep the host response bounded while including revision-aware Wi-Fi editing.
+    # Firmware builds independently enforce native gzip and application slot limits.
+    limit = 215 * 1024
     asset_bytes = sum(map(len, files.values()))
-    if asset_bytes >= 214 * 1024:
-        raise AssertionError(f"Host web assets total {asset_bytes} bytes, expected less than 214 KiB")
+    if asset_bytes >= limit:
+        raise AssertionError(f"Host web assets total {asset_bytes} bytes, expected less than {limit} bytes")
     links = Links()
     links.feed(files["index.html"].decode())
     assert links.resources == ["/style.css", "/i18n.js", "/app.js"]

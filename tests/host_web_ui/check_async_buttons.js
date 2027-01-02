@@ -410,8 +410,9 @@ async function checkConcurrentImageRefresh() {
 const keptWifi = {id: 1, ssid: "fixture-kept", priority: 1, secured: true};
 const editedWifi = {id: 2, ssid: "fixture-edited", priority: 2, secured: false};
 
-function wifiReply(profiles) {
-  return {status: 200, body: {configured: true, recovery_available: true, profile_limit: 4, profiles}};
+const initialWifiRevision = "a".repeat(32);
+function wifiReply(profiles, revision = initialWifiRevision) {
+  return {status: 200, body: {configured: true, recovery_available: true, profile_limit: 4, revision, profiles}};
 }
 
 async function wifiListAction(action, dataset) {
@@ -568,6 +569,36 @@ async function checkWifiWriteRefresh() {
     assert.equal(replies.length, 0);
   }
   console.log("Wi-Fi save and delete handle failed refresh and expired login without repeating the write: OK");
+}
+
+async function checkWifiListConflictPreservesDraft() {
+  await loadWifiEdit();
+  window.__testShow("private-view");
+  const password = element("wifi-password");
+  const ssid = element("wifi-ssid");
+  const form = element("wifi-profile-form");
+  const editId = form.dataset.editId;
+  password.value = "synthetic-still-editing";
+  const updatedRevision = "b".repeat(32);
+  const addedProfile = {id: 3, ssid: "Other fallback", priority: 3, secured: false};
+  const profiles = [keptWifi, editedWifi, addedProfile];
+  const before = calls.length;
+  replies.push({status: 409, body: {error: "stale"}}, wifiReply(profiles, updatedRevision));
+  await submit(form.id);
+  assert.deepEqual(calls.slice(before).map(call => call.options.method), ["PUT", "GET"]);
+  assert.equal(JSON.parse(calls[before].options.body).revision, initialWifiRevision);
+  assert.equal(password.value,"synthetic-still-editing");
+  assert.equal(ssid.value,"fixture-user-edit");
+  assert.equal(form.dataset.editId,editId);
+  assert.equal(window.__testState.wifiProfiles.length,3);
+  assert.equal(element("notice").classList.error,true);
+  replies.push({status: 200, body: {saved: true}}, wifiReply(profiles, updatedRevision));
+  await submit(form.id);
+  const retryBody = JSON.parse(calls[before + 2].options.body);
+  assert.equal(retryBody.revision,updatedRevision);
+  assert.ok(retryBody.profiles.some(profile => profile.id === addedProfile.id));
+  assert.equal(replies.length,0);
+  console.log("WLAN list conflict refreshes the new fallback and preserves the user's draft: OK");
 }
 
 async function checkWifiCompletionAfterSessionChange() {
@@ -1524,7 +1555,7 @@ async function checkRuntimeSetupActions(first) {
     "/api/runtime-setup": {configured:true,mode:0,revision:"setup-r1",setup_open:false,time_source:"time.test"},
     "/api/client-cert": {enrolled:false},
     "/api/server-identity": {state:"active"},
-    "/api/wifi": {configured:true,recovery_available:true,profile_limit:8,profiles:[]},
+    "/api/wifi": {configured:true,recovery_available:true,profile_limit:8,revision:initialWifiRevision,profiles:[]},
     "/api/images?offset=0": {images:[],used_bytes:0,free_bytes:1024,image_count:0,generation:7,next_offset:false},
     "/api/catalog/images?offset=0": {images:[],catalog_count:0,offset:0},
     "/api/probe-after-failure": {ok:true}
@@ -1757,6 +1788,7 @@ async function checkRuntimeSetupActions(first) {
   await checkWifiStaleEdit();
   await checkWifiEditorPending();
   await checkWifiWriteRefresh();
+  await checkWifiListConflictPreservesDraft();
   await checkWifiCompletionAfterSessionChange();
   await checkWifiReconnectCanBeRequestedAgain();
   await checkRuntimeSetupActions("save");

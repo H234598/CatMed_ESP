@@ -73,7 +73,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 c++ -Wl,--gc-sections "$out/main.o" "$out/navigation.o" "$out/i18n_catalog.o" "$out/reset_journal.o" "$out/time.o" "$out/core.o" "$out/store.o" "$out/bridge.o" "${extra_objects[@]}" -pthread -lz -o "$out/check_main_submit"
 if [[ $# -eq 0 ]]; then
     for mode in night night_bridge language_owner language_http_owner language_clock_owner \
-                physical_owners wifi_owner owner_snapshot owner_completion setup_save_clock \
+                physical_owners wifi_owner wifi_list_revision owner_snapshot owner_completion setup_save_clock \
                 system_datetime reset_display_retry; do
         "$out/check_main_submit" "$mode"
     done

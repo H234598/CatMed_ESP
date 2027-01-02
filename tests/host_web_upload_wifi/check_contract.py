@@ -119,7 +119,7 @@ class RouteContractTests(unittest.TestCase):
         self.assertIn('api(`/api/catalog/images?offset=${offset}`)', source)
         self.assertIn('api("/api/images/import" + query, "POST")', source)
         self.assertIn('"/api/images?id=" + encodeURIComponent(image.id)', source)
-        self.assertIn('writeWifi("/api/wifi/profiles", "PUT", {profiles},', source)
+        self.assertIn('writeWifi("/api/wifi/profiles", "PUT", {profiles, revision: state.wifiRevision},', source)
         self.assertIn('"/api/wifi/reconnect", "POST"', source)
         self.assertIn('api("/api/factory-reset/prepare", "POST", {})', source)
         self.assertIn('api("/api/factory-reset/cancel", "POST", {})', source)

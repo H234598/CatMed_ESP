@@ -186,6 +186,8 @@ typedef struct {
     bool open;
     bool uncertain;
     bool catalog_mismatch;
+    /* Monotonic within a boot. Changes only with a committed profile set. */
+    uint64_t wifi_revision;
     /* Per Store instance; read-only diagnostics, never serialized to NVS. */
     uint32_t backend_read_failures;
     uint32_t decoded_load_failures;

@@ -897,6 +897,13 @@ static bool publish_ui_owner(Runtime *rt)
     return next.ready;
 }
 
+static void wifi_revision(const Runtime *rt, char out[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    /* An opaque version of the list, unrelated to network credentials. */
+    (void)snprintf(out,KATMED_WEB_WIFI_REVISION_SIZE,"%016" PRIx64 "%016" PRIx64,
+                   rt->boot_domain,rt->store.wifi_revision);
+}
+
 static void publish_render_owner(Runtime *rt)
 {
     bool valid=publish_ui_owner(rt);
@@ -906,6 +913,7 @@ static void publish_render_owner(Runtime *rt)
         wifi.recovery=true;
         wifi.limit=store_wifi_profile_limit();
         wifi.count=rt->store.record.wifi_profile_count;
+        wifi_revision(rt,wifi.revision);
         valid=wifi.limit==KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES && wifi.count<=wifi.limit;
         for (size_t i=0;valid && i<wifi.count;++i) {
             const StoreWifiProfile *source=&rt->store.record.wifi_profiles[i];
@@ -2189,6 +2197,7 @@ static void wifi_execute(Runtime *rt,const KatmedConfigRequest *request,KatmedCo
         ok=owner_wifi_list_profiles(rt,views,KATMED_CONFIG_WIFI_MAX,&count);
         if(ok){
             response->wifi.count=(uint8_t)count;
+            wifi_revision(rt,response->snapshot.revision);
             for(size_t i=0;i<count;++i){
                 response->wifi.profiles[i]=(KatmedConfigWifiView){.id=views[i].id,.priority=views[i].priority,.secured=views[i].secured};
                 memcpy(response->wifi.profiles[i].ssid,views[i].ssid,sizeof(views[i].ssid));
@@ -2196,6 +2205,14 @@ static void wifi_execute(Runtime *rt,const KatmedConfigRequest *request,KatmedCo
         }
         web_wipe(views,sizeof(views));
     }else if(request->operation==KATMED_CONFIG_WIFI_SAVE){
+        if (web_wifi_ready(rt)) {
+            char current[KATMED_WEB_WIFI_REVISION_SIZE];
+            wifi_revision(rt,current);
+            if (strcmp(current,request->revision)) {
+                response->status=KATMED_CONFIG_STALE;
+                return;
+            }
+        }
         KatmedWebWifiProfileUpdate updates[KATMED_CONFIG_WIFI_MAX]={0};
         if(request->wifi.count>KATMED_CONFIG_WIFI_MAX)return;
         for(size_t i=0;i<request->wifi.count;++i){
@@ -2249,9 +2266,10 @@ static bool web_wifi_profile_limit(void *context,size_t *out,KatmedWebWifiStatus
     if(!out || !web_wifi_status(context,&response,3u,diagnostic) || !response.wifi.ready)return false;
     *out=response.wifi.limit;return true;
 }
-static bool web_wifi_list_profiles(void *context,KatmedWebWifiProfileView *out,size_t capacity,size_t *count)
+static bool web_wifi_list_profiles(void *context,KatmedWebWifiProfileView *out,size_t capacity,size_t *count,
+                                   char revision[KATMED_WEB_WIFI_REVISION_SIZE])
 {
-    if(!context || !count || (!out && capacity))return false;
+    if(!context || !count || !revision || (!out && capacity))return false;
     const KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_LIST};
     KatmedConfigResponse response={0};
     if(katmed_config_exchange(&request,&response,1500u)!=KATMED_CONFIG_OK || response.wifi.count>capacity || response.wifi.count>KATMED_CONFIG_WIFI_MAX)return false;
@@ -2259,24 +2277,30 @@ static bool web_wifi_list_profiles(void *context,KatmedWebWifiProfileView *out,s
         out[i]=(KatmedWebWifiProfileView){.id=response.wifi.profiles[i].id,.priority=response.wifi.profiles[i].priority,.secured=response.wifi.profiles[i].secured};
         memcpy(out[i].ssid,response.wifi.profiles[i].ssid,sizeof(out[i].ssid));
     }
+    memcpy(revision,response.snapshot.revision,KATMED_WEB_WIFI_REVISION_SIZE);
     *count=response.wifi.count;return true;
 }
-static bool web_wifi_save_profiles(void *context,const KatmedWebWifiProfileUpdate *input,size_t count)
+static KatmedWebWifiSaveResult web_wifi_save_profiles(void *context,const KatmedWebWifiProfileUpdate *input,
+                                                      size_t count,const char *revision)
 {
-    if(!context || count>KATMED_CONFIG_WIFI_MAX || (count && !input))return false;
+    if(!context || !revision || count>KATMED_CONFIG_WIFI_MAX || (count && !input) ||
+       strlen(revision)!=KATMED_WEB_WIFI_REVISION_SIZE-1) return KATMED_WEB_WIFI_SAVE_UNAVAILABLE;
     KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_SAVE};
+    memcpy(request.revision,revision,KATMED_WEB_WIFI_REVISION_SIZE);
     request.wifi.count=(uint8_t)count;
     for(size_t i=0;i<count;++i){
         if(input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_KEEP &&
            input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_REPLACE &&
-           input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_OPEN){web_wipe(&request,sizeof(request));return false;}
+           input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_OPEN){web_wipe(&request,sizeof(request));return KATMED_WEB_WIFI_SAVE_UNAVAILABLE;}
         request.wifi.profiles[i]=(KatmedConfigWifiUpdate){.id=input[i].id,.priority=input[i].priority,.credential_action=(uint8_t)input[i].credential_action};
         memcpy(request.wifi.profiles[i].ssid,input[i].ssid,sizeof(input[i].ssid));
         memcpy(request.wifi.profiles[i].password,input[i].password,sizeof(input[i].password));
     }
     KatmedConfigResponse response={0};
-    const bool ok=katmed_config_exchange(&request,&response,1500u)==KATMED_CONFIG_OK;
-    web_wipe(&request,sizeof(request));return ok;
+    const KatmedConfigStatus status=katmed_config_exchange(&request,&response,1500u);
+    web_wipe(&request,sizeof(request));
+    if (status==KATMED_CONFIG_STALE) return KATMED_WEB_WIFI_SAVE_STALE;
+    return status==KATMED_CONFIG_OK ? KATMED_WEB_WIFI_SAVE_OK : KATMED_WEB_WIFI_SAVE_UNAVAILABLE;
 }
 static bool web_wifi_delete_profile(void *context,uint32_t id)
 {

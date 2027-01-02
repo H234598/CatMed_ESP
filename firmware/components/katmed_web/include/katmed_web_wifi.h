@@ -42,9 +42,17 @@ typedef struct {
  * metadata is copied; Store and credentials stay with the application task. */
 #define KATMED_WEB_WIFI_RENDER_SNAPSHOT 1
 #define KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES 4u
+#define KATMED_WEB_WIFI_REVISION_SIZE 33u
+
+typedef enum {
+    KATMED_WEB_WIFI_SAVE_OK,
+    KATMED_WEB_WIFI_SAVE_STALE,
+    KATMED_WEB_WIFI_SAVE_UNAVAILABLE,
+} KatmedWebWifiSaveResult;
 typedef struct {
     bool configured, recovery;
     size_t limit, count;
+    char revision[KATMED_WEB_WIFI_REVISION_SIZE];
     KatmedWebWifiProfileView profiles[KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES];
 } KatmedWebWifiRenderSnapshot;
 
@@ -59,13 +67,14 @@ typedef struct {
        adapter migrates legacy single-network state as priority 1; stored
        runtime profiles override explicitly selected private build defaults. */
     bool (*list_profiles)(void *context, KatmedWebWifiProfileView *out,
-                          size_t capacity, size_t *count);
+                          size_t capacity, size_t *count,
+                          char revision[KATMED_WEB_WIFI_REVISION_SIZE]);
     /* Optional atomic status+list view only while the owner is rendering. */
     bool (*render_snapshot)(void *context, KatmedWebWifiRenderSnapshot *out);
     /* Validates IDs, retains KEEP credentials, and atomically replaces the set. */
-    bool (*save_profiles_atomic)(void *context,
+    KatmedWebWifiSaveResult (*save_profiles_atomic)(void *context,
                                  const KatmedWebWifiProfileUpdate *profiles,
-                                 size_t count);
+                                 size_t count, const char *revision);
     bool (*delete_profile_atomic)(void *context, uint32_t id);
     /* Explicit user command only. Runtime tries profiles by priority, with
        stable order for ties, falls back after unreachable/bad-auth failures,
