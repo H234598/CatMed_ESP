@@ -97,7 +97,7 @@
     if (view !== "private-view") {
       $("setup-secret").value = "";
       $("runtime-password").value = "";
-      $("wifi-password").value = "";
+      resetWifiSession();
     }
     const dialog = $("factory-reset-dialog");
     if (view !== "private-view" && (resetPending || dialog.open)) {
@@ -481,18 +481,30 @@
       (state.wifiProfiles.length >= state.wifiLimit && !form.dataset.editId);
   }
 
+  function clearWifiStatus() {
+    state.wifiLimit = null;
+    state.wifiRevision = null;
+    state.wifiProfiles = [];
+    $("wifi-state").textContent = tr("Status unbekannt.");
+    $("wifi-limit").textContent = "";
+    renderWifiProfiles();
+  }
+
+  function resetWifiSession() {
+    resetWifiEditor($("wifi-profile-form"));
+    $("wifi-password").value = "";
+    clearWifiStatus();
+    $("wifi-reload").hidden = true;
+  }
+
   async function refreshWifiAfterWrite(bootstrap) {
     try {
       await loadWifi();
       return true;
     } catch (error) {
       if (state.bootstrap !== bootstrap) return;
-      state.wifiLimit = null;
-      state.wifiProfiles = [];
-      $("wifi-state").textContent = tr("Status unbekannt.");
-      $("wifi-limit").textContent = "";
+      clearWifiStatus();
       $("wifi-reload").hidden = false;
-      renderWifiProfiles();
       if (error.status === 401) throw error;
     }
     return false;
@@ -704,11 +716,15 @@
       show("login-view");
       return;
     }
+    resetWifiSession();
     show("private-view");
     $("save-status").textContent = tr("Aktuelle Werte werden geladen.");
     const [config, ...details] = await Promise.allSettled([
       loadConfig(), loadAcmeIdentifier(), loadRuntimeEinrichtung(), loadCertificate(),
-      loadServerIdentity(), loadWifi(), loadImages().catch(error => {
+      loadServerIdentity(), loadWifi().catch(error => {
+        if (state.bootstrap === bootstrap) $("wifi-reload").hidden = false;
+        throw error;
+      }), loadImages().catch(error => {
         if (state.bootstrap === bootstrap) $("media-usage").textContent = tr("Status unbekannt.");
         throw error;
       }), loadCatalog()

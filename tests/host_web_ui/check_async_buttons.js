@@ -1588,6 +1588,33 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(scenario.peak,1);
   assert.deepEqual([...scenario.completed].sort(),initialPaths);
 
+  const wifiForm = element("wifi-profile-form");
+  const resetWifiForm = wifiForm.reset;
+  wifiForm.reset = () => { element("wifi-ssid").value = ""; };
+  wifiForm.dataset.editId = "1";
+  element("wifi-ssid").value = "Previous Wi-Fi draft";
+  window.__testState.wifiProfiles = [keptWifi];
+  window.__testState.wifiRevision = "0".repeat(32);
+  element("wifi-profile-save").disabled = false;
+  scenario = {bodies,active:0,peak:0,completed:[],statuses:{"/api/wifi":503}};
+  const beforeWifiLogin = calls.length;
+  const replacementSession = window.__testApplyBootstrap({setup_required:false,authenticated:true});
+  assert.equal(element("wifi-profile-save").disabled,true,"Wi-Fi editor stays locked during new session readback");
+  await replacementSession;
+  assert.equal(window.__testState.wifiProfiles.length,0);
+  assert.equal(window.__testState.wifiRevision,null);
+  assert.equal(wifiForm.dataset.editId,undefined);
+  assert.equal(element("wifi-ssid").value,"");
+  assert.equal(element("wifi-profile-save").disabled,true,"failed readback leaves Wi-Fi editor locked");
+  assert.equal(element("wifi-reload").hidden,false,"a failed first read can be retried");
+  await submit(wifiForm.id);
+  assert.equal(calls.slice(beforeWifiLogin).some(call => call.options.method !== "GET"),false);
+  scenario.statuses = {};
+  await invoke("wifi-reload");
+  assert.equal(element("wifi-profile-save").disabled,false);
+  wifiForm.reset = resetWifiForm;
+  console.log("WLAN draft and list do not cross authenticated sessions: OK");
+
   scenario = {bodies,active:0,peak:0,completed:[],statuses:{
     "/api/images?offset=0":503, "/api/catalog/images?offset=0":401}};
   await window.__testApplyBootstrap({setup_required:false,authenticated:true});
@@ -1774,6 +1801,10 @@ async function checkRuntimeSetupActions(first) {
   window.__testState.bootstrap={csrf_token:"synthetic-csrf"};
   window.__testState.config=config;
   window.__testShow("private-view");
+  element("wifi-profile-form").dataset.editId = "1";
+  element("wifi-password").value = "discarded-fixture-password";
+  window.__testState.wifiProfiles = [keptWifi];
+  window.__testState.wifiRevision = "0".repeat(32);
   const beforeLogout=calls.length;
   replies.push({status:200,body:{authenticated:false}},{network:true});
   await click("logout");
@@ -1782,6 +1813,10 @@ async function checkRuntimeSetupActions(first) {
   assert.equal(window.__testState.config,null);
   assert.equal(element("private-view").hidden,true,"confirmed logout must hide private data before bootstrap retry-free failure");
   assert.equal(element("login-view").hidden,false);
+  assert.equal(element("wifi-password").value,"");
+  assert.equal(element("wifi-profile-form").dataset.editId,undefined);
+  assert.equal(window.__testState.wifiProfiles.length,0);
+  assert.equal(window.__testState.wifiRevision,null);
   assert.equal(replies.length,0);
   console.log("confirmed logout hides private view despite follow-up bootstrap failure: OK");
   await checkWifiValidEdit();
