@@ -98,6 +98,7 @@
       $("setup-secret").value = "";
       $("runtime-password").value = "";
       resetWifiSession();
+      acmeInput.value = "";
     }
     const dialog = $("factory-reset-dialog");
     if (view !== "private-view" && (resetPending || dialog.open)) {
@@ -359,30 +360,34 @@
   $("acme-identifier-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    const bootstrap = state.bootstrap;
+    const current = () => state.bootstrap === bootstrap;
     const draft = acmeInput.value;
     setBusy(form, true);
     try {
       if (acmeIdentifier === null) {
         await loadAcmeIdentifier();
-        notice(tr("Aktuelle Werte geladen."));
+        if (current()) notice(tr("Aktuelle Werte geladen."));
         return;
       }
       const value = await api("/api/acme-identifier", "PUT", {
         identifier: draft.trim(), previous: acmeIdentifier
       });
+      if (!current()) return;
       if (!value || typeof value.identifier !== "string") throw new Error("Invalid identifier response");
       acmeIdentifier = value.identifier;
       if (acmeInput.value === draft) acmeInput.value = acmeIdentifier;
       notice(tr("Einstellung gespeichert."));
     } catch (error) {
+      if (!current()) return;
       if (error.status === 409) {
         acmeIdentifier = null;
         try { await loadAcmeIdentifier(draft); }
-        catch (reloadError) { await handleFailure(reloadError); return; }
+        catch (reloadError) { if (current()) await handleFailure(reloadError); return; }
       }
-      await handleFailure(error);
+      if (current()) await handleFailure(error);
     }
-    finally { setBusy(form, false); }
+    finally { if (current()) setBusy(form, false); }
   });
 
   function renderCertificate(certificate) {
@@ -704,6 +709,8 @@
       throw new Error("Invalid bootstrap response");
     state.bootstrap = bootstrap;
     state.config = null;
+    acmeIdentifier = null;
+    setBusy($("acme-identifier-form"), false);
     setup = null;
     $("runtime-setup-refresh").hidden = !bootstrap.authenticated;
     setRuntimeSetupBusy(setupPending);

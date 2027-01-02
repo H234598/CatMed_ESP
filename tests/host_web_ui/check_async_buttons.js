@@ -1074,6 +1074,37 @@ async function checkRuntimeSetupActions(first) {
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), {
     identifier:"conflict-draft.example.invalid", previous:"external.example.invalid"
   });
+  for (const response of [
+    {status:200,body:{identifier:"old-session.example.invalid"}},
+    {status:409,body:{error:"stale"}},
+    {status:401,body:{error:"unauthorized"}},
+  ]) {
+    window.__testState.bootstrap = {csrf_token:"previous-session"};
+    replies.push({status:200,body:{identifier:"old-base.example.invalid"}});
+    await window.__loadAcmeIdentifier();
+    identifier.value = "old-session.example.invalid";
+    let release;
+    replies.push({...response,hold:new Promise(resolve => { release = resolve; })});
+    const before = calls.length;
+    const pending = submit("acme-identifier-form");
+    await new Promise(resolve => setImmediate(resolve));
+    await window.__testApplyBootstrap({authenticated:false,setup_required:false});
+    assert.equal(identifier.value,"","leaving the private view clears the identifier draft");
+    window.__testState.bootstrap = {csrf_token:"new-session"};
+    identifier.value = "old-session.example.invalid";
+    element("notice").textContent = "Current session";
+    release();
+    await pending;
+    assert.equal(element("notice").textContent,"Current session");
+    assert.deepEqual(calls.slice(before).map(call => call.url),["/api/acme-identifier"],
+      "the retired save must not read or reload the replacement session");
+    assert.equal(window.__testState.bootstrap.csrf_token,"new-session");
+  }
+  replies.push({status:200,body:{identifier:"current.example.invalid"}});
+  const firstInNewSession = calls.length;
+  await submit("acme-identifier-form");
+  assert.deepEqual(calls.slice(firstInNewSession).map(call => call.options.method),["GET"],
+    "the previous session's identifier is not available as a save revision");
   console.log("ACME identifier saves and conflict reloads preserve newer drafts: OK");
   }
   const config={revision:"synthetic-r1",medication_hours:"6",image_hours:"8",
