@@ -494,6 +494,23 @@
     }
   }
 
+  async function writeWifi(path, method, body, message, saved) {
+    const bootstrap = state.bootstrap;
+    wifiWriting = true;
+    updateWifiActions();
+    try {
+      await api(path, method, body);
+      if (state.bootstrap !== bootstrap) return;
+      if (saved) {
+        saved();
+        await refreshWifiAfterWrite(bootstrap);
+      }
+      if (state.bootstrap === bootstrap) notice(tr(message));
+    } catch (error) {
+      if (state.bootstrap === bootstrap) await handleFailure(error);
+    } finally { wifiWriting = false; updateWifiActions(); }
+  }
+
   $("wifi-reload").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     const bootstrap = state.bootstrap;
@@ -1166,28 +1183,14 @@
       notice(tr("Die Priorität muss eine positive ganze Zahl sein."), true);
       return;
     }
-    const bootstrap = state.bootstrap;
-    wifiWriting = true;
-    updateWifiActions();
-    try {
-      let profiles = state.wifiProfiles.map((profile) => ({
-        id: profile.id, ssid: profile.ssid, priority: profile.priority,
-        credential: "keep", password: ""
-      }));
-      const candidate = {
-        ...(editId ? {id: editId} : {}), ssid, priority,
-        credential: isOpen ? "open" : password ? "replace" : "keep", password
-      };
-      if (editId) profiles = profiles.map((profile) => profile.id === editId ? candidate : profile);
-      else profiles.push(candidate);
-      await api("/api/wifi/profiles", "PUT", {profiles});
-      if (state.bootstrap !== bootstrap) return;
-      resetWifiEditor(form);
-      await refreshWifiAfterWrite(bootstrap);
-      if (state.bootstrap === bootstrap)
-        notice(tr("WLAN-Profile dauerhaft gespeichert. Zum Anwenden die Prioritäten bewusst neu bewerten lassen."));
-    } catch (error) { if (state.bootstrap === bootstrap) await handleFailure(error); }
-    finally { wifiWriting = false; updateWifiActions(); }
+    const candidate = {id: editId || undefined, ssid, priority, password,
+      credential: isOpen ? "open" : password ? "replace" : "keep"};
+    const profiles = state.wifiProfiles.map(({id, ssid, priority}) => id === editId ?
+      candidate : {id, ssid, priority, credential: "keep", password: ""});
+    if (!editId) profiles.push(candidate);
+    return writeWifi("/api/wifi/profiles", "PUT", {profiles},
+      "WLAN-Profile dauerhaft gespeichert. Zum Anwenden die Prioritäten bewusst neu bewerten lassen.",
+      () => resetWifiEditor(form));
   });
 
   $("wifi-profile-list").addEventListener("click", async (event) => {
@@ -1208,33 +1211,21 @@
     }
     const remove = event.target.closest("button[data-profile-delete]");
     if (!remove) return;
-    const bootstrap = state.bootstrap;
-    wifiWriting = true;
-    updateWifiActions();
+    const id = remove.dataset.profileDelete;
     remove.disabled = true;
     try {
-      await api(`/api/wifi/profiles?id=${encodeURIComponent(remove.dataset.profileDelete)}`, "DELETE");
-      if (state.bootstrap !== bootstrap) return;
-      const form = $("wifi-profile-form");
-      if (form.dataset.editId === remove.dataset.profileDelete) resetWifiEditor(form);
-      await refreshWifiAfterWrite(bootstrap);
-      if (state.bootstrap === bootstrap)
-        notice(tr("WLAN-Profil entfernt. Die aktive Verbindung wird dadurch nicht automatisch gewechselt."));
-    } catch (error) { if (state.bootstrap === bootstrap) await handleFailure(error); }
-    finally { wifiWriting = false; updateWifiActions(); remove.disabled = false; }
+      await writeWifi(`/api/wifi/profiles?id=${encodeURIComponent(id)}`, "DELETE", null,
+        "WLAN-Profil entfernt. Die aktive Verbindung wird dadurch nicht automatisch gewechselt.", () => {
+          const form = $("wifi-profile-form");
+          if (form.dataset.editId === id) resetWifiEditor(form);
+        });
+    } finally { remove.disabled = false; }
   });
 
   $("wifi-reconnect").addEventListener("click", async () => {
     if (wifiWriting || !state.wifiProfiles.length) return;
-    const bootstrap = state.bootstrap;
-    wifiWriting = true;
-    updateWifiActions();
-    try {
-      await api("/api/wifi/reconnect", "POST", {});
-      if (state.bootstrap === bootstrap)
-        notice(tr("Prioritäten werden bei der bewussten Neuverbindung neu bewertet. Die Geräteadresse kann sich ändern."));
-    } catch (error) { if (state.bootstrap === bootstrap) await handleFailure(error); }
-    finally { wifiWriting = false; updateWifiActions(); }
+    return writeWifi("/api/wifi/reconnect", "POST", {},
+      "Prioritäten werden bei der bewussten Neuverbindung neu bewertet. Die Geräteadresse kann sich ändern.");
   });
 
   $("factory-reset-start").addEventListener("click", async () => {
