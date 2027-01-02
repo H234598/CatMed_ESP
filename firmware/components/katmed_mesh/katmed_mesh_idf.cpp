@@ -367,16 +367,19 @@ uint8_t local_status_flags(){
     if(occupied==KATMED_MESH_PEERS||ctx.status.now_ms<ctx.status.warning_until_ms)flags|=MS_CAPACITY;
     return flags;
 }
-uint8_t status_quality(){
+uint8_t status_quality(bool coordinator,uint16_t *root_members=nullptr){
     uint8_t flags=local_status_flags();
-    if(root()){
+    if(coordinator){
+        uint16_t members=1;
         for(unsigned i=0;i<KATMED_MESH_PEERS;++i){
             if(!fresh_hello(i))continue;
+            ++members;
             const auto &m=ctx.status.peers[i];
             if(!mesh_status_complete(&m,ctx.status.now_ms))flags|=MS_REBUILD;
             if(mesh_status_fresh(ctx.status.now_ms,m.status_ms,m.status_valid))
                 flags|=m.flags&uint8_t(MS_STORE_ERROR|MS_REBUILD|MS_CAPACITY|MS_SATURATED);
         }
+        if(root_members)*root_members=members;
     }else{
         const int i=status_peer(ctx.coordinator_device);
         if(i<0||!fresh_hello(unsigned(i))||
@@ -387,7 +390,7 @@ uint8_t status_quality(){
     }
     return flags;
 }
-void root_current(){
+void prepare_root_status_members(){
     auto &s=ctx.status;s.current_count=1;s.current[0]=ctx.services.store->record.device;
     for(unsigned i=0;i<KATMED_MESH_PEERS;++i)if(fresh_hello(i))
         s.current[s.current_count++]=ctx.sessions.peers[i].device;
@@ -405,8 +408,8 @@ void send_status(){
         s.advertised_generation=history.generation;
     }
     int chosen=-1;
-    if(root()){
-        root_current();
+    const bool coordinator=root();
+    if(coordinator){
         for(unsigned step=0;step<KATMED_MESH_PEERS;++step){
             const unsigned i=(s.recipient_cursor+step)%KATMED_MESH_PEERS;
             if(fresh_hello(i)){chosen=int(i);s.recipient_cursor=uint8_t((i+1)%KATMED_MESH_PEERS);break;}
@@ -418,9 +421,10 @@ void send_status(){
     EventId id{};if(!next_event_id(id))return;
     auto f=frame_for(MESH_STATUS,id,ctx.sessions.peers[chosen].device);
     (void)send_name_map(ctx.sessions.peers[chosen].device);
-    f.payload_length=mesh_status_encode(&history,uint8_t(root()?(status_quality()|MS_CURRENT):local_status_flags()),
-        m.cursor,root()?ctx.services.store->record.device:ctx.coordinator_device,
-        s.current,root()?s.current_count:0,f.payload);
+    if(coordinator)prepare_root_status_members();
+    f.payload_length=mesh_status_encode(&history,uint8_t(coordinator?(status_quality(coordinator)|MS_CURRENT):local_status_flags()),
+        m.cursor,coordinator?ctx.services.store->record.device:ctx.coordinator_device,
+        s.current,coordinator?s.current_count:0,f.payload);
     if(f.payload_length&&send_one(f))m.cursor=uint8_t((m.cursor+1)%pages);
 }
 void receive_status(const KatmedMeshFrame &f){
@@ -1214,10 +1218,13 @@ extern "C" void katmed_mesh_counts(KatmedMeshCounts *out){
     if(!out)return;
     *out=KatmedMeshCounts{};
     if(!current_group())return;
-    out->active=true;out->history=history.count;out->quality=status_quality();
+    const bool coordinator=root();
+    uint16_t root_members=0;
+    out->active=true;out->history=history.count;
+    out->quality=status_quality(coordinator,&root_members);
     if(!linked()){out->quality|=MS_REBUILD;return;}
-    if(root()){
-        root_current();out->current=ctx.status.current_count;
+    if(coordinator){
+        out->current=root_members;
         out->current_valid=ctx.status.clock_valid;
     }else{
         const int i=status_peer(ctx.coordinator_device);
@@ -1365,7 +1372,7 @@ extern "C" void katmed_mesh_poll(const ClockSample *now){
     /* The serial main loop owns both stores; never write from raw_receive. */
     mesh_history_commit(&history,ctx.services.store->scratch);
     if(root()&&ctx.status.clock_valid&&now->monotonic_ms-ctx.status.started_ms>=MESH_STATUS_FRESH_MS&&!history.error&&
-       !(status_quality()&uint8_t(MS_STORE_ERROR|MS_REBUILD|MS_CAPACITY|MS_SATURATED))){
+       !(status_quality(true)&uint8_t(MS_STORE_ERROR|MS_REBUILD|MS_CAPACITY|MS_SATURATED))){
         for(unsigned i=0;i<KATMED_MESH_PEERS;++i)if(pending_admission[i]&&admission_verified[i]){(void)mesh_history_admit(&history,pending_admission[i]);pending_admission[i]=0;admission_verified[i]=false;}
         mesh_history_commit(&history,ctx.services.store->scratch);
     }

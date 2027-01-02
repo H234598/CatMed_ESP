@@ -21,11 +21,13 @@
         KatmedMeshCounts counts{};
         if(fair){
             unsigned masks[8]{};uint64_t counters[8]{};
-            for(unsigned i=0;i<8;++i){counters[i]=1;hello_at(1000+i,counters[i]);}
+            for(unsigned i=0;i<8;++i){counters[i]=1;hello_at(1007-i,counters[i]);}
             for(unsigned tick=1;tick<=24;++tick){
+                katmed_mesh_counts(&counts);
+                assert(counts.current==9);
                 advance_now(1000+1000*tick);
                 // Keep HELLO membership fresh independently of status sends.
-                for(unsigned i=0;i<8;++i)hello_at(1000+i,++counters[i]);
+                for(unsigned i=0;i<8;++i)hello_at(1007-i,++counters[i]);
                 // At most the first poll of a tick can emit the extra status.
                 katmed_mesh_poll(&now);
                 unsigned n=0;
@@ -33,7 +35,11 @@
                     if(katmed_mesh_wire_decode(raw.data(),raw.size(),provision.group,provision.secret,&f)&&
                        f.kind==MESH_STATUS){
                         assert(f.recipient>=1000&&f.recipient<1008);
-                        masks[f.recipient-1000]|=1u<<f.payload[2];++n;
+                        MeshStatusPage page{};
+                        // The receiver rejects a list that is not strictly ascending.
+                        assert(mesh_status_decode(f.payload,f.payload_length,true,f.sender,&page));
+                        assert(page.current_count==9);
+                        masks[f.recipient-1000]|=1u<<page.page;++n;
                     }
                 }
                 assert(n==tick);
