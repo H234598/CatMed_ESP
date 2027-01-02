@@ -631,12 +631,23 @@
     }
   }
 
-  async function refreshImagesAfterWrite() {
+  async function writeImage(path, method, body, message, saved) {
+    const bootstrap = state.bootstrap;
+    const current = () => state.bootstrap === bootstrap;
     try {
-      await loadImages();
+      await api("/api/images" + path, method, body);
+      if (!current()) return;
+      saved?.();
+      try {
+        await loadImages();
+      } catch (error) {
+        if (!current()) return;
+        $("media-usage").textContent = tr("Status unbekannt.");
+        if (error.status === 401) throw error;
+      }
+      if (current()) notice(tr(message));
     } catch (error) {
-      $("media-usage").textContent = tr("Status unbekannt.");
-      if (error.status === 401) throw error;
+      if (current()) await handleFailure(error);
     }
   }
 
@@ -1351,12 +1362,10 @@
     imageUploadPending = true;
     setBusy(form, true);
     try {
-      await api("/api/images", "POST", file);
-      if (picker.files[0] === file) form.reset();
-      await refreshImagesAfterWrite();
-      notice(tr("Bild geprüft und gespeichert."));
-    } catch (error) { await handleFailure(error); }
-    finally {
+      await writeImage("", "POST", file, "Bild geprüft und gespeichert.", () => {
+        if (picker.files[0] === file) form.reset();
+      });
+    } finally {
       imageUploadPending = false;
       setBusy(form, false);
     }
@@ -1367,12 +1376,9 @@
     if (!button) return;
     button.disabled = true;
     try {
-      await api("/api/images?id=" + encodeURIComponent(button.dataset.imageId), "DELETE");
-      button.closest("li")?.remove();
-      await refreshImagesAfterWrite();
-      notice(tr("Bild entfernt."));
-    } catch (error) { await handleFailure(error); }
-    finally { button.disabled = false; }
+      await writeImage("?id=" + encodeURIComponent(button.dataset.imageId), "DELETE", null,
+        "Bild entfernt.", () => button.closest("li")?.remove());
+    } finally { button.disabled = false; }
   });
 
   $("catalog-image-list").addEventListener("click", async (event) => {
@@ -1382,11 +1388,8 @@
     try {
       const query = "?id=" + encodeURIComponent(button.dataset.catalogId) +
         "&profile=" + encodeURIComponent(button.dataset.catalogProfile);
-      await api("/api/images/import" + query, "POST");
-      await refreshImagesAfterWrite();
-      notice(tr("Mitgeliefertes Bild geprüft."));
-    } catch (error) { await handleFailure(error); }
-    finally { button.disabled = false; }
+      await writeImage("/import" + query, "POST", null, "Mitgeliefertes Bild geprüft.");
+    } finally { button.disabled = false; }
   });
 
   $("catalog-more").addEventListener("click", async () => {

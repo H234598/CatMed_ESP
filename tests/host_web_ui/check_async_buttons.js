@@ -247,6 +247,59 @@ async function checkImageWriteRefresh() {
   console.log("Image writes handle failed refresh and expired login without repeating the write: OK");
 }
 
+async function checkImageWriteAfterSessionChange() {
+  const state = window.__testState;
+  const form = element("image-upload-form");
+  const originalReset = form.reset;
+  let resets = 0;
+  let removed = 0;
+  form.reset = () => { resets++; };
+  element("image-upload").files = [new Blob(["fixture"], {type: "image/jpeg"})];
+  const remove = {dataset: {imageId: "2"}, closest: () => ({remove() { removed++; }})};
+  const catalog = {dataset: {catalogId: "3", catalogProfile: "1"}};
+  const actions = [
+    [() => submit(form.id), "/api/images"],
+    [() => element("image-list").listeners.click({target: {closest: () => remove}}), "/api/images?id=2"],
+    [() => element("catalog-image-list").listeners.click({target: {closest: () => catalog}}),
+      "/api/images/import?id=3&profile=1"]
+  ];
+  for (const [action, url] of actions) {
+    for (const stage of ["write-success", "write-failure", "readback"]) {
+      state.bootstrap = {csrf_token: "previous"};
+      let release;
+      const hold = new Promise(resolve => { release = resolve; });
+      const firstCall = calls.length;
+      const beforeResets = resets;
+      const beforeRemoval = removed;
+      if (stage === "readback") {
+        replies.push({status: 200, body: {}}, {status: 503, body: {error: "storage_busy"}, hold});
+      } else {
+        replies.push({status: stage === "write-success" ? 200 : 503, body: {}, hold});
+      }
+      const pending = action();
+      await new Promise(resolve => setImmediate(resolve));
+      const replacement = {csrf_token: "replacement"};
+      state.bootstrap = replacement;
+      element("notice").textContent = "Current session";
+      element("media-usage").textContent = "Current image list";
+      release();
+      await pending;
+      const expected = stage === "readback" ? [url, "/api/images?offset=0"] : [url];
+      assert.deepEqual(calls.slice(firstCall).map(call => call.url), expected);
+      assert.equal(state.bootstrap, replacement);
+      assert.equal(element("notice").textContent, "Current session");
+      assert.equal(element("media-usage").textContent, "Current image list");
+      if (stage !== "readback") {
+        assert.equal(resets, beforeResets);
+        assert.equal(removed, beforeRemoval);
+      }
+      assert.equal(replies.length, 0);
+    }
+  }
+  form.reset = originalReset;
+  console.log("Retired image writes and readbacks leave the replacement session alone: OK");
+}
+
 async function checkInterruptedImagePagination() {
   const list = element("image-list");
   list.replaceChildren = () => { list.children = []; };
@@ -904,6 +957,7 @@ async function checkRuntimeSetupActions(first) {
   if (process.argv[2] === "image_upload") {
     await checkImageUpload();
     await checkImageWriteRefresh();
+    await checkImageWriteAfterSessionChange();
     await checkConcurrentImageRefresh();
     await checkInterruptedImagePagination();
     await checkCatalogRefreshDuringPagination();
@@ -1896,6 +1950,7 @@ async function checkRuntimeSetupActions(first) {
   await checkRuntimeSetupActions("exit");
   await checkImageUpload();
   await checkImageWriteRefresh();
+  await checkImageWriteAfterSessionChange();
   await checkConcurrentImageRefresh();
   await checkCatalogRefreshDuringPagination();
   console.log("bounded real initial loaders, completion and rejection recovery: OK");
