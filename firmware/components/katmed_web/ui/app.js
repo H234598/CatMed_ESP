@@ -635,7 +635,7 @@
     const bootstrap = state.bootstrap;
     const current = () => state.bootstrap === bootstrap;
     try {
-      await api("/api/images" + path, method, body);
+      await api(`/api/images${path}`, method, body);
       if (!current()) return;
       saved?.();
       try {
@@ -1376,7 +1376,7 @@
     if (!button) return;
     button.disabled = true;
     try {
-      await writeImage("?id=" + encodeURIComponent(button.dataset.imageId), "DELETE", null,
+      await writeImage(`?id=${encodeURIComponent(button.dataset.imageId)}`, "DELETE", null,
         "Bild entfernt.", () => button.closest("li")?.remove());
     } finally { button.disabled = false; }
   });
@@ -1388,7 +1388,7 @@
     try {
       const query = "?id=" + encodeURIComponent(button.dataset.catalogId) +
         "&profile=" + encodeURIComponent(button.dataset.catalogProfile);
-      await writeImage("/import" + query, "POST", null, "Mitgeliefertes Bild geprüft.");
+      await writeImage(`/import${query}`, "POST", null, "Mitgeliefertes Bild geprüft.");
     } finally { button.disabled = false; }
   });
 
