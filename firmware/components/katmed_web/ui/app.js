@@ -515,7 +515,10 @@
       if (method === "PUT" && error.status === 409) {
         try {
           if (!await refreshWifiAfterWrite(bootstrap)) return;
-        } catch (readbackError) { error = readbackError; }
+        } catch (readbackError) {
+          if (state.bootstrap === bootstrap) await handleFailure(readbackError);
+          return;
+        }
       }
       if (state.bootstrap === bootstrap) await handleFailure(error);
     } finally { wifiWriting = false; updateWifiActions(); }
