@@ -121,7 +121,8 @@ typedef struct {
     uint64_t reset_now_ms;
     uint8_t reset_random_sequence;
     unsigned reset_arms, reset_cancel_attempts, reset_cancels, reset_confirms;
-    bool reset_cancel_blocked;
+    bool reset_cancel_blocked, reset_confirm_blocked;
+    unsigned reset_confirm_attempts;
 } Host;
 
 static bool reset_arm(void *context, bool from_web)
@@ -175,6 +176,8 @@ static bool reset_prepare_warning(void *context, char *out, size_t capacity, siz
 static int reset_confirm(void *context, const char *token, size_t length)
 {
     Host *host = context;
+    ++host->reset_confirm_attempts;
+    if (host->reset_confirm_blocked) return 2;
     if (!host->reset_warning || !katmed_reset_confirmation_consume(
             &host->reset_confirmation, token, length, host->reset_now_ms)) return 1;
     host->reset_warning = false;
@@ -801,9 +804,26 @@ static int check_uat_controls(int width, int height, const char *clock_action)
         assert(warning && lv_obj_is_scrollable(lv_obj_get_parent(warning)));
         assert(lv_obj_get_style_text_font(warning, 0) == &katmed_font_14);
         assert(host.reset_confirms == 0);
+        host.reset_confirm_blocked=true;
+        lv_obj_t *yes=lv_obj_get_parent(find_label(screen,"Ja, zurücksetzen"));
+        assert(gated_pointer_click(display,yes));
+        assert(host.reset_confirm_attempts==1 && host.reset_confirms==0);
+        assert(find_label_prefix(screen,"WARNUNG: Löscht") &&
+               host.reset_warning && host.reset_confirmation.valid);
+        host.reset_confirm_blocked=false;
+        lv_obj_send_event(yes,LV_EVENT_CLICKED,NULL);
+        assert(host.reset_confirm_attempts==1 && host.reset_confirms==0);
+        assert(gated_pointer_click(display,yes));
+        assert(host.reset_confirm_attempts==2 && host.reset_confirms==1 &&
+               !host.reset_warning && !host.reset_confirmation.valid);
+        host.reset_marker=true;
+        reset_simulate_hardware_boot(&host,true);
+        ui_reset_show_warning();
         lv_obj_t *no = lv_obj_get_parent(find_label(screen, "Nein"));
         assert(gated_pointer_click(display, no));
-        assert(host.reset_confirms == 0 && !host.reset_warning);
+        assert(host.reset_confirms == 1 && !host.reset_warning);
+        printf("reset confirmation survives a transient refusal and requires a fresh press: %dx%d\n",
+               width,height);
     }
     lv_display_delete(display);
     lv_deinit();

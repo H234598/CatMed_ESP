@@ -104,9 +104,27 @@ BoardResult board_set_backlight(bool awake){
     ++backlight_calls;
     return BOARD_OK;
 }
-static bool fail_ui_lock;
-bool lvgl_port_lock(uint32_t timeout){(void)timeout;return !fail_ui_lock;}
-void lvgl_port_unlock(void){}
+static bool fail_ui_lock, block_reset_lock_during_display, display_holds_reset_lock;
+static unsigned reset_display_closes;
+bool lvgl_port_lock(uint32_t timeout)
+{
+    (void)timeout;
+    if (fail_ui_lock) return false;
+    if (block_reset_lock_during_display) {
+        assert(xSemaphoreTake(reset_mutex,0)==pdTRUE);
+        display_holds_reset_lock=true;
+    }
+    return true;
+}
+void lvgl_port_unlock(void)
+{
+    if (display_holds_reset_lock) {
+        assert(xSemaphoreGive(reset_mutex)==pdTRUE);
+        display_holds_reset_lock=false;
+    }
+}
+__attribute__((weak)) bool ui_reset_offer_from_web(void){return false;}
+__attribute__((weak)) void ui_reset_close_remote(void){++reset_display_closes;}
 /* Standalone Main bridge only: native UI integration links its strong implementation. */
 static bool veto_display_rebuild;
 __attribute__((weak)) bool ui_prepare_display_rebuild(void){return !veto_display_rebuild;}
@@ -2507,8 +2525,44 @@ static void test_independent_system_datetime_unavailable(void)
     puts("manual clock: clock unavailable distinguished from invalid input on web and display");
 }
 
+static void test_reset_display_close_retry(void)
+{
+    memset(&runtime,0,sizeof(runtime));
+    reset_marker=false;
+    fake_microseconds=1000000;
+    reset_mutex=xSemaphoreCreateMutexStatic(&reset_mutex_storage);
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    assert(web_reset_cancel(&runtime)==KATMED_WEB_RESET_CANCELLED && !reset_marker);
+    const uint64_t generation=runtime.reset_web_close_generation;
+    fail_ui_lock=true;
+    reset_display_step(&runtime,monotonic_ms());
+    fail_ui_lock=false;
+    assert(runtime.reset_web_close && reset_display_closes==0);
+    block_reset_lock_during_display=true;
+    reset_display_step(&runtime,monotonic_ms());
+    block_reset_lock_during_display=false;
+    assert(runtime.reset_web_close && runtime.reset_web_close_generation==generation &&
+           reset_display_closes==0);
+    reset_display_step(&runtime,monotonic_ms());
+    reset_display_step(&runtime,monotonic_ms());
+    assert(!runtime.reset_web_close && reset_display_closes==1);
+    assert(!runtime.reset_requested && !runtime.reset_active && !reset_marker);
+
+    /* A newly armed tile must survive a notification for its predecessor. */
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    assert(web_reset_cancel(&runtime)==KATMED_WEB_RESET_CANCELLED && !reset_marker);
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    reset_display_step(&runtime,monotonic_ms());
+    assert(!runtime.reset_web_close && reset_display_closes==1 && reset_marker);
+    assert(katmed_runtime_reset_cancel(&runtime) && !reset_marker);
+    puts("reset display close retries both locks and cannot close a newer preparation");
+}
+
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"reset_display_retry")) {
+        test_reset_display_close_retry();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"system_datetime")){
         test_independent_system_datetime();
         test_independent_system_datetime_unavailable();

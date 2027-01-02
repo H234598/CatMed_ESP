@@ -71,5 +71,11 @@ c++ -std=c++17 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$repo_root/firmware/components/katmed_store/include" \
     -c "$repo_root/firmware/components/katmed_store/katmed_store.cpp" -o "$out/store.o"
 c++ -Wl,--gc-sections "$out/main.o" "$out/navigation.o" "$out/i18n_catalog.o" "$out/reset_journal.o" "$out/time.o" "$out/core.o" "$out/store.o" "$out/bridge.o" "${extra_objects[@]}" -pthread -lz -o "$out/check_main_submit"
-if [[ $# -eq 0 ]]; then "$out/check_main_submit" night; "$out/check_main_submit" night_bridge; "$out/check_main_submit" language_owner; "$out/check_main_submit" language_http_owner; "$out/check_main_submit" language_clock_owner; "$out/check_main_submit" physical_owners; "$out/check_main_submit" wifi_owner; "$out/check_main_submit" owner_snapshot; "$out/check_main_submit" owner_completion; "$out/check_main_submit" setup_save_clock; "$out/check_main_submit" system_datetime; fi
+if [[ $# -eq 0 ]]; then
+    for mode in night night_bridge language_owner language_http_owner language_clock_owner \
+                physical_owners wifi_owner owner_snapshot owner_completion setup_save_clock \
+                system_datetime reset_display_retry; do
+        "$out/check_main_submit" "$mode"
+    done
+fi
 "$out/check_main_submit" "$@"

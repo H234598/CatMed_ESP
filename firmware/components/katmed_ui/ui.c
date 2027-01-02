@@ -1717,10 +1717,14 @@ static void reset_execute(lv_event_t *event)
     const int result = ui.services.reset_confirm
         ? ui.services.reset_confirm(ui.services.context, ui.reset_token,
                                     ui.reset_token_length) : 2;
+    if (result != 0 && result != 1) {
+        ui.reset_dialog_pressed = false;
+        show_feedback(T("Reset nicht verfügbar"));
+        return;
+    }
     reset_dialog_close();
     show_feedback(result == 0 ? T("Reset vorgemerkt") :
-                  result == 1 ? T("Bestätigung abgelaufen; bitte neu starten") :
-                                T("Reset nicht verfügbar"));
+                               T("Bestätigung abgelaufen; bitte neu starten"));
 }
 
 static void reset_open(lv_event_t *event)

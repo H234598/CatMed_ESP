@@ -2360,6 +2360,37 @@ static void reset_web_offer_complete(Runtime *rt,uint64_t epoch,bool opened)
     }
 }
 
+static void reset_display_step(Runtime *rt,uint64_t now_ms)
+{
+    if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))!=pdTRUE) return;
+    const bool reset_offer=rt->reset_web_offer;
+    const uint64_t offer_epoch=rt->reset_web_offer_epoch;
+    const bool reset_close=rt->reset_web_close;
+    const bool reset_expired=reset_expired_locked(rt,now_ms);
+    const uint64_t expired_generation=rt->reset_generation;
+    xSemaphoreGive(reset_mutex);
+    if (!reset_offer && !reset_close && !reset_expired) return;
+    if (!lvgl_port_lock(100)) return;
+
+    /* A cancelled tile stays queued until both owners allow the close. */
+    if (reset_close && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
+        const bool current=rt->reset_web_close &&
+            reset_close_matches_locked(rt,rt->reset_web_close_generation);
+        rt->reset_web_close=false;
+        if (current) ui_reset_close_remote();
+        xSemaphoreGive(reset_mutex);
+    }
+    if (reset_expired && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
+        const bool current=rt->reset_generation==expired_generation &&
+            reset_expired_locked(rt,monotonic_ms());
+        const bool cancelled=current && reset_cancel_locked(rt);
+        xSemaphoreGive(reset_mutex);
+        if (cancelled) ui_reset_close_remote();
+    }
+    if (reset_offer) reset_web_offer_complete(rt,offer_epoch,ui_reset_offer_from_web());
+    lvgl_port_unlock();
+}
+
 static bool web_device_info(void *context, KatmedWebDeviceInfo *out)
 {
     Runtime *rt = context;
@@ -3322,47 +3353,7 @@ void app_main(void)
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_WEB);
         katmed_web_poll(now.monotonic_ms);
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
-        bool reset_offer=false, reset_close=false, reset_expired=false;
-        uint64_t reset_close_generation=0, reset_expired_generation=0;
-        uint64_t reset_offer_epoch=0;
-        if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-            reset_offer=runtime.reset_web_offer;
-            reset_offer_epoch=runtime.reset_web_offer_epoch;
-            reset_close=runtime.reset_web_close;
-            reset_close_generation=runtime.reset_web_close_generation;
-            reset_expired=reset_expired_locked(&runtime,now.monotonic_ms);
-            reset_expired_generation=runtime.reset_generation;
-            runtime.reset_web_close=false;
-            xSemaphoreGive(reset_mutex);
-        }
-        if (reset_offer || reset_close || reset_expired) {
-            if (lvgl_port_lock(100)) {
-                if (reset_close) {
-                    if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                        const bool current=reset_close_matches_locked(&runtime,
-                            reset_close_generation);
-                        if (current) ui_reset_close_remote();
-                        xSemaphoreGive(reset_mutex);
-                    }
-                }
-                if (reset_expired && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                    const bool current=runtime.reset_generation==reset_expired_generation &&
-                        reset_expired_locked(&runtime,monotonic_ms());
-                    const bool cancelled=current && reset_cancel_locked(&runtime);
-                    xSemaphoreGive(reset_mutex);
-                    if (cancelled)
-                        ui_reset_close_remote();
-                }
-                if (reset_offer) {
-                    reset_web_offer_complete(&runtime,reset_offer_epoch,
-                        ui_reset_offer_from_web());
-                }
-                lvgl_port_unlock();
-            } else if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                runtime.reset_web_close |= reset_close;
-                xSemaphoreGive(reset_mutex);
-            }
-        }
+        reset_display_step(&runtime,now.monotonic_ms);
         char pairing_code[7] = {0};
         bool pairing_visible = katmed_web_pairing_code(pairing_code);
         if (lvgl_port_lock(10)) {
