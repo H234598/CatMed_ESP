@@ -2797,38 +2797,8 @@ static void render_trace_observer(void *context, KatmedRenderInnerPhase phase,
     katmed_config_render_inner(phase,begin,outcome);
 }
 
-static bool render_ui_with_pairing(const AppState *state, const LocalSettings *local,
-                                   const ClockSample *clock, const BoardTouch *touch,
-                                   bool touch_valid, bool render_due, const char *pairing_code)
+static void deliver_display_results(void)
 {
-    /* A missed sample can hide either an I/O error or a swipe excursion.
-     * The next successful lock must cancel the whole contact before it may
-     * process another sample, including a valid-looking release. */
-    static bool contact_interrupted;
-    static bool projected_state_available;
-    static bool projected_alarm_active;
-    static Orientation projected_orientation;
-    static AlarmRoundId projected_round;
-    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,true,0);
-    const bool lvgl_locked=lvgl_port_lock(100);
-    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,false,
-                               (uint8_t)lvgl_locked);
-    if (!lvgl_locked) {
-#if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
-        if (!board_touch_sampler_running()) contact_interrupted = true;
-#else
-        contact_interrupted = true;
-#endif
-        return false;
-    }
-    if (pairing_code) {
-        if (pairing_code[0]) ui_set_pairing_code(pairing_code);
-        else ui_clear_pairing_code();
-    }
-#ifdef ESP_PLATFORM
-    if (runtime.mesh_started)
-        katmed_mesh_interaction_status(&interaction_snapshot, clock->monotonic_ms);
-#endif
     uint64_t emergency_observed,emergency_failed;
     display_mb_emergency_results(&display_mailbox,&emergency_observed,&emergency_failed);
     const UiRequest emergency={.kind=UI_REQUEST_EMERGENCY};
@@ -2846,15 +2816,18 @@ static bool render_ui_with_pairing(const AppState *state, const LocalSettings *l
         else ui_shared_result(runtime.shared_feedback>0);
         runtime.shared_feedback=0;
     }
-    const bool ui_awake = display_ui_awake(&runtime);
-    ui_set_display_awake(ui_awake);
+}
+
+static bool project_alarm_for_input(const AppState *state, const LocalSettings *local,
+                                    const ClockSample *clock, bool ui_awake)
+{
+    static bool projected_state_available;
+    static bool projected_alarm_active;
+    static Orientation projected_orientation;
+    static AlarmRoundId projected_round;
     /* ui_render skips dark frames. Re-project the current state on wake,
      * even if the previous dark tick saw the same alarm or orientation. */
     if (!ui_awake) projected_state_available = false;
-    if (contact_interrupted) {
-        ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
-        contact_interrupted = false;
-    }
     /* A new alarm or round must reach the UI before a release is evaluated.
      * This holds even on the 25 ms tick between scheduled redraws. */
     const bool alarm_changed = ui_awake && state != NULL && local != NULL &&
@@ -2870,6 +2843,12 @@ static bool render_ui_with_pairing(const AppState *state, const LocalSettings *l
         projected_round = state->round;
         projected_state_available = true;
     }
+    return alarm_changed;
+}
+
+static bool process_display_samples(const AppState *state, const ClockSample *clock,
+                                    const BoardTouch *touch, bool touch_valid)
+{
     bool input_processed = touch != NULL;
     if (touch != NULL) {
         display_touch_sample(state,touch,touch_valid);
@@ -2894,7 +2873,49 @@ static bool render_ui_with_pairing(const AppState *state, const LocalSettings *l
         }
         ui_set_display_awake(display_ui_awake(&runtime));
     }
+#else
+    (void)clock;
 #endif
+    return input_processed;
+}
+
+static bool render_ui_with_pairing(const AppState *state, const LocalSettings *local,
+                                   const ClockSample *clock, const BoardTouch *touch,
+                                   bool touch_valid, bool render_due, const char *pairing_code)
+{
+    /* A missed sample can hide either an I/O error or a swipe excursion.
+     * The next successful lock must cancel the whole contact before it may
+     * process another sample, including a valid-looking release. */
+    static bool contact_interrupted;
+    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,true,0);
+    const bool lvgl_locked=lvgl_port_lock(100);
+    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,false,
+                               (uint8_t)lvgl_locked);
+    if (!lvgl_locked) {
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
+        if (!board_touch_sampler_running()) contact_interrupted = true;
+#else
+        contact_interrupted = true;
+#endif
+        return false;
+    }
+    if (pairing_code) {
+        if (pairing_code[0]) ui_set_pairing_code(pairing_code);
+        else ui_clear_pairing_code();
+    }
+#ifdef ESP_PLATFORM
+    if (runtime.mesh_started)
+        katmed_mesh_interaction_status(&interaction_snapshot, clock->monotonic_ms);
+#endif
+    deliver_display_results();
+    const bool ui_awake = display_ui_awake(&runtime);
+    ui_set_display_awake(ui_awake);
+    if (contact_interrupted) {
+        ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
+        contact_interrupted = false;
+    }
+    const bool alarm_changed=project_alarm_for_input(state,local,clock,ui_awake);
+    const bool input_processed=process_display_samples(state,clock,touch,touch_valid);
     /* Without intervening input, the alarm projection already supplied this frame. */
     if (render_due && display_ui_awake(&runtime) && state != NULL && local != NULL &&
         (!alarm_changed || input_processed)) {
