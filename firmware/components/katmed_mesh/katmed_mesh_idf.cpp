@@ -1189,7 +1189,7 @@ extern "C" void katmed_mesh_stop(void){
     (void)esp_mesh_lite_disconnect();
 }
 extern "C" bool katmed_mesh_schedule_reconnect(void) {
-    if (!ctx.started || !ctx.services.store ||
+    if (!current_group() || ctx.provision.network_mode!=STORE_NETWORK_ONLINE ||
         ctx.services.store->record.wifi_profile_count==0) return false;
     ctx.wifi_reconnect_requested.store(true,std::memory_order_release);
     return true;

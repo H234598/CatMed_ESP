@@ -1894,7 +1894,14 @@ void test_uncertain_store(){
 int run_started_scenarios(int argc,char **argv,const uint8_t *catalog,StoreBackend backend,const StoreRecovery &recovery,bool network_case,bool mesh_only){
     if(run_rejoin_consumers_scenario(argc,argv)==0)return 0;
     if(network_case)return test_network_events(argv);
-    if(mesh_only){assert(mesh_starts==1 && router_configs==0);return 0;}
+    if(mesh_only){
+        assert(mesh_starts==1 && router_configs==0 && store.record.wifi_profile_count==1);
+        assert(!katmed_mesh_schedule_reconnect());
+        katmed_mesh_poll(&now);
+        assert(router_configs==0);
+        std::puts("Mesh-only mode rejects a router reconnect and retains saved profiles");
+        return 0;
+    }
     if(argc==2&&!std::strcmp(argv[1],"names_hostname_retry_netif"))return test_hostname_retry();
     if(run_names_barrier_scenario(argc,argv,catalog)==0)return 0;
     if(run_names_leaf_scenario(argc,argv,catalog)==0)return 0;
