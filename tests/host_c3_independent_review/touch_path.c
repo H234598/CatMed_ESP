@@ -49,7 +49,7 @@ static void sample(uint64_t at, bool down, int16_t x, bool lock_busy)
     board_touch_buffer_push(&samples, touch, BOARD_OK);
     busy = lock_busy;
     ClockSample now = {.monotonic_ms = at, .domain = 1};
-    (void)render_ui(&state, &local, &now, NULL, false, false, NULL);
+    (void)render_ui(&state, &local, &now, NULL, false, false);
     busy = false;
 }
 

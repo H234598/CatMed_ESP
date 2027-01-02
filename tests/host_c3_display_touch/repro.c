@@ -46,7 +46,7 @@ static void step_at(uint64_t ms, bool down, int x, bool lock_busy)
     BoardTouch touch = {.monotonic_ms = ms, .down = down, .x = x, .y = 100};
     board_touch_buffer_push(&touch_buffer, touch, BOARD_OK);
     locked = lock_busy;
-    (void)render_ui(&state, &local, &clock, NULL, false, false, NULL);
+    (void)render_ui(&state, &local, &clock, NULL, false, false);
     locked = false;
 }
 #define step(ms, down, busy) step_at(ms, down, 100, busy)

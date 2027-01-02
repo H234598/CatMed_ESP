@@ -839,7 +839,7 @@ static void test_night_due_backlight(void)
     fail_backlight=true;
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && !runtime.backlight_applied && !ui_display_awake);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
     assert(!ui_rendered_alarm);
     const unsigned presses=ui_touch_presses;
     BoardTouch touch={.down=true,.x=120,.y=120,.monotonic_ms=now.monotonic_ms};
@@ -851,7 +851,7 @@ static void test_night_due_backlight(void)
     now=clock_sample(runtime.boot_domain);
     display_policy_step(&runtime,&now);
     assert(backlight_enabled && ui_display_awake && backlight_calls==before+2 && applied_brightness==37);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
     assert(ui_rendered_alarm && "alarm must reach the UI on the first lit tick between scheduled redraws");
     touch.monotonic_ms+=10;
     display_touch_sample(&runtime.state,&touch,true);
@@ -2096,9 +2096,9 @@ static void test_owner_domain_completion(void)
     assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
     assert(runtime.shared_pending);mesh_shared_result(&runtime,runtime.shared_id,MESH_SHARED_REJECTED);
     ClockSample now=clock_sample(runtime.boot_domain);fail_ui_lock=true;
-    assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL) && runtime.shared_feedback==-1 && deferred_calls==0 && final_shared_calls==0);
+    assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==-1 && deferred_calls==0 && final_shared_calls==0);
     fail_ui_lock=false;publish_ui_owner(&runtime);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL) && runtime.shared_feedback==0 && deferred_calls==1 && final_shared_calls==1 && ui_completion_order==2);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==0 && deferred_calls==1 && final_shared_calls==1 && ui_completion_order==2);
     UiRequest done;UiSubmitResult result;assert(!display_mb_result(&display_mailbox,&done,&result));
     assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);(void)take_owner_result(&done);
     puts("Real queued confirm/domain/uncertain Store result and render lock miss -> deferred pending before final Mesh result -> no stuck slot PASS");
@@ -2166,7 +2166,7 @@ extern unsigned host_emergency_ordinary_feedback(void);
 static void render_emergency_results(void)
 {
     publish_ui_owner(&runtime);ClockSample now=clock_sample(runtime.boot_domain);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
 }
 static void test_emergency_owner(void)
 {
@@ -2200,7 +2200,7 @@ static void test_emergency_owner(void)
         unsigned feedbacks=host_emergency_feedback_calls();
         if(phase==3){
             fail_ui_lock=true;ClockSample now=clock_sample(runtime.boot_domain);
-            assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
+            assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
             assert(display_mailbox.state==3 && display_mailbox.emergency_observed==3 && host_emergency_feedback_calls()==feedbacks);
             fail_ui_lock=false;
         }

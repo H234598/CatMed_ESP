@@ -2797,9 +2797,9 @@ static void render_trace_observer(void *context, KatmedRenderInnerPhase phase,
     katmed_config_render_inner(phase,begin,outcome);
 }
 
-static bool render_ui(const AppState *state, const LocalSettings *local,
-                      const ClockSample *clock, const BoardTouch *touch,
-                      bool touch_valid, bool render_due, const char *pairing_code)
+static bool render_ui_with_pairing(const AppState *state, const LocalSettings *local,
+                                   const ClockSample *clock, const BoardTouch *touch,
+                                   bool touch_valid, bool render_due, const char *pairing_code)
 {
     /* A missed sample can hide either an I/O error or a swipe excursion.
      * The next successful lock must cancel the whole contact before it may
@@ -2904,6 +2904,13 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
     }
     lvgl_port_unlock();
     return true;
+}
+
+static inline bool render_ui(const AppState *state, const LocalSettings *local,
+                             const ClockSample *clock, const BoardTouch *touch,
+                             bool touch_valid, bool render_due)
+{
+    return render_ui_with_pairing(state,local,clock,touch,touch_valid,render_due,NULL);
 }
 #endif
 
@@ -3012,7 +3019,7 @@ static void appmaint_main(void)
             }
         }
         now = clock_sample(runtime.boot_domain);
-        (void)render_ui(&runtime.state, &runtime.local, &now, NULL, false, false, NULL);
+        (void)render_ui(&runtime.state, &runtime.local, &now, NULL, false, false);
     }
 }
 #endif
@@ -3398,8 +3405,8 @@ void app_main(void)
         char pairing_code[7] = {0};
         if (!katmed_web_pairing_code(pairing_code)) pairing_code[0] = '\0';
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_RENDER_CALL);
-        const bool rendered=render_ui(&runtime.state, &runtime.local, &now, NULL,
-                                      false, render_due, pairing_code);
+        const bool rendered=render_ui_with_pairing(&runtime.state, &runtime.local, &now, NULL,
+                                                   false, render_due, pairing_code);
         memset(pairing_code, 0, sizeof(pairing_code));
 #if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
         static bool c3_alarm_probe_reported;
