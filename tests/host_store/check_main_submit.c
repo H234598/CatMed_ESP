@@ -271,7 +271,12 @@ bool board_auto_orientation(Orientation *o) {*o=sensed_orientation;return sensed
 KatmedMeshResult katmed_mesh_copy_night(uint64_t now) {(void)now;return MESH_UNAVAILABLE;}
 void katmed_mesh_night_status(KatmedNightCopyStatus *out) {*out=(KatmedNightCopyStatus){0};}
 bool katmed_mesh_connected(void) { return fake_mesh_connected; }
-bool katmed_mesh_peer_recent(void) { return fake_mesh_peer_recent; }
+static unsigned mesh_peer_status_reads;
+bool katmed_mesh_peer_recent(void)
+{
+    ++mesh_peer_status_reads;
+    return fake_mesh_peer_recent;
+}
 bool katmed_mesh_is_coordinator(void) { return fake_mesh_coordinator; }
 StoreBackend store_idf_history_backend(StoreIdfNvs *nvs) {
     (void)nvs;return (StoreBackend){0};
@@ -2116,6 +2121,23 @@ static void test_owner_snapshot(void)
     fake_mesh_peer_recent=true;
     publish_ui_owner(&runtime);assert(group_connected(&runtime));
     fake_mesh_connected=false;fake_mesh_peer_recent=false;
+
+    const unsigned reads_before_idle=mesh_peer_status_reads;
+    display_ui_poll(&runtime);
+    publish_render_owner(&runtime);
+    finish_render_owner();
+    assert(mesh_peer_status_reads-reads_before_idle==1);
+    assert(!group_connected(&runtime));
+
+    const UiRequest request={.kind=UI_REQUEST_SET_CLOCK_STYLE,.value.clock_style=old};
+    UiRequest done;
+    UiSubmitResult result;
+    assert(submit_ui_dispatch(&runtime,&request)==UI_SUBMIT_QUEUED);
+    display_ui_poll(&runtime);
+    assert(display_mb_result(&display_mailbox,&done,&result));
+    assert(done.kind==request.kind && result==UI_SUBMIT_COMMITTED);
+    assert(read_ui_model(&runtime,&state,&local,&clock) && local.clock_style==old);
+
     runtime.store.uncertain=true;
     assert(storage_ready(&runtime));publish_ui_owner(&runtime);assert(!storage_ready(&runtime));
     publish_render_owner(&runtime);

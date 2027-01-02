@@ -990,9 +990,8 @@ static void night_copy_status(void *context,KatmedNightCopyStatus *out)
 {
     (void)context;display_mb_snapshot(&display_mailbox,NULL,out);
 }
-static void display_ui_publish(Runtime *rt)
+static void display_ui_publish_settings(Runtime *rt)
 {
-    publish_ui_owner(rt);
     const KatmedDisplaySettings settings=rt->store_ready ? rt->store.record.display : katmed_display_defaults();
     KatmedNightCopyStatus night={0};katmed_mesh_night_status(&night);
     const bool automatic=orientation_auto_for(rt);
@@ -1000,6 +999,11 @@ static void display_ui_publish(Runtime *rt)
     DISPLAY_MB_LOCK(&display_mailbox);
     published_orientation_automatic=automatic;
     DISPLAY_MB_UNLOCK(&display_mailbox);
+}
+static void display_ui_publish(Runtime *rt)
+{
+    publish_ui_owner(rt);
+    display_ui_publish_settings(rt);
 }
 static bool display_ui_awake(const Runtime *rt)
 {
@@ -1316,7 +1320,10 @@ static void display_ui_poll(Runtime *rt)
         UiSubmitResult result=submit_ui(rt,&request);
         display_ui_publish(rt);
         (void)display_mb_complete(&display_mailbox,sequence,result);
-    }else display_ui_publish(rt);
+    }else {
+        /* The owner model is refreshed later in publish_render_owner. */
+        display_ui_publish_settings(rt);
+    }
     emergency_ui_poll(rt); /* Includes presses that arrived during ordinary work. */
 }
 
