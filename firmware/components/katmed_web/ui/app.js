@@ -142,7 +142,7 @@
   const passwordDenied = error => error.status === 401 && error.code === "denied";
 
   function errorText(error) {
-    if (error instanceof TypeError || error.name === "TypeError") return tr("Das Gerät ist derzeit nicht erreichbar.");
+    if (error.name === "TypeError") return tr("Das Gerät ist derzeit nicht erreichbar.");
     if (error.status === 401) return tr("Die Anmeldung ist abgelaufen. Bitte erneut anmelden.");
     if (error.status === 403) return tr("Zugriff abgelehnt. Bitte Seite neu laden und erneut anmelden.");
     if (error.status === 409) return tr("Die Daten haben sich geändert. Aktuelle Werte wurden neu geladen.");
@@ -153,7 +153,8 @@
       return tr("Bildupload unterbrochen. Erneut versuchen.");
     if (error.status === 422) return tr("Ungültige Eingabe. Bitte Wert und Format prüfen.");
     if (error.status === 429) return tr("Zu viele Versuche. Bitte später erneut versuchen.");
-    if (error.status === 503) return tr("Speichern derzeit nicht verfügbar. Bitte später erneut versuchen.");
+    if (error.status === 503) return tr(error.code === "commit_unknown" ?
+      "Status unbekannt." : "Speichern derzeit nicht verfügbar. Bitte später erneut versuchen.");
     if (error.status === 507) return tr("Der Bildspeicher ist voll oder derzeit nicht verfügbar.");
     return tr("Anfrage fehlgeschlagen. Bitte erneut versuchen.");
   }
@@ -812,9 +813,7 @@
     } catch (error) {
       if (!state.config || state.bootstrap !== bootstrap) return;
       $("save-status").textContent = tr("Speichern nicht bestätigt.");
-      if (field === "system_datetime" && error.status === 503 && error.code === "commit_unknown")
-        notice(tr("Status unbekannt."), true);
-      else await handleFailure(error, true);
+      await handleFailure(error, true);
     } finally {
       setBusy(form, false);
       if (field === "next_due_hhmm" && !state.preview) $("save-due").disabled = true;
