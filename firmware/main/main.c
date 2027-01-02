@@ -223,6 +223,14 @@ static bool reset_cancel_locked(Runtime *rt)
     return ok;
 }
 
+static bool reset_cancel_and_queue_close_locked(Runtime *rt)
+{
+    if (!reset_cancel_locked(rt)) return false;
+    rt->reset_web_close_generation=rt->reset_generation;
+    rt->reset_web_close=true;
+    return true;
+}
+
 static const uint64_t reset_confirmation_lifetime_ms=90000u;
 static const uint64_t reset_retry_interval_ms=5000u;
 
@@ -266,13 +274,9 @@ static bool boot_reset_prepared(void *context)
 
 static bool boot_cancel_preparation(void *context)
 {
-    Runtime *rt=context;
-    if (!reset_cancel_locked(rt)) return false;
     /* If GPIO9 goes Low again after the durable cancellation, BOOT will not
      * restart. Close the now-stale instruction tile on the normal UI path. */
-    rt->reset_web_close_generation=rt->reset_generation;
-    rt->reset_web_close=true;
-    return true;
+    return reset_cancel_and_queue_close_locked(context);
 }
 
 static uint64_t boot_now_ms(void *context)
@@ -2333,14 +2337,9 @@ static KatmedWebResetCancelResult web_reset_cancel(void *context)
         xSemaphoreGive(reset_mutex);
         return KATMED_WEB_RESET_CANCEL_UNAVAILABLE;
     }
-    if (!reset_cancel_locked(rt)) {
-        xSemaphoreGive(reset_mutex);
-        return KATMED_WEB_RESET_CANCEL_FAILED;
-    }
-    rt->reset_web_close_generation=rt->reset_generation;
-    rt->reset_web_close=true;
+    const bool cancelled=reset_cancel_and_queue_close_locked(rt);
     xSemaphoreGive(reset_mutex);
-    return KATMED_WEB_RESET_CANCELLED;
+    return cancelled ? KATMED_WEB_RESET_CANCELLED : KATMED_WEB_RESET_CANCEL_FAILED;
 }
 
 static bool reset_close_matches_locked(const Runtime *rt,uint64_t generation)
@@ -2363,13 +2362,14 @@ static void reset_web_offer_complete(Runtime *rt,uint64_t epoch,bool opened)
 static void reset_display_step(Runtime *rt,uint64_t now_ms)
 {
     if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))!=pdTRUE) return;
+    /* A busy panel must not prolong the authority of the one-boot marker. */
+    if (reset_expired_locked(rt,now_ms))
+        (void)reset_cancel_and_queue_close_locked(rt);
     const bool reset_offer=rt->reset_web_offer;
     const uint64_t offer_epoch=rt->reset_web_offer_epoch;
     const bool reset_close=rt->reset_web_close;
-    const bool reset_expired=reset_expired_locked(rt,now_ms);
-    const uint64_t expired_generation=rt->reset_generation;
     xSemaphoreGive(reset_mutex);
-    if (!reset_offer && !reset_close && !reset_expired) return;
+    if (!reset_offer && !reset_close) return;
     if (!lvgl_port_lock(100)) return;
 
     /* A cancelled tile stays queued until both owners allow the close. */
@@ -2379,13 +2379,6 @@ static void reset_display_step(Runtime *rt,uint64_t now_ms)
         rt->reset_web_close=false;
         if (current) ui_reset_close_remote();
         xSemaphoreGive(reset_mutex);
-    }
-    if (reset_expired && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-        const bool current=rt->reset_generation==expired_generation &&
-            reset_expired_locked(rt,monotonic_ms());
-        const bool cancelled=current && reset_cancel_locked(rt);
-        xSemaphoreGive(reset_mutex);
-        if (cancelled) ui_reset_close_remote();
     }
     if (reset_offer) reset_web_offer_complete(rt,offer_epoch,ui_reset_offer_from_web());
     lvgl_port_unlock();

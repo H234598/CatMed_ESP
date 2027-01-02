@@ -2555,7 +2555,23 @@ static void test_reset_display_close_retry(void)
     reset_display_step(&runtime,monotonic_ms());
     assert(!runtime.reset_web_close && reset_display_closes==1 && reset_marker);
     assert(katmed_runtime_reset_cancel(&runtime) && !reset_marker);
+    /* Expiry revokes the one-boot marker even when the panel cannot close. */
+    assert(katmed_runtime_reset_arm(&runtime,false) && reset_marker);
+    const uint64_t deadline=runtime.reset_prepared_at_ms+reset_confirmation_lifetime_ms;
+    fail_ui_lock=true;
+    fake_microseconds=deadline*1000u;
+    reset_display_step(&runtime,monotonic_ms());
+    assert(reset_marker && runtime.reset_prepared && !runtime.reset_web_close);
+    fake_microseconds+=1000u;
+    reset_display_step(&runtime,monotonic_ms());
+    assert(!reset_marker && !runtime.reset_prepared && runtime.reset_web_close);
+    assert(reset_display_closes==1);
+    assert(web_reset_status(&runtime)==KATMED_WEB_RESET_IDLE);
+    fail_ui_lock=false;
+    reset_display_step(&runtime,monotonic_ms());
+    assert(!runtime.reset_web_close && reset_display_closes==2);
     puts("reset display close retries both locks and cannot close a newer preparation");
+    puts("physical reset preparation expires even when the display is locked");
 }
 
 int main(int argc, char **argv)
