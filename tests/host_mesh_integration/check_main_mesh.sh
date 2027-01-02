@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-out="$(mktemp -d -p /tmp katmed-main-mesh-XXXXXX)"
+out="$(mktemp -d "${TMPDIR:-/tmp}/katmed-main-mesh-XXXXXX")"
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$out"' EXIT
 flags=(-std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Wno-unused-variable -ffunction-sections -fdata-sections
     -DKATMED_FULL_STACK=1 -DKATMED_WITH_CORE=1

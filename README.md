@@ -40,12 +40,31 @@ idf.py -B build-c3 -D IDF_TARGET=esp32c3 \
   -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;boards/c3.defaults' build
 ```
 
-For a deliberately selected private build, pass an external profile to the same
-generator command with `--config /path/to/private-profile.json`; keep that file
-outside the repository. The profile is optional and does not create a second
-firmware path. Stored device WLAN settings take precedence over generated
-defaults. For the other target, use `c6`, `esp32c6` and the matching `build-c6`
+For the other target, use `c6`, `esp32c6` and the matching `build-c6`
 output paths.
+
+To use an existing compatible shared SDK and tool installation, export
+`IDF_PATH` (the ESP-IDF root) and `IDF_TOOLS_PATH` (the ESP-IDF tools root)
+before sourcing `tools/idf_env.sh`:
+
+```sh
+export IDF_PATH=/path/to/shared/esp-idf IDF_TOOLS_PATH=/path/to/shared/idf-tools
+source tools/idf_env.sh
+```
+
+Each variable falls back to its project tools directory default when unset or
+empty.
+
+For a private build, use the same sources with an external profile and a
+fresh output directory outside every Git worktree.
+
+```sh
+KATMED_BUILD_ROOT=/path/to/private-output \
+  tools/build_firmware.sh c3 --private-profile /path/to/private-profile.json
+```
+
+The private build writes to the `build-a61-c3-private` subdirectory. Stored
+device WLAN settings take precedence over generated defaults.
 The hash-bound SDK compatibility helper `tools/prepare_idf_compat.py` documents
 the small ESP-IDF/IoT-Bridge adjustment; only apply it to a dedicated owned SDK,
 as enforced by the helper.

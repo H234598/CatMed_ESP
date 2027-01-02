@@ -8,13 +8,22 @@
 #include "katmed_i18n.h"
 #include "katmed_images.h"
 #include "katmed_morse.h"
+#if LV_USE_ARABIC_PERSIAN_CHARS
+#include "src/misc/lv_text_ap.h"
+#endif
 #define T(source) katmed_i18n_text(source)
 #ifdef ESP_PLATFORM
 #include "katmed_private_ui_profile.h"
 #endif
 #include "katmed_ui_defaults.h"
+#if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
+#include "esp_lvgl_port_c3_alarm_probe.h"
+#endif
 
 #include <stdio.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
@@ -24,11 +33,13 @@
 #endif
 
 typedef enum { EDIT_NONE, EDIT_MEDICATION, EDIT_IMAGE, EDIT_NEXT_TIME, EDIT_SYSTEM_TIME, EDIT_NIGHT_START, EDIT_NIGHT_END } EditKind;
+typedef enum { CLOCK_PROMPT_PENDING, CLOCK_PROMPT_OPEN, CLOCK_PROMPT_DONE } ManualClockPrompt;
 #define ALARM_STRIPS 6u
 typedef enum {
     SETTINGS_ROOT, SETTINGS_TIMES, SETTINGS_LANGUAGES,
     SETTINGS_ROTATION, SETTINGS_PLAYBACK, SETTINGS_NIGHT
 } SettingsMenu;
+typedef enum { IMAGE_REFRESH_UNARMED, IMAGE_REFRESH_ARMED, IMAGE_REFRESH_RETRIED } ImageRefreshRetry;
 
 typedef struct {
     UiServices services;
@@ -65,13 +76,23 @@ typedef struct {
     lv_obj_t *emergency_button;
     lv_obj_t *clock_view, *alarm_bar, *alarm_strips[ALARM_STRIPS], *alarm_text;
     lv_obj_t *settings, *status, *keypad, *feedback, *morse_layer, *reset_dialog;
+    lv_obj_t *certificate_button, *certificate_content;
+    lv_timer_t *certificate_timer;
+    UiCertificateStatus certificate;
+    uint64_t certificate_opened_ms;
+    unsigned certificate_serial;
     lv_obj_t *pairing_label, *settings_options;
+    lv_obj_t *setup_address;
+    uint64_t setup_address_second;
     char pairing_code[7];
     lv_obj_t *entry_label, *preview_label;
     lv_obj_t *brightness_slider, *brightness_percent;
     bool brightness_dragging, brightness_pending, brightness_syncing, slider_contact, lv_slider_contact;
     lv_obj_t *style_dialog, *style_title, *style_options[3];
-    uint32_t image_id;
+    uint32_t image_target;
+    uint64_t image_retry_ms, fallback_image_retry_ms;
+    bool image_requested;
+    ImageRefreshRetry image_refresh_retry, fallback_refresh_retry;
     Orientation image_orientation;
     int16_t width, height;
     Orientation screen_orientation;
@@ -82,11 +103,13 @@ typedef struct {
     SettingsMenu settings_menu;
     lv_obj_t *night_status;
     lv_obj_t *night_toggle;
-    bool reset_dialog_pressed;
+    bool reset_dialog_pressed, reset_settings_suspended;
     uint8_t reset_stage; /* 0 idle, 1 physical button tile, 2 warning. */
     char reset_token[33];
     size_t reset_token_length;
-    bool manual_clock_prompted;
+    ManualClockPrompt manual_clock_prompt;
+    bool clock_prompt_from_background;
+    bool system_time_save_pending;
     bool shared_pending;
     int8_t shared_result_status; /* 0 unknown, 1 accepted, -1 rejected. */
     ManualTimePreview preview;
@@ -98,6 +121,8 @@ typedef struct {
     bool interaction_overflow_shown;
     bool confirmed_round;
     AlarmRoundId confirmed_id;
+    AlarmRoundId touched_alarm_round;
+    bool touched_boot_alarm;
     bool alarm_color_shown;
     AlarmColor shown_alarm_color;
     KatmedMorse morse;
@@ -108,11 +133,27 @@ typedef struct {
     bool morse_color_valid;
     bool morse_shown_white;
     int32_t scroll_y[14]; /* Nine tiles and four independent settings submenus. */
+    lv_obj_t *clamped_scroll_panel;
     uint8_t status_scroll_slot;
     uint8_t applied_language;
 } UiContext;
 
 static UiContext ui = {.view = BACKGROUND, .grid = {1, 1}, .shown_clock_tick = INT64_MIN};
+static atomic_uint certificate_request;
+/* Main publishes before the ordinary 25 ms UI pass. Allow several passes
+ * before hiding a proof, even when Main can no longer call ui_render(). */
+#define CERTIFICATE_SAMPLE_MAX_AGE_MS 250u
+
+unsigned ui_certificate_status_request(void)
+{
+    return atomic_load(&certificate_request);
+}
+
+static void ui_trace(KatmedRenderInnerPhase phase, bool begin)
+{
+    if (ui.services.render_trace)
+        ui.services.render_trace(ui.services.context,phase,begin,0);
+}
 typedef struct {
     lv_display_t *display;
     UiBlinkRenderMetrics snapshot;
@@ -123,11 +164,21 @@ typedef struct {
     bool rendering;
 } BlinkMetricsState;
 static bool display_sleeping, wake_quarantine;
+static void cancel_brightness_preview(void);
+static void sync_brightness_slider(void);
+static void close_certificate_status(bool restore_status);
 void ui_set_display_awake(bool awake)
 {
     if(display_sleeping==!awake)return;
     display_sleeping=!awake;
-    if(!awake)wake_quarantine=true;
+    if (!awake) {
+        wake_quarantine=true;
+        if (ui.brightness_dragging) {
+            cancel_brightness_preview();
+            sync_brightness_slider();
+        }
+        close_certificate_status(false);
+    }
     lv_display_t *display=lv_display_get_default();if(!display)return;
     lv_timer_t *timer=lv_display_get_refr_timer(display);
     if(timer){if(awake)lv_timer_resume(timer);else lv_timer_pause(timer);}
@@ -150,6 +201,25 @@ static void cancel_brightness_preview(void)
     if(ui.services.brightness_preview)ui.services.brightness_preview(ui.services.context,0);
     ui.brightness_dragging=false;
 }
+
+static void refresh_label_text(lv_obj_t *label, const char *text)
+{
+    if (!label) return;
+    const char *shown = lv_label_get_text(label);
+    if (shown && strcmp(shown, text) == 0) return;
+#if LV_USE_ARABIC_PERSIAN_CHARS
+    if (shown && shown[0] && katmed_i18n_selected() == KATMED_LANG_AR) {
+        /* Compare against the same shaped text LVGL stores in its label. */
+        char shaped[272];
+        if (lv_text_ap_strlen(text) < sizeof(shaped)) {
+            lv_text_ap_proc(text, shaped);
+            if (strcmp(shown, shaped) == 0) return;
+        }
+    }
+#endif
+    lv_label_set_text(label, text);
+}
+
 static void sync_brightness_slider(void)
 {
     if(!ui.brightness_slider || ui.brightness_dragging || ui.brightness_pending)return;
@@ -157,10 +227,28 @@ static void sync_brightness_slider(void)
     ui.brightness_syncing=true;
     lv_slider_set_value(ui.brightness_slider,(int32_t)value,LV_ANIM_OFF);
     ui.brightness_syncing=false;
-    lv_label_set_text_fmt(ui.brightness_percent,"%u%%",value);
+    char percent[sizeof("100%")];
+    snprintf(percent,sizeof(percent),"%u%%",value);
+    refresh_label_text(ui.brightness_percent, percent);
 }
 static bool display_time_edit(void){return ui.edit==EDIT_NIGHT_START || ui.edit==EDIT_NIGHT_END;}
 static BlinkMetricsState blink_metrics;
+/* Presentation debt is independent of coalesced model requests. Keep the
+ * next full/empty pair until LVGL actually renders it, without rebasing time. */
+static struct {
+    uint64_t last_half_cycle;
+    uint16_t endpoints[2];
+    unsigned pending;
+    bool have_phase, selected, rendering, debt_selected;
+} alarm_presentation;
+
+static void alarm_endpoint(uint16_t phase)
+{
+    unsigned n = alarm_presentation.pending;
+    if (n < 2 && (!n || alarm_presentation.endpoints[n - 1] != phase))
+        alarm_presentation.endpoints[alarm_presentation.pending++] = phase;
+}
+
 
 static uint64_t metrics_now_us(void)
 {
@@ -178,6 +266,7 @@ static void display_metrics_event(lv_event_t *event)
     if (lv_event_get_target(event) != blink_metrics.display) return;
     switch (lv_event_get_code(event)) {
     case LV_EVENT_RENDER_START:
+        alarm_presentation.rendering = alarm_presentation.debt_selected;
         if (blink_metrics.pending_changes == 0) break;
         blink_metrics.rendering = true;
         blink_metrics.render_started_us = metrics_now_us();
@@ -185,6 +274,36 @@ static void display_metrics_event(lv_event_t *event)
         blink_metrics.flushed_pixels = 0;
         break;
     case LV_EVENT_FLUSH_START:
+#if defined(KATMED_C3_ALARM_DIAG) && KATMED_C3_ALARM_DIAG
+        {
+            const lv_area_t *probe_area = lv_event_get_param(event);
+            if (probe_area && probe_area->x1 <= 5 && probe_area->x2 >= 5 &&
+                probe_area->y1 <= 90 && probe_area->y2 >= 90) {
+                AlarmAnimation probe_animation;
+                const bool eligible = !alarm_presentation.selected && ui.have_state && ui.view == ALARM &&
+                    ui.state.alarm_active && ui.local.orientation == ORIENTATION_0 &&
+                    app_alarm_animation(&ui.state, &ui.clock,
+                                        &probe_animation) == APP_OK &&
+                    (probe_animation.color == ALARM_COLOR_YELLOW ||
+                     probe_animation.color == ALARM_COLOR_RED) &&
+                    probe_animation.phase_permyriad >= 3800u &&
+                    probe_animation.phase_permyriad <= 4200u;
+                const uint16_t expected = eligible ? lv_color_to_u16(lv_color_hex(
+                    probe_animation.color == ALARM_COLOR_RED ? 0xd50000 : 0xffc107)) : 0u;
+                const lvgl_c3_alarm_probe_frame_t frame = {
+                    .boot_domain = ui.clock.domain,
+                    .monotonic_ms = ui.clock.monotonic_ms,
+                    .utc_ms = ui.clock.utc_valid ? ui.clock.utc_ms : 0,
+                    .color = eligible && probe_animation.color == ALARM_COLOR_RED ?
+                        LVGL_C3_ALARM_PROBE_RED : LVGL_C3_ALARM_PROBE_YELLOW,
+                    .utc_valid = ui.clock.utc_valid,
+                };
+                lvgl_port_c3_alarm_probe_render_frame(blink_metrics.display,
+                    eligible ? &frame : NULL, eligible ? probe_animation.phase_permyriad : 0u,
+                    expected);
+            }
+        }
+#endif
         if (blink_metrics.rendering) {
             const lv_area_t *area = lv_event_get_param(event);
             if (area && blink_metrics.flush_areas < UINT32_MAX)
@@ -218,6 +337,12 @@ static void display_metrics_event(lv_event_t *event)
         }
         break;
     case LV_EVENT_REFR_READY:
+        if (alarm_presentation.rendering && alarm_presentation.pending) {
+            --alarm_presentation.pending;
+            alarm_presentation.endpoints[0] = alarm_presentation.endpoints[1];
+            alarm_presentation.debt_selected = false;
+        }
+        alarm_presentation.rendering = false;
         /* A visibility change on an inactive screen need not draw anything. */
         if (!blink_metrics.rendering) blink_metrics.pending_changes = 0;
         break;
@@ -236,6 +361,7 @@ static void watch_display(lv_display_t *display)
         lv_display_remove_event_cb_with_user_data(blink_metrics.display,
                                                    display_metrics_event, NULL);
     blink_metrics = (BlinkMetricsState){.display = display};
+    memset(&alarm_presentation, 0, sizeof(alarm_presentation));
     lv_display_add_event_cb(display, display_metrics_event, LV_EVENT_ALL, NULL);
 }
 
@@ -249,8 +375,12 @@ static void update_interaction(uint64_t now);
 static void change_page(int horizontal, int vertical, uint64_t now);
 static void update_status(void);
 static void build_settings(void);
+static unsigned notice_kind(void);
+static void cancel_edit(lv_event_t *event);
 static void sync_settings_options(void);
 static void status_button(lv_event_t *event);
+static void open_certificate_status(lv_event_t *event);
+static void update_certificate_status(uint64_t now);
 static void settings_submenu_button(lv_event_t *event);
 static void language_select(lv_event_t *event);
 static void reset_open(lv_event_t *event);
@@ -277,6 +407,23 @@ static void remember_scroll(lv_obj_t *panel, unsigned slot)
 {
     if (panel && lv_obj_is_valid(panel) && slot < sizeof(ui.scroll_y)/sizeof(ui.scroll_y[0]))
         ui.scroll_y[slot] = lv_obj_get_scroll_y(panel);
+    if (panel == ui.clamped_scroll_panel)
+        ui.clamped_scroll_panel = NULL;
+}
+
+static void remember_scroll_before_rebuild(lv_obj_t *panel, unsigned slot)
+{
+    /* Rotation can hide part of the scroll range until the previous geometry returns. */
+    if (panel != ui.clamped_scroll_panel || ui.local.orientation == ui.screen_orientation)
+        remember_scroll(panel, slot);
+}
+
+static void scroll_panel_moved(lv_event_t *event)
+{
+    lv_obj_t *panel = lv_event_get_target(event);
+    lv_indev_t *indev = lv_indev_active();
+    if (panel == ui.clamped_scroll_panel && indev && lv_indev_get_scroll_obj(indev) == panel)
+        ui.clamped_scroll_panel = NULL;
 }
 
 static void restore_scroll(lv_obj_t *panel, unsigned slot)
@@ -291,11 +438,20 @@ static void restore_scroll(lv_obj_t *panel, unsigned slot)
     if (wanted < 0) wanted = 0;
     if (wanted > maximum) wanted = maximum;
     lv_obj_scroll_to_y(panel, wanted, LV_ANIM_OFF);
+    if (wanted < ui.scroll_y[slot]) {
+        ui.clamped_scroll_panel = panel;
+        lv_obj_add_event_cb(panel, scroll_panel_moved, LV_EVENT_SCROLL, NULL);
+    }
+}
+
+static unsigned settings_scroll_slot(void)
+{
+    return ui.settings_menu ? 8u + (unsigned)ui.settings_menu : 5u;
 }
 
 static void destroy_menu(void)
 {
-    remember_scroll(ui.settings, ui.settings_menu ? 8u + (unsigned)ui.settings_menu : 5u);
+    remember_scroll(ui.settings, settings_scroll_slot());
     if (ui.brightness_slider) cancel_brightness_preview();
     ui.brightness_slider=ui.brightness_percent=NULL;
     if (ui.settings) lv_obj_delete(ui.settings);
@@ -304,13 +460,16 @@ static void destroy_menu(void)
     ui.night_status = NULL;
     ui.night_toggle = NULL;
     ui.pairing_label = NULL;
+    ui.setup_address = NULL;
 }
 
 static void destroy_settings(void)
 {
+    close_certificate_status(false);
     remember_scroll(ui.status, ui.status_scroll_slot);
     if (ui.status) lv_obj_delete(ui.status);
     ui.status = NULL;
+    ui.certificate_button = NULL;
     ui.status_from_home = false;
     destroy_menu();
 }
@@ -335,6 +494,7 @@ static const char *result_text(UiSubmitResult result)
     switch (result) {
     case UI_SUBMIT_COMMITTED: return T("Gespeichert");
     case UI_SUBMIT_QUEUED: return T("Änderung vorgemerkt");
+    case UI_SUBMIT_OBSERVED: return T("Signal erfasst");
     case UI_SUBMIT_DISMISSED: return T("Hinweis geschlossen");
     case UI_SUBMIT_PENDING: return T("Lokal gespeichert; Gruppe ausstehend");
     case UI_SUBMIT_PENDING_SHARED: return T("Koordinator prüft Änderung");
@@ -348,7 +508,13 @@ static const char *result_text(UiSubmitResult result)
 static UiSubmitResult submit(const UiRequest *request)
 {
     if (!ui.services.submit) return UI_SUBMIT_UNAVAILABLE;
-    return ui.services.submit(ui.services.context, request);
+    UiRequest intent=*request;
+    if(intent.kind==UI_REQUEST_CONFIRM || intent.kind==UI_REQUEST_DISMISS_BOOT ||
+       intent.kind==UI_REQUEST_SET_MEDICATION_SECONDS || intent.kind==UI_REQUEST_SET_IMAGE_SECONDS ||
+       intent.kind==UI_REQUEST_SET_NEXT_LOCAL_TIME || intent.kind==UI_REQUEST_SET_ROTATION_MODE){
+        intent.guard_model=true;intent.expected_round=ui.state.round;intent.expected_revision=ui.state.revision;
+    }
+    return ui.services.submit(ui.services.context, &intent);
 }
 
 static UiSubmitResult request_action(const UiRequest *request)
@@ -375,13 +541,10 @@ static UiSubmitResult request_action(const UiRequest *request)
         ui.shared_pending = true;
         ui.shared_result_status = 0;
     }
-    if ((result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) && ui.keypad) {
-        lv_obj_delete(ui.keypad);
-        ui.keypad = NULL;
-        ui.entry_label = NULL;
-        ui.preview_label = NULL;
-        ui.edit = EDIT_NONE;
-        if (ui.view == SETTINGS) build_settings();
+    if (result == UI_SUBMIT_QUEUED && request->kind == UI_REQUEST_SET_SYSTEM_TIME && ui.keypad) {
+        ui.system_time_save_pending = true;
+    } else if ((result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) && ui.keypad) {
+        cancel_edit(NULL);
         if (ui.feedback) lv_obj_move_foreground(ui.feedback);
     }
     if (result == UI_SUBMIT_STALE) ui.preview_valid = false;
@@ -390,9 +553,23 @@ static UiSubmitResult request_action(const UiRequest *request)
 
 void ui_deferred_result(const UiRequest *request,UiSubmitResult result)
 {
-    /* Completion never closes a newly opened editor or resubmits an action. */
-    if(result==UI_SUBMIT_COMMITTED && ui.services.read_model)
+    /* Queued is not durable. Apply the original action's completion semantics
+     * only when the owner has actually executed that copied intent. */
+    if(request->kind==UI_REQUEST_CONFIRM && (result==UI_SUBMIT_COMMITTED || result==UI_SUBMIT_PENDING)){
+        ui.confirmed_round=true;ui.confirmed_id=request->guard_model ? request->expected_round : ui.state.round;
+        if(ui.morse_alarm_paused && same_round(ui.confirmed_id,ui.state.round))ui.morse_alarm_confirmed=true;
+    }
+    if(request->kind==UI_REQUEST_DISMISS_BOOT && result==UI_SUBMIT_DISMISSED){
+        ui.confirmed_round=true;ui.confirmed_id=request->guard_model ? request->expected_round : ui.state.round;
+    }
+    if(result==UI_SUBMIT_PENDING_SHARED){ui.shared_pending=true;ui.shared_result_status=0;}
+    if(result==UI_SUBMIT_STALE)ui.preview_valid=false;
+    if((result==UI_SUBMIT_COMMITTED || result==UI_SUBMIT_DISMISSED) && ui.services.read_model)
         ui.services.read_model(ui.services.context,&ui.state,&ui.local,&ui.clock);
+    if (request->kind == UI_REQUEST_SET_SYSTEM_TIME && ui.system_time_save_pending) {
+        ui.system_time_save_pending = false;
+        if (result == UI_SUBMIT_COMMITTED) cancel_edit(NULL);
+    }
     if(request->kind==UI_REQUEST_SET_BRIGHTNESS && ui.brightness_pending){
         ui.brightness_pending=false;
         if(ui.brightness_slider)lv_obj_remove_state(ui.brightness_slider,LV_STATE_DISABLED);
@@ -412,14 +589,7 @@ void ui_shared_result(bool accepted)
             ui.services.read_model(ui.services.context, &ui.state, &ui.local, &ui.clock);
         if (ui.view != ALARM && !ui.state.alarm_active)
             show_feedback(T("Gemeinsame Änderung gespeichert"));
-        if (ui.keypad) {
-            lv_obj_delete(ui.keypad);
-            ui.keypad = NULL;
-            ui.entry_label = NULL;
-            ui.preview_label = NULL;
-            ui.edit = EDIT_NONE;
-            if (ui.view == SETTINGS) build_settings();
-        }
+        if (ui.keypad) cancel_edit(NULL);
     } else {
         if (ui.view != ALARM && !ui.state.alarm_active)
             show_feedback(T("Koordinator hat Änderung nicht übernommen"));
@@ -639,6 +809,7 @@ static void refresh_entry(void)
 
 static void key_press(lv_event_t *event)
 {
+    if (ui.system_time_save_pending) return;
     lv_obj_t *keys = lv_event_get_target(event);
     uint32_t selected = lv_buttonmatrix_get_selected_button(keys);
     const char *key = lv_buttonmatrix_get_button_text(keys, selected);
@@ -677,17 +848,39 @@ static void key_press(lv_event_t *event)
 static void cancel_edit(lv_event_t *event)
 {
     (void)event;
+    ui.system_time_save_pending = false;
     if (ui.keypad) lv_obj_delete(ui.keypad);
     ui.keypad = NULL;
     ui.entry_label = NULL;
     ui.preview_label = NULL;
     ui.edit = EDIT_NONE;
+    if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+        ui.manual_clock_prompt = CLOCK_PROMPT_DONE;
+    if (ui.clock_prompt_from_background && ui.view == SETTINGS) {
+        ui.view = BACKGROUND;
+        ui.grid = (UiGrid){1, 1};
+    }
+    ui.clock_prompt_from_background = false;
     if (ui.view == SETTINGS) build_settings();
 }
 
 static void save_edit(lv_event_t *event)
 {
     (void)event;
+    if (ui.system_time_save_pending) return;
+    if (ui.edit == EDIT_NEXT_TIME) {
+        const ManualTimePreview reviewed = ui.preview;
+        const bool reviewed_valid = ui.preview_valid;
+        update_preview();
+        /* A clock change can select a different occurrence while the editor
+         * stays open. Show it and wait for an explicit new confirmation. */
+        if (ui.preview_valid && (!reviewed_valid ||
+            reviewed.regular_utc.ms != ui.preview.regular_utc.ms ||
+            reviewed.effective_utc.ms != ui.preview.effective_utc.ms)) {
+            show_feedback(result_text(UI_SUBMIT_STALE));
+            return;
+        }
+    }
     if (!ui.preview_valid) {
         show_feedback(T("Eingabe ungültig; bitte prüfen"));
         return;
@@ -736,6 +929,12 @@ static void brightness_changed(lv_event_t *event)
         return;
     }
     if(code==LV_EVENT_PRESS_LOST){cancel_brightness_preview();sync_brightness_slider();return;}
+    if(code==LV_EVENT_INDEV_RESET){
+        /* The latest touch may expire without a fresh sample reaching Main. */
+        if(ui.brightness_dragging)cancel_brightness_preview();
+        sync_brightness_slider();
+        return;
+    }
     if(code!=LV_EVENT_RELEASED || !ui.brightness_dragging)return;
     ui.brightness_dragging=false;
     const uint16_t value=(uint16_t)lv_slider_get_value(slider);
@@ -763,8 +962,8 @@ static void open_edit(EditKind edit)
                      ui.state.settings.medication_seconds : ui.state.settings.image_seconds);
     else if (edit == EDIT_NEXT_TIME) {
         LocalDateTime current;
-        if (ui.state.deadline.effective_utc.valid &&
-            app_berlin_local_time(ui.state.deadline.effective_utc.ms, &current) == APP_OK)
+        if (ui.state.deadline.regular_utc.valid &&
+            app_berlin_local_time(ui.state.deadline.regular_utc.ms, &current) == APP_OK)
             snprintf(ui.entry, sizeof(ui.entry), "%02u:%02u", current.hour, current.minute);
     }
     ui.preview_valid = false;
@@ -975,7 +1174,7 @@ static void style_save(lv_event_t *event)
     UiRequest request = {.kind = UI_REQUEST_SET_CLOCK_STYLE};
     request.value.clock_style = ui.pending_style;
     UiSubmitResult result = request_action(&request);
-    if (result == UI_SUBMIT_COMMITTED) style_cancel(NULL);
+    if (result == UI_SUBMIT_COMMITTED || result == UI_SUBMIT_QUEUED) style_cancel(NULL);
     else if (ui.style_title) lv_label_set_text(ui.style_title, result_text(result));
 }
 
@@ -1069,8 +1268,147 @@ static void status_button(lv_event_t *event)
     lv_obj_t *title = label(ui.status, T("Status"), row_w);
     if (ui.height < 200)
         lv_obj_set_style_text_font(title, &katmed_font_12, 0);
+    if (ui.services.certificate_status) {
+        ui.certificate_button = button(ui.status, T("Zertifikatsfingerabdruck"), row_w, 40,
+                                       open_certificate_status, NULL);
+        lv_obj_set_style_text_font(lv_obj_get_child(ui.certificate_button, 0), &katmed_font_12, 0);
+    }
     update_status();
     restore_scroll(ui.status, ui.status_scroll_slot);
+}
+
+static void close_certificate_status(bool restore_status)
+{
+    if (!ui.certificate_content) return;
+    atomic_store(&certificate_request, 0);
+    if (ui.certificate_timer) lv_timer_delete(ui.certificate_timer);
+    ui.certificate_timer = NULL;
+    ui.certificate = (UiCertificateStatus){0};
+    ui.certificate_content = NULL;
+    ui.certificate_button = NULL;
+    if (ui.status && lv_obj_is_valid(ui.status)) lv_obj_delete(ui.status);
+    ui.status = NULL;
+    ++ui.overlay_generation;
+    if (ui.touch_down) ui.reject_contact = true;
+    if (restore_status && ui.view == UI_VIEW_STATUS) status_button(NULL);
+}
+
+static lv_obj_t *certificate_label(const char *text, bool literal)
+{
+    const int width = lv_obj_get_width(ui.certificate_content) - 4;
+    lv_obj_t *item = label(ui.certificate_content, text, width);
+    lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    if (literal) lv_obj_set_style_base_dir(item, LV_BASE_DIR_LTR, 0);
+    return item;
+}
+
+static void certificate_status_timer(lv_timer_t *timer)
+{
+    (void)timer;
+    update_certificate_status(ui.clock.monotonic_ms);
+}
+
+static void open_certificate_status(lv_event_t *event)
+{
+    (void)event;
+    if (!ui.status || ui.view != UI_VIEW_STATUS || ui.certificate_content ||
+        !ui.services.certificate_status || ui.state.alarm_active ||
+        display_sleeping || ui.reset_stage || ui.certificate_serial == UINT_MAX)
+        return;
+    remember_scroll(ui.status, ui.status_scroll_slot);
+    lv_obj_clean(ui.status);
+    ui.certificate_button = NULL;
+    lv_obj_set_layout(ui.status, LV_LAYOUT_NONE);
+    lv_obj_set_scrollable(ui.status, false);
+    lv_obj_set_style_pad_all(ui.status, 0, 0);
+    ui.certificate_content = lv_obj_create(ui.status);
+    const bool round = ui.width == 240 && ui.height == 240;
+    /* The entire scroll viewport, including its corners, fits the circle. */
+    const int x = round ? 48 : 10;
+    const int y = round ? 40 : 10;
+    lv_obj_t *content = ui.certificate_content;
+    lv_obj_remove_style_all(content);
+    lv_obj_set_pos(content, x, y);
+    lv_obj_set_size(content, ui.width - 2 * x, ui.height - 2 * y);
+    lv_obj_set_style_pad_all(content, 2, 0);
+    lv_obj_set_style_pad_row(content, 3, 0);
+    lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(content, LV_DIR_VER);
+    lv_obj_set_scroll_elastic(content, false);
+    lv_obj_set_scroll_momentum(content, false);
+    lv_obj_update_layout(content);
+    certificate_label(T("Zertifikatsfingerabdruck"), false);
+    certificate_label(T("nicht verfügbar"), false);
+    ui.certificate_timer = lv_timer_create(certificate_status_timer, 50, NULL);
+    if (!ui.certificate_timer) {
+        close_certificate_status(true);
+        return;
+    }
+    ui.certificate_opened_ms = ui.clock.monotonic_ms;
+    atomic_store(&certificate_request, ++ui.certificate_serial);
+}
+
+static void render_certificate_status(const UiCertificateStatus *status)
+{
+    lv_obj_clean(ui.certificate_content);
+    certificate_label(T("Zertifikatsfingerabdruck"), false);
+    certificate_label(T("SHA-256"), true);
+    static const char hex[] = {
+        '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+    };
+    char fingerprint[72];
+    size_t length = 0;
+    for (size_t i = 0; i < sizeof(status->sha256); ++i) {
+        if (i && i % 4 == 0) fingerprint[length++] = '\n';
+        fingerprint[length++] = hex[status->sha256[i] >> 4];
+        fingerprint[length++] = hex[status->sha256[i] & 15u];
+    }
+    fingerprint[length] = '\0';
+    certificate_label(fingerprint, true);
+    certificate_label(T("Geräte-ID"), false);
+    char id[17];
+    snprintf(id, sizeof(id), "%012" PRIX64, status->device);
+    certificate_label(id, true);
+    certificate_label(status->interface == UI_CERTIFICATE_AP ? T("IPv4 (WLAN AP)") :
+                                                            T("IPv4 (WLAN STA)"), true);
+    certificate_label(status->ipv4, true);
+    certificate_label(T("DNS-SAN"), true);
+    certificate_label(status->dns_san, true);
+    certificate_label(T("HTTP-Origin"), true);
+    certificate_label(*status->origin ? status->origin : T("nicht verfügbar"), !!*status->origin);
+}
+
+static void update_certificate_status(uint64_t now)
+{
+    if (!ui.certificate_content) return;
+    if (!ui.services.certificate_status || ui.reset_stage ||
+        now < ui.certificate_opened_ms || now - ui.certificate_opened_ms >= 90000u) {
+        close_certificate_status(true);
+        return;
+    }
+    UiCertificateStatus current = {0};
+    ui.services.certificate_status(ui.services.context, &current);
+    if (current.request != ui_certificate_status_request()) {
+        if (ui.certificate.request) close_certificate_status(true);
+        return;
+    }
+    if (lv_tick_elaps(current.sampled_tick) >= CERTIFICATE_SAMPLE_MAX_AGE_MS) {
+        if (ui.certificate.generation) close_certificate_status(true);
+        return;
+    }
+    if (!ui.certificate.request) {
+        ui.certificate = current;
+        if (current.generation) render_certificate_status(&current);
+    } else if (ui.certificate.generation != current.generation ||
+               ui.certificate.origin_revision != current.origin_revision ||
+               ui.certificate.device != current.device ||
+               ui.certificate.interface != current.interface ||
+               memcmp(ui.certificate.sha256, current.sha256, sizeof(current.sha256)) ||
+               strcmp(ui.certificate.ipv4, current.ipv4) ||
+               strcmp(ui.certificate.dns_san, current.dns_san) ||
+               strcmp(ui.certificate.origin, current.origin)) {
+        close_certificate_status(true);
+    }
 }
 
 static void open_setup(lv_event_t *event) {
@@ -1097,24 +1435,65 @@ static void update_night_status(void)
     if(ui.night_toggle){const KatmedDisplaySettings d=display_values();
         const char *text=d.night_enabled?T("Nachtmodus ausschalten"):T("Nachtmodus einschalten");
         lv_obj_t *label=lv_obj_get_child(ui.night_toggle,0);
-        if(label && strcmp(lv_label_get_text(label),text)!=0)lv_label_set_text(label,text);
+        refresh_label_text(label, text);
     }
     KatmedNightCopyStatus status={0};
     if(ui.services.night_copy_status)ui.services.night_copy_status(ui.services.context,&status);
     char text[180];
     if(!status.local_saved)snprintf(text,sizeof(text),"%s",T("Noch keine globale Nachtkopie"));
     else if(!status.membership_known)snprintf(text,sizeof(text),"%s",T("Mesh-Ergebnis noch unbekannt"));
-    else snprintf(text,sizeof(text),T("Mesh: %u/%u bestätigt, %u abgelehnt, %u offen"),
+    else snprintf(text,sizeof(text),status.finished ?
+        T("Mesh: %u/%u bestätigt, %u abgelehnt, %u ohne Bestätigung") :
+        T("Mesh: %u/%u bestätigt, %u abgelehnt, %u offen"),
         status.acknowledged,status.expected,status.rejected,
         status.expected-status.acknowledged-status.rejected);
-    if(strcmp(lv_label_get_text(ui.night_status),text)!=0)lv_label_set_text(ui.night_status,text);
+    refresh_label_text(ui.night_status, text);
+}
+
+static const lv_font_t *reset_caption_font(bool small)
+{
+    const lv_font_t *font = small ? &katmed_font_12 : &katmed_font_14;
+#if !KATMED_APPSTORE_MAINTENANCE
+    if (katmed_i18n_selected() != KATMED_LANG_AR) return font;
+    static lv_font_t arabic_small, arabic_normal;
+    lv_font_t *arabic = small ? &arabic_small : &arabic_normal;
+    if (!arabic->line_height) {
+        /* Arabic fallback glyphs require extra descender space in wrapped
+         * reset labels. Grow the line below the existing glyph origin. */
+        const int descender_space = small ? 2 : 3;
+        *arabic = *font;
+        arabic->line_height += descender_space;
+        arabic->base_line += descender_space;
+    }
+    font = arabic;
+#endif
+    return font;
+}
+
+static void show_setup_address(const UiNetworkStatus *setup)
+{
+    const bool hidden = !setup->setup_open || !setup->ap_ip[0];
+    char address[32] = {0};
+    if (!hidden)
+        snprintf(address, sizeof(address), "https://%s/", setup->ap_ip);
+    refresh_label_text(ui.setup_address, address);
+    if (lv_obj_is_hidden(ui.setup_address) != hidden)
+        lv_obj_set_hidden(ui.setup_address, hidden);
 }
 
 static void build_settings(void)
 {
+    if (ui.reset_settings_suspended || notice_kind() == 3) return;
     retire_clock_for_menu();
     if (ui.settings) {
         lv_obj_set_hidden(ui.settings, false);
+        const uint64_t second = ui.clock.monotonic_ms / 1000u;
+        if (ui.setup_address && ui.setup_address_second != second && ui.services.network_status) {
+            UiNetworkStatus setup = {0};
+            ui.services.network_status(ui.services.context, &setup);
+            show_setup_address(&setup);
+            ui.setup_address_second = second;
+        }
         return;
     }
     ui.settings = lv_obj_create(ui.screen);
@@ -1187,7 +1566,7 @@ static void build_settings(void)
             rotation_map[0]=T("Aus");rotation_map[2]=T("Nach Namen");rotation_map[4]=T("Zufall");
             option_matrix(ui.settings, rotation_map, row_w, 3, false);
         }
-        restore_scroll(ui.settings, 8u + (unsigned)ui.settings_menu);
+        restore_scroll(ui.settings, settings_scroll_slot());
         if (ui.feedback && !lv_obj_is_hidden(ui.feedback))
             lv_obj_move_foreground(ui.feedback);
         return;
@@ -1229,6 +1608,9 @@ static void build_settings(void)
             T("Ersteinrichtung aktiv: Gruppe im Web einrichten oder offline verlassen. Ohne sichere Gruppe bleibt Mesh aus."),row_w);
         lv_obj_t *access=label(ui.settings,"",row_w);
         lv_label_set_text_fmt(access,"%s\n%s",setup.setup_ssid,setup.setup_password);
+        ui.setup_address = label(ui.settings, "", row_w);
+        ui.setup_address_second = ui.clock.monotonic_ms / 1000u;
+        show_setup_address(&setup);
         button(ui.settings,T("Einrichtung verlassen"),row_w,40,exit_setup,NULL);
         label(ui.settings,T("Einrichtung verlassen und ein normaler Neustart löschen keine Daten."),row_w);
     } else if (setup.offline_setup_exited)
@@ -1249,9 +1631,17 @@ static void build_settings(void)
     label(ui.settings,T("Nachtmodus"),row_w);
     button(ui.settings,T("Nachtmodus einstellen"),row_w,40,settings_submenu_button,(void*)(intptr_t)SETTINGS_NIGHT);
     label(ui.settings, T("Reset"), row_w);
+#if KATMED_APPSTORE_MAINTENANCE
     button(ui.settings, T("Werkseinstellungen zurücksetzen"), row_w, 42,
            reset_open, NULL);
-    restore_scroll(ui.settings, 5);
+#else
+    lv_obj_t *reset = button(ui.settings, T("Werkseinstellungen zurücksetzen"),
+                             row_w, LV_SIZE_CONTENT, reset_open, NULL);
+    lv_obj_set_style_min_height(reset, 42, 0);
+    if (katmed_i18n_selected() == KATMED_LANG_AR)
+        lv_obj_set_style_text_font(lv_obj_get_child(reset, 0), reset_caption_font(false), 0);
+#endif
+    restore_scroll(ui.settings, settings_scroll_slot());
     if (ui.feedback && !lv_obj_is_hidden(ui.feedback))
         lv_obj_move_foreground(ui.feedback);
 }
@@ -1285,6 +1675,7 @@ static void reset_dialog_close(void)
     if (ui.reset_dialog) lv_obj_delete(ui.reset_dialog);
     ui.reset_dialog = NULL;
     ui.reset_dialog_pressed = false;
+    ui.reset_settings_suspended = false;
     ui.reset_stage = 0;
     volatile char *token = ui.reset_token;
     for (size_t i = 0; i < sizeof(ui.reset_token); ++i) token[i] = '\0';
@@ -1297,7 +1688,16 @@ static bool reset_abandon(void)
     if (ui.services.reset_cancel &&
         !ui.services.reset_cancel(ui.services.context)) return false;
     reset_dialog_close();
+    /* A finger held on the modal must release before it can act elsewhere. */
+    ui.touch_armed = false;
+    if (ui.touch_down) ui.reject_contact = true;
+    ui.lv_blocked = true;
     return true;
+}
+
+bool ui_prepare_display_rebuild(void)
+{
+    return reset_abandon();
 }
 
 static void reset_cancel(lv_event_t *event)
@@ -1317,10 +1717,14 @@ static void reset_execute(lv_event_t *event)
     const int result = ui.services.reset_confirm
         ? ui.services.reset_confirm(ui.services.context, ui.reset_token,
                                     ui.reset_token_length) : 2;
+    if (result != 0 && result != 1) {
+        ui.reset_dialog_pressed = false;
+        show_feedback(T("Reset nicht verfügbar"));
+        return;
+    }
     reset_dialog_close();
     show_feedback(result == 0 ? T("Reset vorgemerkt") :
-                  result == 1 ? T("Bestätigung abgelaufen; bitte neu starten") :
-                                T("Reset nicht verfügbar"));
+                               T("Bestätigung abgelaufen; bitte neu starten"));
 }
 
 static void reset_open(lv_event_t *event)
@@ -1335,6 +1739,14 @@ static void reset_open(lv_event_t *event)
         show_feedback(T("Reset nicht verfügbar"));
         return;
     }
+#if !KATMED_APPSTORE_MAINTENANCE
+    /* The opaque preparation tile replaces Settings in the LVGL pool.
+     * Keep its scroll position so the ordinary render can restore it. */
+    if (ui.settings) {
+        ui.reset_settings_suspended = true;
+        destroy_menu();
+    }
+#endif
     ui.reset_dialog = lv_obj_create(ui.screen);
     lv_obj_set_size(ui.reset_dialog, ui.width, ui.height);
     lv_obj_center(ui.reset_dialog);
@@ -1347,7 +1759,8 @@ static void reset_open(lv_event_t *event)
     label(ui.reset_dialog, T("C6 App-Testdaten-Wartung vorbereiten"), ui.width - 32);
     label(ui.reset_dialog, T("Nur App-Testdaten: vier katmed-Schlüssel und zwei Mesh-Namensdateien. Andere Daten bleiben erhalten. RESET drücken, während diese Kachel offen ist."), ui.width - 32);
 #else
-    label(ui.reset_dialog, T("Factory Reset vorbereiten"), ui.width - 32);
+    lv_obj_t *title = label(ui.reset_dialog, T("Factory Reset vorbereiten"), ui.width - 32);
+    lv_obj_set_style_text_font(title, reset_caption_font(false), 0);
     lv_obj_t *instruction_view = lv_obj_create(ui.reset_dialog);
     lv_obj_set_width(instruction_view, ui.width - 32);
     lv_obj_set_height(instruction_view, 1);
@@ -1361,10 +1774,13 @@ static void reset_open(lv_event_t *event)
     lv_obj_t *instruction = label(instruction_view,
           T("Um den Factory Reset durchzuführen, bitte die RESET-Taste links oben auf der Rückseite des Displays drücken, während diese Kachel offen ist."),
           ui.width - 32);
-    lv_obj_set_style_text_font(instruction, &katmed_font_14, 0);
+    lv_obj_set_style_text_font(instruction, reset_caption_font(false), 0);
 #endif
     lv_obj_t *cancel = button(ui.reset_dialog, T("Abbrechen"), ui.width - 36,
                               42, reset_cancel, NULL);
+#if !KATMED_APPSTORE_MAINTENANCE
+    lv_obj_set_style_text_font(lv_obj_get_child(cancel, 0), reset_caption_font(false), 0);
+#endif
     lv_obj_add_event_cb(cancel, reset_dialog_press, LV_EVENT_PRESSED, NULL);
     lv_obj_move_foreground(ui.reset_dialog);
     if (!ui.services.reset_arm(ui.services.context, event == NULL)) {
@@ -1452,7 +1868,7 @@ void ui_reset_show_warning(void)
     lv_obj_set_size(yes, yes_width, yes_height);
     lv_obj_t *yes_text = lv_obj_get_child(yes, 0);
     lv_obj_set_width(yes_text, yes_width - 8);
-    lv_obj_set_style_text_font(yes_text, &katmed_font_12, 0);
+    lv_obj_set_style_text_font(yes_text, reset_caption_font(true), 0);
     lv_obj_center(yes_text);
     lv_obj_set_style_bg_color(yes, lv_color_hex(0xff3d00), LV_PART_MAIN);
     lv_obj_set_style_text_color(yes, lv_color_white(), LV_PART_MAIN);
@@ -1492,25 +1908,26 @@ void ui_appmaint_show_status(unsigned status)
 #endif
 
 /* Stable status rows avoid deleting/reallocating every label each second. */
-static lv_obj_t *status_label(uint32_t *next, const char *text, int width)
+static void status_label(uint32_t *next, const char *text, int width)
 {
     lv_obj_t *item = lv_obj_get_child(ui.status, (int32_t)(*next)++);
-    if (!item) return label(ui.status, text, width);
-    if (strcmp(lv_label_get_text(item), text) != 0)
-        lv_label_set_text(item, text);
-    return item;
+    if (item) {
+        refresh_label_text(item, text);
+        return;
+    }
+    item = label(ui.status, text, width);
+    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
 }
 
 static void update_status(void)
 {
-    if (!ui.status) return;
-    uint32_t next = 1;
+    if (!ui.status || ui.certificate_content) return;
+    uint32_t next = ui.certificate_button ? 2 : 1;
     int text_w = ui.width - (ui.width == 240 ? 100 : 20);
     char date[64], line[128];
     if (ui.pairing_code[0]) {
         snprintf(line, sizeof(line), T("Web-Code: %s"), ui.pairing_code);
-        lv_obj_t *code = status_label(&next, line, text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(code, &katmed_font_12, 0);
+        status_label(&next, line, text_w);
     }
     ClockSample last = ui.state.last_confirmation;
     bool has_last = ui.state.has_last_confirmation;
@@ -1521,40 +1938,33 @@ static void update_status(void)
     else if (has_last) snprintf(date, sizeof(date), "%s", T("bestätigt, Uhrzeit unbekannt"));
     else snprintf(date, sizeof(date), "%s", T("nicht bekannt"));
     snprintf(line, sizeof(line), T("Letzte Gabe: %s"), date);
-    lv_obj_t *item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     char hours[32];
     format_hours(hours, sizeof(hours), ui.state.settings.image_seconds);
     snprintf(line, sizeof(line), T("Bilderabstand: %s Stunden"), hours);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     format_local(date, sizeof(date), ui.state.deadline.effective_utc);
     snprintf(line, sizeof(line), T("Nächster Alarm: %s"), date);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
-    item = status_label(&next, ui.clock.quality == CLOCK_SYNCHRONIZED ? T("Uhr: synchronisiert") :
+    status_label(&next, line, text_w);
+    status_label(&next, ui.clock.quality == CLOCK_SYNCHRONIZED ? T("Uhr: synchronisiert") :
           ui.clock.quality == CLOCK_HOLDOVER ? T("Uhr: Zeit nicht synchronisiert") :
                                                T("Uhrzeit nicht verfügbar"), text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     UiNetworkStatus network = {0};
     if (ui.services.network_status)
         ui.services.network_status(ui.services.context, &network);
-    item = status_label(&next, !ui.services.network_status ? T("WLAN: unbekannt") :
+    status_label(&next, !ui.services.network_status ? T("WLAN: unbekannt") :
                  !network.configured ? T("WLAN: nicht konfiguriert") :
                  network.connected ? T("WLAN: verbunden") : T("WLAN: getrennt"), text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     snprintf(line, sizeof(line), T("Gerätename: %s%s"),
              network.device_name[0] ? network.device_name : "KatmedESP",
              network.device_name_uncertain ? T(" (Zuweisung unbestätigt)") : "");
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     if (!ui.services.network_status) snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: unbekannt"));
     else if (!network.mesh_active) snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: inaktiv"));
     else if (network.mesh_channel >= 1 && network.mesh_channel <= 14)
         snprintf(line, sizeof(line), T("Mesh-Funkkanal: %u"), network.mesh_channel);
     else snprintf(line, sizeof(line), "%s", T("Mesh-Funkkanal: unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     const char *mesh_reason = (network.mesh_quality & 2u) ? T("Speicherfehler") :
         (network.mesh_quality & 1u) ? T("Speicher voll") :
         (network.mesh_quality & 8u) ? T("unvollständig") : T("Abgleich");
@@ -1564,64 +1974,52 @@ static void update_status(void)
         snprintf(line, sizeof(line), T("Mesh aktuell (inkl. Gerät): mindestens %u (%s)"),
                  network.mesh_current_count, (network.mesh_quality & 8u) ? T("unvollständig") : T("Wiederaufbau"));
     else snprintf(line, sizeof(line), T("Mesh aktuell (inkl. Gerät): %u"), network.mesh_current_count);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     if (!network.mesh_active) snprintf(line, sizeof(line), "%s", T("Mesh bisher erfasst (ab Einführung): inaktiv"));
     else if (!network.mesh_history_complete)
         snprintf(line, sizeof(line), T("Mesh bisher erfasst (ab Einführung): mindestens %u (%s)"),
                  network.mesh_history_count, mesh_reason);
     else snprintf(line, sizeof(line), T("Mesh bisher erfasst (ab Einführung): %u"), network.mesh_history_count);
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "IP: %s", network.configured && network.connected && network.station_ip[0]
              ? network.station_ip : T("nicht verfügbar"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "Gateway: %s", network.configured && network.connected && network.gateway[0]
              ? network.gateway : T("nicht verfügbar"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), "DNS-IP: %s", network.configured && network.connected && network.dns_ip[0]
              ? network.dns_ip : T("unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+    status_label(&next, line, text_w);
     snprintf(line, sizeof(line), T("Zeitserver-IP (letzter lokaler Sync): %s"),
              network.configured && network.connected && network.sync_server_ip[0]
              ? network.sync_server_ip : T("unbekannt"));
-    item = status_label(&next, line, text_w);
-    if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
-    if (network.configured && network.ap_ip[0]) {
+    status_label(&next, line, text_w);
+    if (network.ap_ip[0]) {
         snprintf(line, sizeof(line), "AP-IP: %s", network.ap_ip);
-        item = status_label(&next, line, text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, line, text_w);
     }
     const uint8_t pending = ui.services.pending_count
         ? ui.services.pending_count(ui.services.context) : 0;
     if (ui.state.confirmation_pending_sync || pending != 0) {
-        item = status_label(&next, T("Bestätigung noch nicht synchronisiert"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Bestätigung noch nicht synchronisiert"), text_w);
     }
     if (ui.shared_pending) {
-        item = status_label(&next, T("Gemeinsame Änderung wird geprüft"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Gemeinsame Änderung wird geprüft"), text_w);
     }
     if (ui.shared_result_status != 0) {
-        item = status_label(&next, ui.shared_result_status > 0 ?
+        status_label(&next, ui.shared_result_status > 0 ?
                      T("Letzte gemeinsame Änderung übernommen") :
                      ui.shared_result_status == -2 ?
                      T("Letzte gemeinsame Änderung unbestätigt") :
                      T("Letzte gemeinsame Änderung abgelehnt"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
     }
     if (ui.services.storage_ready && !ui.services.storage_ready(ui.services.context)) {
-        item = status_label(&next, T("Speicher: nicht verfügbar"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Speicher: nicht verfügbar"), text_w);
     }
     const bool divergent = ui.state.divergent ||
         (ui.services.durable_divergence && ui.services.durable_divergence(ui.services.context));
     if (divergent) {
-        item = status_label(&next, T("Gruppenzustand weicht ab"), text_w);
-        if (ui.height < 200) lv_obj_set_style_text_font(item, &katmed_font_12, 0);
+        status_label(&next, T("Gruppenzustand weicht ab"), text_w);
     }
     const uint8_t conflicts = ui.services.conflict_count
         ? ui.services.conflict_count(ui.services.context) : 0;
@@ -1634,8 +2032,7 @@ static void update_status(void)
                  (unsigned long long)conflict.round.ordinal,
                  (unsigned long long)conflict.id.device,
                  (unsigned long long)conflict.id.sequence);
-        item=status_label(&next,line,text_w);
-        if (ui.height<200) lv_obj_set_style_text_font(item,&katmed_font_12,0);
+        status_label(&next,line,text_w);
         if (conflict.occurred_at.utc_valid) {
             format_local(date,sizeof(date),(UtcInstant){true,conflict.occurred_at.utc_ms});
             snprintf(line,sizeof(line),T("Ereigniszeit: %s (%s)"),date,
@@ -1646,8 +2043,7 @@ static void update_status(void)
                      (unsigned long long)conflict.occurred_at.domain,
                      (unsigned long long)conflict.occurred_at.monotonic_ms);
         }
-        item=status_label(&next,line,text_w);
-        if (ui.height<200) lv_obj_set_style_text_font(item,&katmed_font_12,0);
+        status_label(&next,line,text_w);
     }
     while (lv_obj_get_child_count(ui.status) > next)
         lv_obj_delete(lv_obj_get_child(ui.status, next));
@@ -1688,8 +2084,10 @@ void ui_set_pairing_code(const char code[7])
 
 static void build_screen(int16_t width, int16_t height)
 {
-    remember_scroll(ui.settings, ui.settings_menu ? 8u + (unsigned)ui.settings_menu : 5u);
-    remember_scroll(ui.status, ui.status_scroll_slot);
+    close_certificate_status(false);
+    remember_scroll_before_rebuild(ui.settings, settings_scroll_slot());
+    remember_scroll_before_rebuild(ui.status, ui.status_scroll_slot);
+    ui.clamped_scroll_panel = NULL;
     ui.page = ui.interaction_title = ui.send_button = NULL;
     ui.rx_layer = ui.notice = NULL;
     ui.overlay_key = 0;
@@ -1711,12 +2109,16 @@ static void build_screen(int16_t width, int16_t height)
     ui.alarm_text = NULL;
     ui.settings = NULL;
     ui.settings_options = NULL;
+    ui.reset_settings_suspended = false;
     ui.pairing_label = NULL;
+    ui.setup_address = NULL;
     ui.status = NULL;
+    ui.certificate_button = NULL;
     if(ui.brightness_slider)cancel_brightness_preview();
     ui.brightness_slider=ui.brightness_percent=NULL;
     ui.slider_contact=ui.lv_slider_contact=false;
     ui.keypad = NULL;
+    ui.system_time_save_pending = false;
     ui.feedback = NULL;
     ui.morse_layer = NULL;
     ui.morse_color_valid = false;
@@ -1739,7 +2141,8 @@ static void build_screen(int16_t width, int16_t height)
     lv_obj_set_style_bg_opa(ui.fallback, LV_OPA_COVER, 0);
     lv_obj_set_style_text_align(ui.fallback, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(ui.fallback);
-    ui.image_id = UINT32_MAX;
+    ui.image_requested = false;
+    ui.image_retry_ms = 0;
     ui.alarm_bar = lv_obj_create(ui.screen);
     int alarm_y = height == 240 ? 30 : height == 320 ? 40 : 22;
     int alarm_end = height == 240 ? 210 : height == 320 ? 280 : 151;
@@ -1798,6 +2201,8 @@ static void clock_move(void *obj, int32_t x)
 
 static void animate_clock(bool opening)
 {
+    /* A reversal starts where the previous animation left the clock. */
+    const int32_t start_x = ui.clock_view ? lv_obj_get_x(ui.clock_view) : -ui.width;
     if (opening && !ui.clock_view && ui.screen) {
         ui.clock_view = clock_view_create(ui.screen);
         ui.clock_initialized = false;
@@ -1810,8 +2215,7 @@ static void animate_clock(bool opening)
     lv_anim_init(&anim);
     lv_anim_set_var(&anim, ui.clock_view);
     lv_anim_set_exec_cb(&anim, clock_move);
-    lv_anim_set_values(&anim, opening ? -ui.width : lv_obj_get_x(ui.clock_view),
-                       opening ? 0 : -ui.width);
+    lv_anim_set_values(&anim, start_x, opening ? 0 : -ui.width);
     lv_anim_set_duration(&anim, 200);
     lv_anim_start(&anim);
 }
@@ -1889,6 +2293,10 @@ static void return_to_settings(uint64_t now)
     if (ui.view == MORSE) {
         katmed_morse_stop(&ui.morse);
         if (ui.morse_layer) lv_obj_set_hidden(ui.morse_layer, true);
+    }
+    if (ui.clock_prompt_from_background) {
+        cancel_edit(NULL);
+        return;
     }
     if (ui.keypad) cancel_edit(NULL);
     if (ui.style_dialog) style_cancel(NULL);
@@ -1979,7 +2387,7 @@ static bool send_hit(int x, int y)
 
 static unsigned notice_kind(void)
 {
-    if (ui.state.alarm_active) return 0;
+    if (ui.state.alarm_active || ui.reset_stage) return 0;
     if (ui.view == UI_VIEW_INTERACTION && ui.interaction.finish_prompt) return 1;
     if (ui.view == UI_VIEW_INTERACTION && ui.interaction.sender_finished) return 2;
     return ui.interaction.greeting_visible &&
@@ -1992,11 +2400,13 @@ static uint64_t notice_id(unsigned kind)
            ui.interaction.completion_id : kind == 3 ? ui.interaction.greeting_id : 0;
 }
 
+static void welcome_mask_delete(lv_event_t *event)
+{
+    free(lv_event_get_user_data(event));
+}
+
 static void update_interaction(uint64_t now)
 {
-    if (ui.services.interaction_status)
-        ui.services.interaction_status(ui.services.context, &ui.interaction, now);
-    else memset(&ui.interaction, 0, sizeof(ui.interaction));
     if (ui.interaction.overflow && !ui.interaction_overflow_shown && !ui.state.alarm_active) {
         show_feedback(T("Impulse: Speicher voll"));
         ui.interaction_loss_until_ms = ui.feedback_until_ms;
@@ -2010,11 +2420,11 @@ static void update_interaction(uint64_t now)
             ui.interaction.mode == KATMED_INTERACTION_REQUESTING ? T("Anfrage läuft") :
             ui.interaction.sender_finished ? T("Absender ist fertig") :
             ui.interaction.can_request ? T("Bereit zum Senden") : T("Anderes Gerät sendet");
-        if (strcmp(lv_label_get_text(ui.interaction_title), text))
-            lv_label_set_text(ui.interaction_title, text);
+        refresh_label_text(ui.interaction_title, text);
     }
     if (ui.rx_authority != ui.interaction.authority_id ||
-        ui.rx_generation != ui.interaction.authority_generation) {
+        ui.rx_generation != ui.interaction.authority_generation ||
+        ((ui.rx_until || ui.rx_gap_until) && ui.rx_grant != ui.interaction.grant_id)) {
         ui.rx_until = ui.rx_gap_until = 0;
         ui.rx_authority = ui.interaction.authority_id;
         ui.rx_generation = ui.interaction.authority_generation;
@@ -2048,20 +2458,103 @@ static void update_interaction(uint64_t now)
             lv_obj_set_style_bg_opa(ui.notice, LV_OPA_COVER, 0);
             bool round = ui.width == 240;
             int w = round ? 170 : ui.width-20;
-            lv_obj_t *title = label(ui.notice, kind == 3 ? "Telacore" :
-                                   kind == 1 ? T("Fertig?") : T("Absender ist fertig"), w);
-            lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_style_text_font(title, kind == 3 ? &katmed_font_26 : &katmed_font_14, 0);
-            lv_obj_set_pos(title, (ui.width-w)/2, ui.height/2-55);
             if (kind == 3) {
+                const char *word = "Telacore";
+                const int title_y = round ? 40 : ui.height < 200 ? 18 : 44;
                 lv_obj_t *text = label(ui.notice, T("Neues Gerät im Mesh"), w);
                 lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(text, (ui.width-w)/2, ui.height/2-12);
-                text = label(ui.notice, T("Herzlich willkommen"), w);
-                lv_obj_set_style_text_font(text, &katmed_font_12, 0);
-                lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
-                lv_obj_set_pos(text, (ui.width-w)/2, ui.height/2+25);
+                lv_obj_t *welcome = label(ui.notice, T("Herzlich willkommen"), w);
+                lv_obj_set_style_text_font(welcome, &katmed_font_12, 0);
+                lv_obj_set_style_text_align(welcome, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_update_layout(ui.notice);
+                const int text_h = lv_obj_get_height(text);
+                int title_w = ui.width - 20;
+                if (round) {
+                    /* The title's upper edge is the narrowest C3 chord. */
+                    const int radius = ui.width / 2 - 3;
+                    const int dy = ui.height / 2 - title_y;
+                    int half = 0;
+                    while ((half + 1) * (half + 1) + dy * dy <= radius * radius)
+                        ++half;
+                    title_w = 2 * half;
+                }
+                enum { MASK_W = 104, MASK_H = 32 };
+                int content_bottom = ui.height - 12;
+                if (round) {
+                    const int radius = ui.width / 2 - 3;
+                    int dy = 0;
+                    while ((dy + 1) * (dy + 1) + (w / 2) * (w / 2) <= radius * radius)
+                        ++dy;
+                    content_bottom = ui.height / 2 + dy;
+                }
+                int title_h = content_bottom - title_y -
+                    text_h - lv_obj_get_height(welcome) - 16;
+                int scale = LV_MIN(title_w * 256 / MASK_W, title_h * 256 / MASK_H);
+                lv_obj_t *canvas = NULL;
+                const size_t mask_bytes = LV_CANVAS_BUF_SIZE(MASK_W, MASK_H, 8,
+                                                             LV_DRAW_BUF_STRIDE_ALIGN);
+                void *mask = scale > 256 ? malloc(mask_bytes) : NULL;
+                if (mask) {
+                    canvas = lv_canvas_create(ui.notice);
+                    if (canvas && lv_obj_add_event_cb(canvas, welcome_mask_delete,
+                                                      LV_EVENT_DELETE, mask)) {
+                        lv_canvas_set_buffer(canvas, mask, MASK_W, MASK_H, LV_COLOR_FORMAT_A8);
+                        if (lv_canvas_get_image(canvas)) {
+                            memset(mask, 0, mask_bytes);
+                            lv_layer_t layer;
+                            lv_canvas_init_layer(canvas, &layer);
+                            lv_draw_label_dsc_t draw;
+                            lv_draw_label_dsc_init(&draw);
+                            draw.text = word;
+                            draw.font = &katmed_font_26;
+                            draw.color = lv_color_white();
+                            draw.text_static = 1;
+                            const lv_area_t area = {2, 0, MASK_W - 1, MASK_H - 1};
+                            lv_draw_label(&layer, &draw, &area);
+                            lv_canvas_finish_layer(canvas, &layer);
+                            bool drawn = false;
+                            const lv_image_dsc_t *image = lv_canvas_get_image(canvas);
+                            for (int y = 0; y < MASK_H && !drawn; ++y)
+                                for (int x = 0; x < MASK_W && !drawn; ++x)
+                                    drawn = image->data[y * image->header.stride + x] != 0;
+                            if (drawn) {
+                                lv_obj_set_style_image_recolor(canvas, lv_color_white(), 0);
+                                lv_obj_set_style_image_recolor_opa(canvas, LV_OPA_COVER, 0);
+                                lv_image_set_pivot(canvas, MASK_W / 2, 0);
+                                lv_image_set_scale(canvas, (uint32_t)scale);
+                                lv_obj_set_pos(canvas, (ui.width - MASK_W) / 2, title_y);
+                            } else {
+                                lv_obj_delete(canvas);
+                                canvas = NULL;
+                            }
+                        } else {
+                            lv_obj_delete(canvas);
+                            canvas = NULL;
+                        }
+                    } else {
+                        if (canvas) lv_obj_delete(canvas);
+                        free(mask);
+                        canvas = NULL;
+                    }
+                }
+                if (!canvas) {
+                    lv_obj_t *title = label(ui.notice, word, title_w);
+                    lv_label_set_long_mode(title, LV_LABEL_LONG_CLIP);
+                    lv_obj_set_style_text_font(title, &katmed_font_26, 0);
+                    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+                    lv_obj_set_pos(title, (ui.width - title_w) / 2, title_y);
+                    scale = 256;
+                }
+                const int text_y = title_y + (MASK_H * scale + 255) / 256 + 8;
+                lv_obj_set_pos(text, (ui.width-w)/2, text_y);
+                lv_obj_set_pos(welcome, (ui.width-w)/2,
+                               text_y + text_h + 8);
             } else {
+                lv_obj_t *title = label(ui.notice, kind == 1 ? T("Fertig?") :
+                                       T("Absender ist fertig"), w);
+                lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_style_text_font(title, &katmed_font_14, 0);
+                lv_obj_set_pos(title, (ui.width-w)/2, ui.height/2-55);
                 lv_obj_t *yes = button(ui.notice, kind == 1 ? T("Ja") : "OK", 62, 32, NULL, NULL);
                 lv_obj_set_pos(yes, ui.width/2-(kind == 1 ? 68 : 31), ui.height/2+15);
                 if (kind == 1) {
@@ -2075,12 +2568,21 @@ static void update_interaction(uint64_t now)
         bool sending = ui.send_contact && ui.touch_down && ui.interaction.owns_token &&
             ui.interaction.key_down && ui.interaction.connected && ui.interaction.synchronized &&
             ui.interaction.menu_entry == ui.menu_entry && !ui.state.alarm_active && !kind;
-        lv_obj_set_style_bg_color(ui.page, lv_color_hex(sending ? 0x87cefa : 0x101c27), 0);
+        const lv_color_t color = lv_color_hex(sending ? 0x87cefa : 0x101c27);
+        if (!lv_color_eq(lv_obj_get_style_bg_color(ui.page, LV_PART_MAIN), color))
+            lv_obj_set_style_bg_color(ui.page, color, LV_PART_MAIN);
     }
-    if (ui.notice) lv_obj_move_foreground(ui.notice);
-    bool white = !ui.state.alarm_active && !ui.interaction.owns_token &&
-        ((ui.interaction.receive_white && now < ui.interaction.receive_until_ms) || now < ui.rx_until);
-    if (!white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
+    const bool receiving_authority = ui.interaction.connected && ui.interaction.synchronized;
+    const bool may_receive = receiving_authority && !ui.state.alarm_active &&
+        !ui.interaction.owns_token;
+    const bool live_white = may_receive && ui.interaction.receive_white &&
+        now < ui.interaction.receive_until_ms;
+    if (live_white) {
+        /* A newer live pulse supersedes an older replay and its trailing gap. */
+        ui.rx_until = ui.rx_gap_until = 0;
+    }
+    bool white = live_white || (may_receive && now < ui.rx_until);
+    if (receiving_authority && !white && now >= ui.rx_gap_until && ui.interaction.impulse_count) {
         KatmedInteractionImpulse impulse = ui.interaction.impulses[0];
         if (interaction_input(KATMED_INTERACTION_CONSUME_IMPULSE, 0,
                               impulse.impulse_id, impulse.grant_id, now) &&
@@ -2093,26 +2595,27 @@ static void update_interaction(uint64_t now)
             white = true;
         }
     }
-    if (ui.state.alarm_active || !ui.interaction.connected) {
+    if (ui.state.alarm_active || !receiving_authority) {
         white = false;
         ui.rx_until = 0;
     }
-    if (white && !ui.rx_layer) {
+    const bool show_rx = white && ui.view != MORSE && !ui.reset_stage;
+    if (show_rx && !ui.rx_layer) {
         ui.rx_layer = flat_layer();
         lv_obj_set_style_bg_color(ui.rx_layer, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(ui.rx_layer, LV_OPA_COVER, 0);
     }
-    if (ui.rx_layer) {
+    if (show_rx) {
         lv_obj_set_height(ui.rx_layer, ui.view == UI_VIEW_INTERACTION ?
             (ui.height == 240 ? 136 : ui.height == 320 ? 180 : 94) : ui.height);
-        if (white && ui.view != MORSE) {
-            lv_obj_set_hidden(ui.rx_layer, false);
-            lv_obj_move_foreground(ui.rx_layer);
-        } else lv_obj_set_hidden(ui.rx_layer, true);
     }
-    if (ui.notice) lv_obj_move_foreground(ui.notice);
+    if (ui.rx_layer) lv_obj_set_hidden(ui.rx_layer, !show_rx);
+    /* Position layers from front to back so a steady overlap stays in place. */
+    int32_t front = (int32_t)lv_obj_get_child_count(ui.screen) - 1;
     if (!ui.state.alarm_active && ui.feedback && now < ui.interaction_loss_until_ms)
-        lv_obj_move_foreground(ui.feedback);
+        lv_obj_move_to_index(ui.feedback, front--);
+    if (ui.notice) lv_obj_move_to_index(ui.notice, front--);
+    if (show_rx) lv_obj_move_to_index(ui.rx_layer, front);
 }
 
 bool ui_lvgl_touch_allowed(bool down, int16_t x, int16_t y, bool valid, uint64_t now)
@@ -2328,13 +2831,22 @@ void ui_touch_sample(bool touched, int16_t x, int16_t y,
             }
         }
         if (ui.view == ALARM) {
-            if (!ui.confirmed_round && !ui.reject_confirm_motion &&
+            /* A deferred completion can refresh the owner model between the
+             * two touch samples, before the next projection sees the change. */
+            if (ui.state.alarm_active && same_round(ui.touched_alarm_round, ui.state.round) &&
+                ui.touched_boot_alarm == (ui.state.start_reason == START_BOOT) &&
+                !ui.confirmed_round && !ui.reject_confirm_motion &&
                 duration <= 600 && abs(dx) < 20 && abs(dy) < 20) {
                 UiRequest request = {.kind = ui.state.start_reason == START_BOOT
                     ? UI_REQUEST_DISMISS_BOOT : UI_REQUEST_CONFIRM};
                 request_action(&request);
             }
             ui.reject_confirm_motion = false;
+            return;
+        }
+        if (ui.certificate_content) {
+            if (!ui.edge_contact && dx >= 40 && dx >= 2 * abs(dy))
+                close_certificate_status(true);
             return;
         }
         if (ui.view == SETTINGS && ui.settings_menu != SETTINGS_ROOT && dx >= 40 &&
@@ -2372,6 +2884,9 @@ void ui_touch_sample(bool touched, int16_t x, int16_t y,
         ui.start_x = x;
         ui.start_y = y;
         ui.down_ms = monotonic_ms;
+        ui.touched_alarm_round = (ui.view == ALARM && ui.state.alarm_active)
+            ? ui.state.round : (AlarmRoundId){0};
+        ui.touched_boot_alarm = ui.state.start_reason == START_BOOT;
         ui.edge_contact = at_edge(y);
         ui.slider_contact=brightness_hit(x,y);
         if (ui.view == UI_VIEW_INTERACTION && !ui.edge_contact && send_hit(x, y) &&
@@ -2411,7 +2926,8 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     const bool timed = state->alarm_active &&
         app_alarm_animation(state, clock, &animation) == APP_OK;
     const AlarmColor color = timed ? animation.color : ALARM_COLOR_BLUE;
-    if (!ui.alarm_color_shown || ui.shown_alarm_color != color) {
+    const bool color_changed = !ui.alarm_color_shown || ui.shown_alarm_color != color;
+    if (color_changed) {
         lv_color_t actual = alarm_color(color);
         lv_obj_set_style_bg_color(ui.alarm_bar, actual, 0);
         for (unsigned i = 0; i < ALARM_STRIPS; ++i)
@@ -2426,6 +2942,25 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     const int height = lv_obj_get_height(ui.alarm_bar);
     const bool c3_panel = lv_obj_get_width(ui.screen) == 240 &&
                           lv_obj_get_height(ui.screen) == 240;
+    if (!timed || !c3_panel || color_changed)
+        memset(&alarm_presentation, 0, sizeof(alarm_presentation));
+    if (timed && c3_panel) {
+        const uint64_t half_cycle = animation.cycle * 2u + (animation.phase_permyriad >= 5000u);
+        const uint64_t previous = alarm_presentation.last_half_cycle;
+        if (alarm_presentation.have_phase && half_cycle > previous) {
+            const bool was_emptying = (previous & 1u) != 0;
+            alarm_endpoint(was_emptying ? 0u : 5000u);
+            /* A slow refresh may miss a complete cycle. Keep the first
+             * full and empty boundaries in order, even after a long gap. */
+            if (half_cycle - previous >= 2u)
+                alarm_endpoint(was_emptying ? 5000u : 0u);
+        }
+        alarm_presentation.last_half_cycle = half_cycle;
+        alarm_presentation.have_phase = true;
+        if (alarm_presentation.pending) animation.phase_permyriad = alarm_presentation.endpoints[0];
+        alarm_presentation.selected = alarm_presentation.pending != 0;
+        alarm_presentation.debt_selected = alarm_presentation.selected;
+    }
     unsigned fill = 0, erased = 0;
     if (timed) {
         if (animation.phase_permyriad < 5000u)
@@ -2462,16 +2997,97 @@ static void update_alarm_bar(const AppState *state, const ClockSample *clock)
     lv_obj_set_hidden(ui.alarm_text, !state->alarm_active);
 }
 
+static bool image_storage_unavailable(KatmedImageStatus status)
+{
+    return status == KATMED_IMAGE_UNAVAILABLE || status == KATMED_IMAGE_BUSY;
+}
+
+static void update_background_image(const AppState *state, const LocalSettings *local,
+                                    const ClockSample *clock)
+{
+    const uint32_t image_id = ui.services.display_image
+        ? ui.services.display_image(ui.services.context, state->image_id)
+        : state->image_id;
+    const bool new_target = !ui.image_requested || ui.image_target != image_id ||
+                            ui.image_orientation != local->orientation;
+    const bool local_image = (image_id & KATMED_DISPLAY_LOCAL_IMAGE) != 0;
+    if (new_target) ui.image_refresh_retry = IMAGE_REFRESH_UNARMED;
+    else if (lv_obj_is_hidden(ui.background)) {
+        /* A decoder refresh can hide whichever source was presented last. */
+        if (ui.fallback_refresh_retry == IMAGE_REFRESH_ARMED) {
+            ui.fallback_refresh_retry = IMAGE_REFRESH_RETRIED;
+            ui.fallback_image_retry_ms = clock->monotonic_ms + 1000;
+        } else if (ui.image_refresh_retry == IMAGE_REFRESH_ARMED) {
+            ui.image_refresh_retry = IMAGE_REFRESH_RETRIED;
+            ui.image_retry_ms = clock->monotonic_ms + 1000;
+        }
+    }
+    /* Without factory images, retry the same upload even when rotation is off. */
+    const bool retry_local = !state->alarm_active &&
+                             (state->settings.rotation != ROTATION_OFF || state->image_count == 0);
+    const bool retry_due = ui.image_retry_ms && clock->monotonic_ms >= ui.image_retry_ms &&
+                           (!local_image || retry_local);
+    bool show_standard_fallback = ui.fallback_image_retry_ms &&
+                                 clock->monotonic_ms >= ui.fallback_image_retry_ms;
+    if (new_target || retry_due) {
+        ui.image_retry_ms = 0;
+        ui.fallback_image_retry_ms = 0;
+        ui.fallback_refresh_retry = IMAGE_REFRESH_UNARMED;
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, image_id,
+                                                         local->orientation);
+        if (status == KATMED_IMAGE_OK && ui.image_refresh_retry == IMAGE_REFRESH_UNARMED)
+            ui.image_refresh_retry = IMAGE_REFRESH_ARMED;
+        show_standard_fallback = status != KATMED_IMAGE_OK && local_image;
+        /* Explicit storage outages can recover. Ambiguous local I/O errors
+         * get one retry per selection because the upload could be corrupt. */
+        if (image_storage_unavailable(status) ||
+            (local_image && new_target && status == KATMED_IMAGE_IO_ERROR))
+            ui.image_retry_ms = clock->monotonic_ms + 1000;
+        ui.image_target = image_id;
+        ui.image_requested = true;
+        ui.image_orientation = local->orientation;
+    }
+    if (show_standard_fallback) {
+        KatmedImageStatus status = katmed_images_present(ui.background, ui.fallback, state->image_id,
+                                                         local->orientation);
+        if (status == KATMED_IMAGE_OK && ui.fallback_refresh_retry == IMAGE_REFRESH_UNARMED)
+            ui.fallback_refresh_retry = IMAGE_REFRESH_ARMED;
+        ui.fallback_image_retry_ms = image_storage_unavailable(status)
+            ? clock->monotonic_ms + 1000 : 0;
+    }
+}
+
 void ui_render(const AppState *state, const LocalSettings *local,
                UiView view, const ClockSample *clock)
 {
     if(display_sleeping)return;
     if (!state || !local || !clock) return;
+    lv_display_t *display = lv_display_get_default();
+    const int16_t width = display ? (int16_t)lv_display_get_horizontal_resolution(display) : 0;
+    const int16_t height = display ? (int16_t)lv_display_get_vertical_resolution(display) : 0;
+    const bool language_rebuild = ui.applied_language != katmed_i18n_selected();
+    const bool rebuild = display && (!ui.screen || ui.screen != lv_screen_active() ||
+                         width != ui.width || height != ui.height ||
+                         local->orientation != ui.screen_orientation || language_rebuild);
+    if (rebuild && !ui_prepare_display_rebuild()) return;
     bool alarm_started = state->alarm_active && ui.view != ALARM;
-    if (alarm_started && ui.reset_stage && !reset_abandon()) return;
+    if (alarm_started) close_certificate_status(false);
+    /* A due reminder can replace the boot notice within the ALARM view. */
+    if (ui.reset_stage && state->alarm_active &&
+        (alarm_started || state->start_reason != START_BOOT) && !reset_abandon()) return;
     bool round_changed = ui.have_state && ui.state.alarm_active && state->alarm_active &&
                          !same_round(ui.state.round, state->round);
+    /* Mesh can apply a confirmation before this render. Compare the accepted
+     * model with the active round that actually interrupted local Morse. */
+    const bool remote_morse_confirmed = ui.morse_alarm_paused && ui.view == ALARM && ui.have_state &&
+        ui.state.alarm_active && ui.state.start_reason != START_BOOT &&
+        !state->alarm_active && state->has_last_confirmation &&
+        same_round(ui.state.round, state->last_confirmed_round);
+    if (round_changed || alarm_started || !state->alarm_active)
+        memset(&alarm_presentation, 0, sizeof(alarm_presentation));
     if (round_changed && ui.touch_down) ui.reject_contact = true;
+    if (round_changed) ui.morse_alarm_confirmed = false;
+    if (remote_morse_confirmed) ui.morse_alarm_confirmed = true;
     if ((round_changed || alarm_started) && ui.feedback)
         lv_obj_set_hidden(ui.feedback, true);
     ui.state = *state;
@@ -2498,7 +3114,11 @@ void ui_render(const AppState *state, const LocalSettings *local,
                 lv_anim_delete(ui.clock_view, clock_move);
                 lv_obj_set_hidden(ui.clock_view, true);
             }
-            if (ui.keypad) cancel_edit(NULL);
+            if (ui.keypad) {
+                if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+                    ui.manual_clock_prompt = CLOCK_PROMPT_PENDING;
+                cancel_edit(NULL);
+            }
             if (ui.style_dialog) style_cancel(NULL);
         }
     } else if (ui.view == ALARM) {
@@ -2530,22 +3150,34 @@ void ui_render(const AppState *state, const LocalSettings *local,
         else if (view == UI_VIEW_PLACEHOLDER) ui.grid.row = 0;
     }
 
-    lv_display_t *display = lv_display_get_default();
     if (!display) return;
     watch_display(display);
-    int16_t width = (int16_t)lv_display_get_horizontal_resolution(display);
-    int16_t height = (int16_t)lv_display_get_vertical_resolution(display);
-    bool rebuild = !ui.screen || ui.screen != lv_screen_active() ||
-                   width != ui.width || height != ui.height ||
-                   local->orientation != ui.screen_orientation ||
-                   ui.applied_language != katmed_i18n_selected();
     bool editing_before_rebuild = rebuild && (ui.keypad || ui.style_dialog);
     if (rebuild) {
         interaction_cancel(clock->monotonic_ms);
         if (ui.touch_down) ui.reject_contact = true;
+        if (ui.manual_clock_prompt == CLOCK_PROMPT_OPEN)
+            ui.manual_clock_prompt = CLOCK_PROMPT_PENDING;
+        if (ui.clock_prompt_from_background) cancel_edit(NULL);
+        if (language_rebuild) ui_trace(KATMED_RENDER_INNER_LANGUAGE_REBUILD,true);
         build_screen(width, height);
+        if (language_rebuild) ui_trace(KATMED_RENDER_INNER_LANGUAGE_REBUILD,false);
         ui.applied_language=katmed_i18n_selected();
         if (editing_before_rebuild) show_feedback(T("Eingabe nach Drehung verworfen"));
+    }
+    if (ui.services.interaction_status)
+        ui.services.interaction_status(ui.services.context, &ui.interaction, clock->monotonic_ms);
+    else memset(&ui.interaction, 0, sizeof(ui.interaction));
+    const bool welcome_over_settings = ui.view == SETTINGS && notice_kind() == 3;
+    if (ui.view == SETTINGS) {
+        /* The opaque welcome and the settings list share the LVGL pool.
+         * Release the covered list or the expired overlay before building its replacement. */
+        if (welcome_over_settings) {
+            if (ui.settings) destroy_menu();
+        } else if (ui.notice) {
+            lv_obj_delete(ui.notice);
+            ui.notice = NULL;
+        }
     }
     if (ui.view != SETTINGS && ui.view != UI_VIEW_STATUS) {
         if (ui.keypad) cancel_edit(NULL);
@@ -2574,28 +3206,31 @@ void ui_render(const AppState *state, const LocalSettings *local,
         build_settings();
     sync_settings_options();
     update_night_status();
-    if (ui.image_id != state->image_id || ui.image_orientation != local->orientation) {
-        katmed_images_present(ui.background, ui.fallback, state->image_id,
-                              local->orientation);
-        ui.image_id = state->image_id;
-        ui.image_orientation = local->orientation;
+    if(ui.manual_clock_prompt == CLOCK_PROMPT_PENDING && !state->alarm_active && !ui.keypad &&
+       ui.services.manual_clock_required && ui.services.manual_clock_required(ui.services.context)) {
+        ui.manual_clock_prompt = CLOCK_PROMPT_OPEN;
+        /* The editor uses Settings input routing while covering the main view. */
+        ui.clock_prompt_from_background = ui.view == BACKGROUND;
+        ui.view = SETTINGS;
+        ui.grid = (UiGrid){1, 2};
+        open_edit(EDIT_SYSTEM_TIME);
     }
-    UiNetworkStatus policy={0};
-    if(ui.services.network_status)ui.services.network_status(ui.services.context,&policy);
-    if(policy.manual_clock_required && !ui.manual_clock_prompted && !state->alarm_active && !ui.keypad) {
-        ui.manual_clock_prompted=true;ui.view=SETTINGS;ui.grid=(UiGrid){1,2};open_edit(EDIT_SYSTEM_TIME);
-    }
+    const bool background_covered =
+        (ui.view == SETTINGS && (ui.settings || ui.keypad || ui.reset_dialog || welcome_over_settings)) ||
+        (ui.view == UI_VIEW_STATUS && ui.status) ||
+        (ui.view == UI_VIEW_INTERACTION && ui.page) ||
+        (ui.view == MORSE && ui.morse_layer && ui.morse.active);
+    if (!background_covered) update_background_image(state, local, clock);
     if (ui.clock_view) {
         /* Analog seconds need a real UTC second update; digital labels remain minute based. */
         int64_t clock_tick = clock->utc_valid ? clock->utc_ms /
                          (local->clock_style == ANALOG ? 1000 : 60000) : INT64_MIN;
         if (!ui.clock_initialized || ui.shown_clock_tick != clock_tick || ui.shown_quality != clock->quality ||
             ui.shown_style != local->clock_style) {
-            clock_view_update(ui.clock_view, local->clock_style, clock);
+            ui.clock_initialized = clock_view_update(ui.clock_view, local->clock_style, clock);
             ui.shown_clock_tick = clock_tick;
             ui.shown_quality = clock->quality;
             ui.shown_style = local->clock_style;
-            ui.clock_initialized = true;
         }
         if (ui.view != CLOCK && ui.view != ALARM &&
             lv_obj_get_x(ui.clock_view) <= -width)
@@ -2607,6 +3242,7 @@ void ui_render(const AppState *state, const LocalSettings *local,
         update_status();
         ui.status_second = clock->monotonic_ms / 1000u;
     }
+    update_certificate_status(clock->monotonic_ms);
     if (ui.alarm_bar) update_alarm_bar(state, clock);
     if (ui.feedback && clock->monotonic_ms >= ui.feedback_until_ms)
         lv_obj_set_hidden(ui.feedback, true);

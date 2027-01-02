@@ -21,11 +21,13 @@
         KatmedMeshCounts counts{};
         if(fair){
             unsigned masks[8]{};uint64_t counters[8]{};
-            for(unsigned i=0;i<8;++i){counters[i]=1;hello_at(1000+i,counters[i]);}
+            for(unsigned i=0;i<8;++i){counters[i]=1;hello_at(1007-i,counters[i]);}
             for(unsigned tick=1;tick<=24;++tick){
+                katmed_mesh_counts(&counts);
+                assert(counts.current==9);
                 advance_now(1000+1000*tick);
                 // Keep HELLO membership fresh independently of status sends.
-                for(unsigned i=0;i<8;++i)hello_at(1000+i,++counters[i]);
+                for(unsigned i=0;i<8;++i)hello_at(1007-i,++counters[i]);
                 // At most the first poll of a tick can emit the extra status.
                 katmed_mesh_poll(&now);
                 unsigned n=0;
@@ -33,7 +35,11 @@
                     if(katmed_mesh_wire_decode(raw.data(),raw.size(),provision.group,provision.secret,&f)&&
                        f.kind==MESH_STATUS){
                         assert(f.recipient>=1000&&f.recipient<1008);
-                        masks[f.recipient-1000]|=1u<<f.payload[2];++n;
+                        MeshStatusPage page{};
+                        // The receiver rejects a list that is not strictly ascending.
+                        assert(mesh_status_decode(f.payload,f.payload_length,true,f.sender,&page));
+                        assert(page.current_count==9);
+                        masks[f.recipient-1000]|=1u<<page.page;++n;
                     }
                 }
                 assert(n==tick);
@@ -83,10 +89,31 @@
         advance_now(received+15000);hello_at(99,21);katmed_mesh_counts(&counts);
         assert(!counts.history_complete&&(counts.quality&MS_REBUILD));
         status_at(remote,99,22,MS_PREHISTORY);katmed_mesh_counts(&counts);assert(counts.history_complete);
-        advance_now(now.monotonic_ms+15000);katmed_mesh_counts(&counts); // poll clock first
+        KatmedMeshDiagnostics active{}, expired{}, recovered{};
+        assert(katmed_mesh_diagnostics(&active));
+        assert(active.authenticated_session_up==1 && active.authenticated_session_down==0);
+        assert(active.authenticated_session_present);
+        advance_now(now.monotonic_ms+14999);
+        katmed_mesh_poll(&now);
+        assert(katmed_mesh_diagnostics(&expired));
+        assert(expired.authenticated_session_down==active.authenticated_session_down);
+        assert(expired.authenticated_session_present);
+        assert(katmed_mesh_peer_recent());
+        advance_now(now.monotonic_ms+1);
         katmed_mesh_poll(&now);katmed_mesh_counts(&counts);
         if(!leaf)assert(counts.current==1);else assert(!counts.current_valid);
+        katmed_mesh_poll(&now);
+        assert(katmed_mesh_diagnostics(&expired));
+        assert(expired.observed_level_changes==active.observed_level_changes);
+        assert(expired.authenticated_session_down==active.authenticated_session_down+1);
+        assert(!expired.authenticated_session_present);
+        assert(!katmed_mesh_peer_recent() && katmed_mesh_connected());
         hello_at(99,23);status_at(remote,99,24,MS_PREHISTORY);katmed_mesh_counts(&counts);
+        assert(katmed_mesh_diagnostics(&recovered));
+        assert(recovered.authenticated_session_up==active.authenticated_session_up+1);
+        assert(recovered.authenticated_session_down==expired.authenticated_session_down);
+        assert(recovered.authenticated_session_present);
+        assert(katmed_mesh_peer_recent());
         assert(counts.current==2&&counts.history_complete);
         level=leaf?ROOT:2;katmed_mesh_poll(&now);katmed_mesh_counts(&counts);
         assert(!counts.history_complete&&(counts.quality&MS_REBUILD));

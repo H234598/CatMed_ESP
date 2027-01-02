@@ -13,7 +13,9 @@ int main(void)
            KATMED_WEB_WIFI_CREDENTIAL_KEEP));
     assert(katmed_web_wifi_credentials_valid(ssid, sizeof(ssid)-1, password,
            sizeof(password)-1, KATMED_WEB_WIFI_CREDENTIAL_REPLACE));
-    assert(katmed_web_wifi_credentials_valid(ssid, sizeof(ssid)-1, hex, 64,
+    assert(katmed_web_wifi_credentials_valid(ssid, sizeof(ssid)-1, hex, 63,
+           KATMED_WEB_WIFI_CREDENTIAL_REPLACE));
+    assert(!katmed_web_wifi_credentials_valid(ssid, sizeof(ssid)-1, hex, 64,
            KATMED_WEB_WIFI_CREDENTIAL_REPLACE));
     assert(!katmed_web_wifi_credentials_valid("", 0, password, sizeof(password)-1,
            KATMED_WEB_WIFI_CREDENTIAL_REPLACE));

@@ -52,7 +52,8 @@ static inline bool katmed_display_touch(KatmedDisplayPolicy *p,bool valid,bool d
     if (fresh && !p->awake) {
         p->consume_contact=true; p->awake=true;
         p->wake_until_ms=now>UINT64_MAX-900000u ? UINT64_MAX : now+900000u;
-    } else if (fresh && p->wake_until_ms && !alarm) {
+    } else if (fresh && p->wake_until_ms && !alarm && !p->consume_contact) {
+        /* Main can quarantine a new contact while the backlight is still off. */
         p->wake_until_ms=now>UINT64_MAX-900000u ? UINT64_MAX : now+900000u;
     }
     if (p->consume_contact) {

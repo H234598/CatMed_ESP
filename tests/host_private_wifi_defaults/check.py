@@ -2,6 +2,7 @@
 import os
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,60 +10,141 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "private_wifi_defaults.py"
+BUILD_HELPER = pathlib.Path("tools/build_firmware.sh")
+PROFILE_NAME = "profile.json"
 sys.path.insert(0, str(ROOT / "tools"))
 import katmed_usb_setup
 
 
 class PrivateWifiDefaultsCheck(unittest.TestCase):
-    def test_security_private_opt_in_rejects_implicit_or_in_repo_paths(self):
-        helper = ROOT / "tools" / "build_firmware.sh"
+    def test_build_uses_only_its_assigned_hive_disk(self):
+        helper = ROOT / BUILD_HELPER
+        with tempfile.TemporaryDirectory() as temporary:
+            project = pathlib.Path(temporary).resolve() / "Katmed with spaces"
+            checkout = project / ".hive/worktrees/checkout"
+            disk = project / ".hive/tmp/run/disk"
+            export = disk / "source"
+            ram = disk.with_name("ram")
+            foreign = project.parent / "other/.hive/tmp/run/disk"
+            for location in (disk, ram, foreign):
+                location.mkdir(parents=True)
+            generator = TOOL.read_text(encoding="utf-8").split('if __name__ == "__main__":', 1)[0]
+            for source in (checkout, export):
+                (source / "tools").mkdir(parents=True)
+                shutil.copyfile(helper, source / BUILD_HELPER)
+                (source / "tools/private_wifi_defaults.py").write_text(
+                    generator + 'if __name__ == "__main__":\n'
+                    "    print(pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).parents[1])\n"
+                    "    raise SystemExit(73)\n",
+                    encoding="utf-8",
+                )
+            clean_env = os.environ.copy()
+            clean_env.pop("KATMED_BUILD_ROOT", None)
+            clean_env.pop("THE_HIVE_MCP", None)
+
+            def build_output(source, temporary_dir, options=(), **settings):
+                # The shell helper is copied into the synthetic tree above.
+                result = subprocess.run(  # nosec B603
+                    ["/bin/bash", source / BUILD_HELPER, "c3", *options],
+                    env={**clean_env, "TMPDIR": str(temporary_dir), **settings},
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 73, result.stderr)
+                return pathlib.Path(result.stdout.strip())
+
+            original = checkout / "firmware/build-a61-c3"
+            managed = {"THE_HIVE_MCP": "1"}
+            native = build_output(checkout, disk, **managed)
+            self.assertTrue(native.is_relative_to(disk), native)
+            self.assertEqual(native.name, "build-a61-c3")
+            self.assertEqual(build_output(checkout, disk, **managed), native)
+            exported = build_output(export, disk, **managed)
+            self.assertTrue(exported.is_relative_to(disk), exported)
+            self.assertNotEqual(exported, native)
+            self.assertFalse(original.exists())
+            self.assertEqual(build_output(checkout, disk), original)
+            self.assertEqual(build_output(checkout, ram, **managed), original)
+            self.assertEqual(build_output(checkout, foreign, **managed), original)
+            redirected = disk.parent.with_name("redirected")
+            redirected.symlink_to(foreign.parent, target_is_directory=True)
+            self.assertEqual(build_output(checkout, redirected / "disk", **managed), original)
+            explicit = project / "explicit-output"
+            self.assertEqual(
+                build_output(checkout, disk, KATMED_BUILD_ROOT=str(explicit), **managed),
+                explicit / "build-a61-c3",
+            )
+            private_settings = {
+                "KATMED_BUILD_ROOT": str(explicit),
+                "GIT_CEILING_DIRECTORIES": str(project.parent),
+            }
+            private_config = project / PROFILE_NAME
+            private_output = build_output(
+                checkout, disk, ("--private-profile", str(private_config)),
+                **private_settings,
+            )
+            self.assertEqual(private_output, explicit / "build-a61-c3-private")
+            self.assertEqual(private_output.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(build_output(checkout, disk, **private_settings),
+                             explicit / "build-a61-c3")
+
+    def test_private_opt_in_rejects_implicit_or_in_repo_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             outside = pathlib.Path(temporary)
             os.chmod(outside, 0o700)
-            profile = outside / "profile.json"
+            source = outside / "checkout"
+            (source / "tools").mkdir(parents=True)
+            helper = source / BUILD_HELPER
+            shutil.copyfile(ROOT / BUILD_HELPER, helper)
+            shutil.copyfile(TOOL, source / "tools/private_wifi_defaults.py")
+            profile = outside / PROFILE_NAME
             profile.write_text("{}\n")
             os.chmod(profile, 0o600)
             other_repo = outside / "other_repo"
             other_repo.mkdir()
             subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+            output_root = outside / "output"
+            output_root.mkdir()
             cases = (
                 ({}, profile, "explicit external KATMED_BUILD_ROOT"),
                 ({"KATMED_BUILD_ROOT": "../external-build"}, profile,
                  "absolute external path"),
-                ({"KATMED_BUILD_ROOT": str(ROOT / "firmware")}, profile,
+                ({"KATMED_BUILD_ROOT": str(source / "firmware")}, profile,
                  "must be outside the repository"),
-                ({"KATMED_BUILD_ROOT": str(outside)}, ROOT / "README.md",
+                ({"KATMED_BUILD_ROOT": str(output_root)}, source / PROFILE_NAME,
                  "must be outside the repository"),
                 ({"KATMED_BUILD_ROOT": str(other_repo / "build")}, profile,
                  "outside every Git worktree"),
             )
             for variables, selected, message in cases:
                 for board in ("c3", "c6"):
-                    with self.subTest(board=board, message=message):
-                        environment = os.environ.copy()
-                        environment.pop("KATMED_BUILD_ROOT", None)
-                        environment.update(variables)
-                        result = subprocess.run(
-                            ["bash", str(helper), board, "--security-profile",
-                             "--private-profile", str(selected)],
-                            env=environment, text=True, capture_output=True,
-                            check=False,
-                        )
-                        self.assertEqual(result.returncode, 2)
-                        self.assertIn(message, result.stderr)
+                    for options in ([], ["--security-profile"]):
+                        with self.subTest(board=board, options=options, message=message):
+                            environment = os.environ.copy()
+                            environment.pop("KATMED_BUILD_ROOT", None)
+                            environment["GIT_CEILING_DIRECTORIES"] = str(outside)
+                            environment.update(variables)
+                            # The helper and all option cases are provided by this test.
+                            result = subprocess.run(  # nosec B603
+                                ["/bin/bash", str(helper), board, *options,
+                                 "--private-profile", str(selected)],
+                                cwd=source, env=environment, text=True, capture_output=True,
+                                check=False,
+                            )
+                            self.assertEqual(result.returncode, 2)
+                            self.assertIn(message, result.stderr)
             self.assertFalse((outside / "build-a61-c6-security-private").exists())
 
     def test_security_private_rejects_existing_git_targets_before_headers(self):
-        helper = ROOT / "tools" / "build_firmware.sh"
+        helper = ROOT / BUILD_HELPER
         for git_location in ("target", "generated"):
             with self.subTest(git_location=git_location), tempfile.TemporaryDirectory() as temporary:
                 outside = pathlib.Path(temporary)
                 os.chmod(outside, 0o700)
-                profile = outside / "profile.json"
+                profile = outside / PROFILE_NAME
                 profile.write_text(json.dumps({
                     "schema_version": 1,
                     "provenance": "synthetic Git boundary regression",
-                    "wifi": {"ssid": "SyntheticNet", "password": "SyntheticPass123"},
+                    "wifi": {"ssid": "synthetic-network-184", "password": "synthetic-password-184"},
                     "display": {
                         "medication_alarm_text": "Synthetic alarm",
                         "seltsam_morse_text": "Synthetic Morse",
@@ -81,6 +163,8 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
 
                 environment = os.environ.copy()
                 environment["KATMED_BUILD_ROOT"] = str(outside)
+                # The synthetic root must not inherit an unrelated parent worktree.
+                environment["GIT_CEILING_DIRECTORIES"] = str(outside.parent.resolve())
                 result = subprocess.run(
                     ["bash", str(helper), "c6", "--security-profile",
                      "--private-profile", str(profile)],
@@ -149,6 +233,32 @@ class PrivateWifiDefaultsCheck(unittest.TestCase):
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(ui_output.stat().st_mode & 0o777, 0o600)
             self.assertEqual(output_dir.stat().st_mode & 0o777, 0o700)
+
+            repo = private / "checkout"
+            repo.mkdir(mode=0o700)
+            # Create only the private temporary repository used by this probe.
+            subprocess.run(["/usr/bin/git", "init", "-q", str(repo)], check=True)  # nosec B603
+            private_config_in_git = repo / PROFILE_NAME
+            shutil.copyfile(config, private_config_in_git)
+            private_config_in_git.chmod(0o600)
+            safe_outputs = private / "separate-output" / "generated"
+            got_wifi = safe_outputs / "wifi.h"
+            got_ui = safe_outputs / "ui.h"
+            for selected, wifi_header, ui_header in (
+                (config, repo / "generated" / "wifi.h", got_ui),
+                (config, got_wifi, repo / "generated" / "ui.h"),
+                (private_config_in_git, got_wifi, got_ui),
+            ):
+                # Run the checked-in generator on the synthetic inputs above.
+                failed = subprocess.run(  # nosec B603
+                    [sys.executable, str(TOOL), "--config", str(selected),
+                     "--output", str(wifi_header), "--ui-profile-output", str(ui_header)],
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("outside every Git worktree", failed.stderr)
+                self.assertFalse(wifi_header.exists())
+                self.assertFalse(ui_header.exists())
 
             multiline = {
                 "schema_version": 1,

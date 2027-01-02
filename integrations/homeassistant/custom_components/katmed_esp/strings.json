@@ -11,6 +11,16 @@
           "tls_server_name": "TLS server name from device certificate (optional)"
         }
       },
+      "reconfigure": {
+        "title": "Reconnect Katmed ESP",
+        "description": "Enter the current address and web password of the same device.",
+        "data": {
+          "host": "Device IPv4 address",
+          "password": "Existing web password",
+          "ca_file": "Trusted CA PEM path (optional)",
+          "tls_server_name": "TLS server name from device certificate (optional)"
+        }
+      },
       "reauth_confirm": {
         "title": "Renew web login",
         "data": {

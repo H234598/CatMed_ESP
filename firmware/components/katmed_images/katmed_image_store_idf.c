@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -48,16 +49,26 @@ typedef struct {
 static const char *tag = "katmed_image_store";
 static SemaphoreHandle_t store_lock;
 static UploadSlot uploads[STORE_MAX_UPLOADS];
+static atomic_uint_least32_t local_generation = 1;
 static ReaderSlot readers[STORE_MAX_READERS];
 static uint32_t next_token = 1u;
 static bool mounted;
 
-static bool enter_store(void)
+static bool enter_store_with_wait(bool wait_for_mutex)
 {
     if (!mounted || store_lock == NULL || !katmed_source_writer_enter()) return false;
-    if (xSemaphoreTake(store_lock, portMAX_DELAY) == pdTRUE) return true;
+    katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,true,0);
+    const BaseType_t acquired=xSemaphoreTake(store_lock, wait_for_mutex ? portMAX_DELAY : 0);
+    katmed_images_render_trace(KATMED_RENDER_INNER_STORE_WAIT,false,
+                               (uint8_t)(acquired==pdTRUE));
+    if (acquired == pdTRUE) return true;
     katmed_source_writer_leave();
     return false;
+}
+
+static bool enter_store(void)
+{
+    return enter_store_with_wait(true);
 }
 
 static void leave_store(void)
@@ -134,16 +145,18 @@ static KatmedImageStatus file_info_locked(uint32_t id, KatmedUserImageInfo *out)
         return KATMED_IMAGE_IO_ERROR;
     }
     long length = ftell(stream);
-    if (length < 4 || (unsigned long)length > KATMED_IMAGE_UPLOAD_MAX_BYTES ||
-        fseek(stream, 0, SEEK_SET) != 0) {
+    if (length < 0 || fseek(stream, 0, SEEK_SET) != 0) {
+        fclose(stream);
+        return KATMED_IMAGE_IO_ERROR;
+    }
+    if (length < 4 || (unsigned long)length > KATMED_IMAGE_UPLOAD_MAX_BYTES) {
         fclose(stream);
         return KATMED_IMAGE_BAD_RANGE;
     }
 
     uint16_t width = 0, height = 0;
     int first = fgetc(stream), second = fgetc(stream);
-    bool found_frame = first == 0xff && second == 0xd8;
-    found_frame = false;
+    bool found_frame = false;
     while (first == 0xff && second == 0xd8 && !found_frame) {
         int marker_prefix;
         do { marker_prefix = fgetc(stream); } while (marker_prefix == 0xff);
@@ -166,10 +179,14 @@ static KatmedImageStatus file_info_locked(uint32_t id, KatmedUserImageInfo *out)
                           height <= KATMED_IMAGE_UPLOAD_MAX_HEIGHT;
             break;
         }
-        if (marker_prefix == 0xc2 || marker_prefix == 0xda ||
-            fseek(stream, (long)segment_length - 2L, SEEK_CUR) != 0) break;
+        if (marker_prefix == 0xc2 || marker_prefix == 0xda) break;
+        if (fseek(stream, (long)segment_length - 2L, SEEK_CUR) != 0) {
+            fclose(stream);
+            return KATMED_IMAGE_IO_ERROR;
+        }
     }
-    fclose(stream);
+    const bool read_failed = ferror(stream) != 0;
+    if (fclose(stream) != 0 || read_failed) return KATMED_IMAGE_IO_ERROR;
     if (!found_frame) return KATMED_IMAGE_BAD_CATALOG;
     *out = (KatmedUserImageInfo){.id=id, .bytes=(uint32_t)length,
                                  .width=width, .height=height};
@@ -332,6 +349,64 @@ KatmedImageStatus katmed_image_store_upload_write(KatmedImageUpload upload,
     return KATMED_IMAGE_OK;
 }
 
+static bool jpeg_has_scan_end(FILE *stream)
+{
+    uint8_t bytes[256];
+    bool marker = false;
+    size_t count;
+    while ((count = fread(bytes, 1u, sizeof(bytes), stream)) != 0u) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (marker && bytes[i] == 0xd9u) return true;
+            marker = bytes[i] == 0xffu;
+        }
+    }
+    return false;
+}
+
+static KatmedImageStatus validate_uploaded_jpeg(FILE *stream, uint32_t expected_bytes,
+                                               uint16_t *width, uint16_t *height)
+{
+    if (fseek(stream, 0, SEEK_END) != 0) return KATMED_IMAGE_IO_ERROR;
+    long length = ftell(stream);
+    if (length < 0 || fseek(stream, 0, SEEK_SET) != 0) return KATMED_IMAGE_IO_ERROR;
+    if (length < 4 || (uint32_t)length != expected_bytes) return KATMED_IMAGE_BAD_RANGE;
+    if (fgetc(stream) != 0xff || fgetc(stream) != 0xd8)
+        return ferror(stream) ? KATMED_IMAGE_IO_ERROR : KATMED_IMAGE_BAD_CATALOG;
+
+    bool found_frame = false;
+    while (fgetc(stream) == 0xff) {
+        int marker;
+        do { marker = fgetc(stream); } while (marker == 0xff);
+        if (marker == EOF || marker == 0x00 || marker == 0xc2 || marker == 0xd8 ||
+            marker == 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) break;
+        int high = fgetc(stream), low = fgetc(stream);
+        if (high == EOF || low == EOF) break;
+        unsigned payload = ((unsigned)high << 8u) | (unsigned)low;
+        if (payload < 2u) break;
+        payload -= 2u;
+        if (marker == 0xc0) {
+            if (found_frame || payload < 6u || fgetc(stream) != 8) break;
+            int hh = fgetc(stream), hl = fgetc(stream);
+            int wh = fgetc(stream), wl = fgetc(stream), components = fgetc(stream);
+            if (hh == EOF || hl == EOF || wh == EOF || wl == EOF ||
+                (components != 1 && components != 3)) break;
+            *height = (uint16_t)(((unsigned)hh << 8u) | (unsigned)hl);
+            *width = (uint16_t)(((unsigned)wh << 8u) | (unsigned)wl);
+            if (*width == 0u || *height == 0u || *width > KATMED_IMAGE_UPLOAD_MAX_WIDTH ||
+                *height > KATMED_IMAGE_UPLOAD_MAX_HEIGHT) break;
+            found_frame = true;
+            payload -= 6u;
+        }
+        if (fseek(stream, (long)payload, SEEK_CUR) != 0) return KATMED_IMAGE_IO_ERROR;
+        if (marker == 0xdau) {
+            if (found_frame && payload >= 6u && jpeg_has_scan_end(stream) && !ferror(stream))
+                return KATMED_IMAGE_OK;
+            break;
+        }
+    }
+    return ferror(stream) ? KATMED_IMAGE_IO_ERROR : KATMED_IMAGE_BAD_CATALOG;
+}
+
 KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
                                                      KatmedUserImageInfo *out)
 {
@@ -355,49 +430,14 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
     }
     slot->stream = NULL;
 
-    KatmedImageStatus result = KATMED_IMAGE_OK;
+    KatmedImageStatus result = KATMED_IMAGE_IO_ERROR;
     uint16_t width = 0, height = 0;
     /* Validate the temporary JPEG before it receives a public image name. */
     FILE *temporary = fopen(slot->temporary_path, "rb");
-    if (temporary == NULL) result = KATMED_IMAGE_IO_ERROR;
     if (temporary != NULL) {
-        if (fseek(temporary, 0, SEEK_END) != 0) result = KATMED_IMAGE_IO_ERROR;
-        long length = ftell(temporary);
-        if (length < 4 || (uint32_t)length != slot->expected_bytes ||
-            fseek(temporary, 0, SEEK_SET) != 0) result = KATMED_IMAGE_BAD_RANGE;
-        int first = fgetc(temporary), second = fgetc(temporary);
-        bool found_frame = false;
-        if (first == 0xff && second == 0xd8) {
-            while (!found_frame) {
-                int marker_prefix;
-                do { marker_prefix = fgetc(temporary); } while (marker_prefix == 0xff);
-                if (marker_prefix == EOF || marker_prefix == 0x00 || marker_prefix == 0xd8 ||
-                    marker_prefix == 0xd9 || (marker_prefix >= 0xd0 && marker_prefix <= 0xd7)) break;
-                int high = fgetc(temporary), low = fgetc(temporary);
-                if (high == EOF || low == EOF) break;
-                uint16_t segment_length = (uint16_t)(((unsigned)high << 8u) | (unsigned)low);
-                if (segment_length < 2u) break;
-                if (marker_prefix == 0xc0) {
-                    int precision = fgetc(temporary);
-                    int hh = fgetc(temporary), hl = fgetc(temporary);
-                    int wh = fgetc(temporary), wl = fgetc(temporary), components = fgetc(temporary);
-                    if (precision != 8 || hh == EOF || hl == EOF || wh == EOF || wl == EOF ||
-                        components == EOF || segment_length < 8u) break;
-                    height = (uint16_t)(((unsigned)hh << 8u) | (unsigned)hl);
-                    width = (uint16_t)(((unsigned)wh << 8u) | (unsigned)wl);
-                    if ((components != 1 && components != 3) || width == 0u || height == 0u ||
-                        width > KATMED_IMAGE_UPLOAD_MAX_WIDTH ||
-                        height > KATMED_IMAGE_UPLOAD_MAX_HEIGHT) break;
-                    found_frame = true;
-                    break;
-                }
-                if (marker_prefix == 0xc2 || marker_prefix == 0xda ||
-                    fseek(temporary, (long)segment_length - 2L, SEEK_CUR) != 0) break;
-            }
-        }
-        fclose(temporary);
-        if (!found_frame) result = KATMED_IMAGE_BAD_CATALOG;
-        else result = KATMED_IMAGE_OK;
+        result = validate_uploaded_jpeg(temporary, slot->expected_bytes, &width, &height);
+        if (fclose(temporary) != 0 && result == KATMED_IMAGE_OK)
+            result = KATMED_IMAGE_IO_ERROR;
     }
     if (result != KATMED_IMAGE_OK) {
         (void)unlink(slot->temporary_path);
@@ -424,6 +464,7 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
     *out = (KatmedUserImageInfo){.id=id, .bytes=slot->written_bytes,
                                  .width=width, .height=height};
     memset(slot, 0, sizeof(*slot));
+    atomic_fetch_add(&local_generation, 1u);
     leave_store();
     return KATMED_IMAGE_OK;
 }
@@ -455,39 +496,85 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index,
 
 KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out)
 {
-    if (id == 0u || out == NULL || !enter_store()) return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || out == NULL) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     KatmedImageStatus result = file_info_locked(id, out);
     leave_store();
     return result;
 }
 
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out)
+{
+    return katmed_image_store_get(id, out);
+}
+
+static KatmedImageStatus collect_local_ids_locked(uint32_t after, uint32_t *ids,
+                                                   size_t capacity, size_t *found,
+                                                   uint32_t *total)
+{
+    DIR *directory = opendir(STORE_DIRECTORY);
+    if (!directory) return KATMED_IMAGE_IO_ERROR;
+    size_t count = 0;
+    uint32_t image_count = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(directory)) != NULL) {
+        uint32_t id;
+        if (!parse_image_name(entry->d_name, &id)) continue;
+        if (total && image_count < UINT32_MAX) ++image_count;
+        if (!capacity || id <= after) continue;
+
+        size_t position = 0;
+        while (position < count && ids[position] < id) ++position;
+        if (position == capacity || (position < count && ids[position] == id))
+            continue;
+        if (count < capacity) ++count;
+        if (position + 1 < count)
+            memmove(&ids[position + 1], &ids[position],
+                    (count - position - 1) * sizeof(*ids));
+        ids[position] = id;
+    }
+    const bool complete = errno == 0;
+    if (closedir(directory) != 0 || !complete) return KATMED_IMAGE_IO_ERROR;
+    if (found) *found = count;
+    if (total) *total = image_count;
+    return KATMED_IMAGE_OK;
+}
+
+static KatmedImageStatus local_id_at_locked(uint32_t index, uint32_t *id)
+{
+    uint32_t ids[KATMED_IMAGE_STORE_PAGE_MAX];
+    uint32_t after = 0;
+    for (;;) {
+        const size_t wanted = index < KATMED_IMAGE_STORE_PAGE_MAX
+            ? (size_t)index + 1 : KATMED_IMAGE_STORE_PAGE_MAX;
+        size_t found = 0;
+        KatmedImageStatus status = collect_local_ids_locked(after, ids, wanted, &found, NULL);
+        if (status != KATMED_IMAGE_OK) return status;
+        if (found < wanted) return KATMED_IMAGE_NOT_FOUND;
+        if (index < found) {
+            *id = ids[index];
+            return KATMED_IMAGE_OK;
+        }
+        index -= (uint32_t)found;
+        after = ids[found - 1];
+    }
+}
+
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)
 {
-    if (out == NULL || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
-    uint32_t previous = 0u;
-    for (uint32_t position = 0; position <= index; ++position) {
-        DIR *directory = opendir(STORE_DIRECTORY);
-        if (directory == NULL) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
-        uint32_t candidate = UINT32_MAX;
-        struct dirent *entry;
-        while ((entry = readdir(directory)) != NULL) {
-            uint32_t id;
-            if (parse_image_name(entry->d_name, &id) && id > previous && id < candidate)
-                candidate = id;
-        }
-        closedir(directory);
-        if (candidate == UINT32_MAX) { leave_store(); return KATMED_IMAGE_NOT_FOUND; }
-        previous = candidate;
-    }
-    KatmedImageStatus result = file_info_locked(previous, out);
+    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    uint32_t id = 0;
+    KatmedImageStatus status = local_id_at_locked(index, &id);
+    if (status == KATMED_IMAGE_OK) status = file_info_locked(id, out);
     leave_store();
-    return result;
+    return status;
 }
 
 KatmedImageStatus katmed_image_store_remove(uint32_t id)
 {
-    if (id == 0u || (id & CATALOG_CACHE_ID_FLAG) != 0u || !enter_store())
-        return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || (id & CATALOG_CACHE_ID_FLAG) != 0u) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     for (size_t i = 0; i < STORE_MAX_READERS; ++i) {
         if (readers[i].stream != NULL && readers[i].id == id) {
             leave_store();
@@ -499,41 +586,133 @@ KatmedImageStatus katmed_image_store_remove(uint32_t id)
     KatmedImageStatus result = KATMED_IMAGE_OK;
     if (unlink(path) != 0)
         result = errno == ENOENT ? KATMED_IMAGE_NOT_FOUND : KATMED_IMAGE_IO_ERROR;
+    else
+        atomic_fetch_add(&local_generation, 1u);
     leave_store();
     return result;
 }
 
-KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
+uint32_t katmed_image_store_local_generation(void)
 {
-    if (out == NULL || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
-    size_t total = 0, used = 0;
-    if (esp_littlefs_info(STORE_PARTITION, &total, &used) != ESP_OK || used > total ||
-        total > UINT32_MAX || used > UINT32_MAX) {
+    return atomic_load(&local_generation);
+}
+
+KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
+                                                KatmedLocalImageInventory *out)
+{
+    /* Main already retries this selection without delaying alarm or touch processing. */
+    if (!out || !enter_store_with_wait(false)) return KATMED_IMAGE_UNAVAILABLE;
+    DIR *directory = opendir(STORE_DIRECTORY);
+    if (!directory) {
         leave_store();
         return KATMED_IMAGE_IO_ERROR;
     }
-    uint32_t count = 0;
-    DIR *directory = opendir(STORE_DIRECTORY);
-    if (directory == NULL) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
+    KatmedLocalImageInventory inventory = {0};
+    uint32_t eligible = 0;
     struct dirent *entry;
+    errno = 0;
     while ((entry = readdir(directory)) != NULL) {
         uint32_t id;
-        if (parse_image_name(entry->d_name, &id) && count < UINT32_MAX) ++count;
+        if (!parse_image_name(entry->d_name, &id)) continue;
+        ++inventory.count;
+        if (!inventory.first || id < inventory.first) inventory.first = id;
+        if (id == current) {
+            inventory.contains_current = true;
+        } else if (random) {
+            /* Use an independent draw for each step of the one-pass sample. */
+            ++eligible;
+            const uint32_t reject_below = (0u - eligible) % eligible;
+            uint32_t word;
+            do {
+                word = esp_random();
+            } while (word < reject_below);
+            if (word % eligible == 0) inventory.selected = id;
+        } else if (id > current && (inventory.selected == 0 || id < inventory.selected)) {
+            inventory.selected = id;
+        }
     }
-    closedir(directory);
+    const bool complete = errno == 0;
+    const bool closed = closedir(directory) == 0;
+    leave_store();
+    if (!complete || !closed) return KATMED_IMAGE_IO_ERROR;
+    *out = inventory;
+    return KATMED_IMAGE_OK;
+}
+
+static KatmedImageStatus storage_totals_locked(KatmedImageStoreStats *out)
+{
+    size_t total = 0, used = 0;
+    if (esp_littlefs_info(STORE_PARTITION, &total, &used) != ESP_OK || used > total ||
+        total > UINT32_MAX || used > UINT32_MAX)
+        return KATMED_IMAGE_IO_ERROR;
     *out = (KatmedImageStoreStats){.total_bytes=(uint32_t)total,
                                   .used_bytes=(uint32_t)used,
                                   .free_bytes=(uint32_t)(total-used),
-                                  .image_count=count};
-    leave_store();
+                                  .generation=atomic_load(&local_generation)};
     return KATMED_IMAGE_OK;
+}
+
+KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
+{
+    if (!out || !enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+    KatmedImageStatus status = storage_totals_locked(out);
+    if (status == KATMED_IMAGE_OK)
+        status = collect_local_ids_locked(0, NULL, 0, NULL, &out->image_count);
+    leave_store();
+    return status;
+}
+
+uint32_t katmed_image_store_free_bytes(void)
+{
+    if (!enter_store()) return 0u;
+    KatmedImageStoreStats stats;
+    KatmedImageStatus status = storage_totals_locked(&stats);
+    leave_store();
+    return status == KATMED_IMAGE_OK ? stats.free_bytes : 0u;
+}
+
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats)
+{
+    if (!items || !count || !stats || !capacity || capacity > KATMED_IMAGE_STORE_PAGE_MAX)
+        return KATMED_IMAGE_BAD_RANGE;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
+
+    *count = 0;
+    uint32_t after = 0;
+    uint32_t ids[KATMED_IMAGE_STORE_PAGE_MAX];
+    size_t found = 0;
+    KatmedImageStatus status = storage_totals_locked(stats);
+    if (status != KATMED_IMAGE_OK) goto done;
+
+    if (offset) {
+        /* Clamp end-of-list offsets before walking the prefix. */
+        status = collect_local_ids_locked(0, NULL, 0, NULL, &stats->image_count);
+        if (status != KATMED_IMAGE_OK || offset >= stats->image_count) goto done;
+        status = local_id_at_locked(offset - 1, &after);
+        if (status != KATMED_IMAGE_OK) goto done;
+    }
+    status = collect_local_ids_locked(after, ids, capacity, &found, &stats->image_count);
+    if (status != KATMED_IMAGE_OK) goto done;
+    for (size_t i = 0; i < found; ++i) {
+        status = file_info_locked(ids[i], &items[i]);
+        if (status != KATMED_IMAGE_OK) goto done;
+    }
+    *count = found;
+done:
+    leave_store();
+    return status;
 }
 
 KatmedImageStatus katmed_image_store_clear_user_data(void)
 {
     if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     katmed_images_assets_changed();
-    (void)unlink(STORE_MOUNT_POINT "/.render-cache.bin");
+    if (unlink(STORE_MOUNT_POINT "/.render-cache.bin")!=0 && errno!=ENOENT) {
+        leave_store();
+        return KATMED_IMAGE_IO_ERROR;
+    }
     for (size_t i=0;i<STORE_MAX_UPLOADS;++i) {
         if (uploads[i].stream) fclose(uploads[i].stream);
         uploads[i]=(UploadSlot){0};
@@ -545,8 +724,13 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
     DIR *directory=opendir(STORE_DIRECTORY);
     if (!directory) { leave_store(); return KATMED_IMAGE_IO_ERROR; }
     KatmedImageStatus result=KATMED_IMAGE_OK;
-    struct dirent *entry;
-    while ((entry=readdir(directory))!=NULL) {
+    for (;;) {
+        errno=0;
+        struct dirent *entry=readdir(directory);
+        if (!entry) {
+            if (errno!=0) result=KATMED_IMAGE_IO_ERROR;
+            break;
+        }
         if (strcmp(entry->d_name,".")==0 || strcmp(entry->d_name,"..")==0) continue;
         uint32_t id=0;
         if (!parse_image_name(entry->d_name,&id) &&
@@ -558,8 +742,9 @@ KatmedImageStatus katmed_image_store_clear_user_data(void)
         if (length<=0 || (size_t)length>=sizeof(path) || unlink(path)!=0) {
             result=KATMED_IMAGE_IO_ERROR; break;
         }
+        if (id) atomic_fetch_add(&local_generation, 1u);
     }
-    closedir(directory);
+    if (closedir(directory)!=0) result=KATMED_IMAGE_IO_ERROR;
     leave_store();
     return result;
 }
@@ -568,8 +753,8 @@ KatmedImageStatus katmed_image_store_open_read(uint32_t id,
                                                 KatmedImageReader *out,
                                                 KatmedUserImageInfo *info)
 {
-    if (id == 0u || out == NULL || info == NULL || !enter_store())
-        return KATMED_IMAGE_BAD_ID;
+    if (id == 0u || out == NULL || info == NULL) return KATMED_IMAGE_BAD_ID;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     ReaderSlot *slot = NULL;
     for (size_t i = 0; i < STORE_MAX_READERS; ++i)
         if (readers[i].stream == NULL) { slot = &readers[i]; break; }
@@ -594,8 +779,9 @@ KatmedImageStatus katmed_image_store_read(KatmedImageReader reader,
                                           size_t *actual)
 {
     if (actual != NULL) *actual = 0u;
-    if (actual == NULL || (wanted != 0u && buffer == NULL) || !enter_store())
+    if (actual == NULL || (wanted != 0u && buffer == NULL))
         return KATMED_IMAGE_BAD_RANGE;
+    if (!enter_store()) return KATMED_IMAGE_UNAVAILABLE;
     ReaderSlot *slot = reader_slot_locked(reader);
     if (slot == NULL) { leave_store(); return KATMED_IMAGE_BAD_STATE; }
     size_t available = slot->size - slot->position;
@@ -619,9 +805,13 @@ KatmedImageStatus katmed_image_store_seek(KatmedImageReader reader,
     if (whence == KATMED_IMAGE_STORE_SEEK_SET) target = offset;
     else if (whence == KATMED_IMAGE_STORE_SEEK_CUR) target = (uint64_t)slot->position + offset;
     else if (whence == KATMED_IMAGE_STORE_SEEK_END) target = (uint64_t)slot->size + offset;
-    if (target > slot->size || fseek(slot->stream, (long)target, SEEK_SET) != 0) {
+    if (target > slot->size) {
         leave_store();
         return KATMED_IMAGE_BAD_RANGE;
+    }
+    if (fseek(slot->stream, (long)target, SEEK_SET) != 0) {
+        leave_store();
+        return KATMED_IMAGE_IO_ERROR;
     }
     slot->position = (uint32_t)target;
     leave_store();

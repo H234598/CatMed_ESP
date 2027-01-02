@@ -51,6 +51,7 @@ static lv_image_decoder_get_area_cb_t bin_get_area;
 static KatmedImageTimingSample jpeg_decode_timing;
 static uint32_t jpeg_sequence;
 static uint32_t failed_presentations;
+static bool frame_image_failed;
 
 /* One disposable file for the active scene, never a multi-image or RAM cache.
  * RGB888 preserves TJpgD's pre-alpha-blend values exactly. The native BIN
@@ -68,6 +69,9 @@ static uint8_t render_cache_digest[32];
 static uint32_t render_cache_user_id;
 static bool parse_user_path(const char *path, uint32_t *id);
 #endif
+/* LVGL's FS open callback can only return a handle or NULL. Keep the storage
+ * result scoped to this thread's synchronous decoder open. */
+static _Thread_local KatmedImageStatus *decoder_open_reader_status;
 
 static void clear_render_cache(void)
 {
@@ -115,9 +119,7 @@ static FILE *begin_render_cache(const KatmedImageSelection *selection)
         return NULL;
     render_cache_bytes = sizeof(lv_image_header_t) + (uint32_t)selection->width * selection->height * 3u;
 #ifdef ESP_PLATFORM
-    KatmedImageStoreStats stats;
-    if(katmed_image_store_stats(&stats) != KATMED_IMAGE_OK ||
-       stats.free_bytes < render_cache_bytes + 8192u) return NULL;
+    if(katmed_image_store_free_bytes() < render_cache_bytes + 8192u) return NULL;
     strcpy(render_cache_file, "/katmed/.render-cache.bin");
     FILE *file = fopen(render_cache_file, "wb+");
 #else
@@ -227,6 +229,14 @@ uint32_t katmed_images_failed_presentations(void) { return failed_presentations;
 
 uint32_t katmed_images_open_file_count(void) { return open_files; }
 
+/* Only LVGL filesystem and decoder errors can invalidate the frame.
+ * Catalog validation also reports diagnostics from outside the UI task. */
+static void record_render_error(KatmedImageStatus status)
+{
+    frame_image_failed = true;
+    katmed_images_record_error(status);
+}
+
 static bool katmed_source(const lv_image_decoder_dsc_t *dsc)
 {
     return dsc->src_type == LV_IMAGE_SRC_FILE && dsc->src != NULL &&
@@ -241,7 +251,7 @@ static lv_result_t monitored_info(lv_image_decoder_t *decoder, lv_image_decoder_
 {
     lv_result_t result = tjpgd_info(decoder, dsc, header);
     if(result != LV_RESULT_OK && katmed_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -249,7 +259,7 @@ static lv_result_t monitored_open(lv_image_decoder_t *decoder, lv_image_decoder_
 {
     lv_result_t result = tjpgd_open(decoder, dsc);
     if(result != LV_RESULT_OK && katmed_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -267,7 +277,7 @@ static lv_result_t monitored_area(lv_image_decoder_t *decoder, lv_image_decoder_
                             area->y2 == (lv_coord_t)dsc->header.h - 1;
     lv_result_t result = tjpgd_get_area(decoder, dsc, full, area);
     if(result != LV_RESULT_OK && !already_complete && katmed_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -284,7 +294,7 @@ static lv_result_t monitored_bin_info(lv_image_decoder_t *decoder, lv_image_deco
 {
     lv_result_t result = bin_info(decoder, dsc, header);
     if(result != LV_RESULT_OK && active_bin_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -292,7 +302,7 @@ static lv_result_t monitored_bin_open(lv_image_decoder_t *decoder, lv_image_deco
 {
     lv_result_t result = bin_open(decoder, dsc);
     if(result != LV_RESULT_OK && active_bin_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -308,7 +318,7 @@ static lv_result_t monitored_bin_area(lv_image_decoder_t *decoder, lv_image_deco
                     area->y1 == full->y2 && area->y2 == full->y2;
     lv_result_t result = bin_get_area(decoder, dsc, full, area);
     if(result != LV_RESULT_OK && !complete && active_bin_source(dsc))
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+        record_render_error(KATMED_IMAGE_IO_ERROR);
     return result;
 }
 
@@ -350,13 +360,13 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
     if(mode != LV_FS_MODE_RD) return NULL;
     if(strcmp(path, render_cache_source + 2) == 0) {
         if(!render_cache_ready || render_cache_generation != katmed_images_asset_generation()) {
-            katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return NULL;
+            record_render_error(KATMED_IMAGE_IO_ERROR); return NULL;
         }
 #ifdef ESP_PLATFORM
         if(!render_cache_checked && render_cache_user_id) {
             KatmedUserImageInfo info;
             if(katmed_image_store_get(render_cache_user_id, &info) != KATMED_IMAGE_OK) {
-                render_cache_ready=false; katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return NULL;
+                render_cache_ready=false; record_render_error(KATMED_IMAGE_IO_ERROR); return NULL;
             }
         }
 #endif
@@ -365,17 +375,17 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
             if(!file_pool[i].used) { slot=&file_pool[i]; break; }
         if(!slot) return NULL;
         FILE *stream = fopen(render_cache_file, "rb");
-        if(!stream) { render_cache_ready=false; katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return NULL; }
+        if(!stream) { render_cache_ready=false; record_render_error(KATMED_IMAGE_IO_ERROR); return NULL; }
         if(!render_cache_checked) {
             uint8_t digest[32];
             if(!hash_render_cache(stream, digest) || memcmp(digest, render_cache_digest, sizeof(digest))) {
                 fclose(stream); render_cache_ready=false;
-                katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return NULL;
+                record_render_error(KATMED_IMAGE_IO_ERROR); return NULL;
             }
             render_cache_checked = true;
         }
         if(fseek(stream, 0, SEEK_SET)) {
-            fclose(stream); katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return NULL;
+            fclose(stream); record_render_error(KATMED_IMAGE_IO_ERROR); return NULL;
         }
         *slot = (ImageFile){.used=true, .render_cache=stream, .length=render_cache_bytes};
         ++open_files;
@@ -384,11 +394,11 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
     uint32_t index = 0, profile = 0;
 #ifdef ESP_PLATFORM
     uint32_t user_id = 0;
-    bool user_image = parse_user_path(path, &user_id);
-    if(!user_image && !parse_path(path, &index, &profile)) return NULL;
+    const bool uploaded_image = parse_user_path(path, &user_id);
 #else
-    if(!parse_path(path, &index, &profile)) return NULL;
+    const bool uploaded_image = false;
 #endif
+    if(!uploaded_image && !parse_path(path, &index, &profile)) return NULL;
     ImageFile *file = NULL;
     for(unsigned i = 0; i < KATMED_IMAGE_MAX_OPEN_FILES; ++i) {
         if(!file_pool[i].used) {
@@ -397,20 +407,29 @@ static void *fs_open(lv_fs_drv_t *driver, const char *path, lv_fs_mode_t mode)
         }
     }
     if(file == NULL) {
-        katmed_images_record_error(KATMED_IMAGE_UNAVAILABLE);
+        record_render_error(KATMED_IMAGE_UNAVAILABLE);
+        return NULL;
+    }
+    KatmedImageStatus status = uploaded_image ? KATMED_IMAGE_OK :
+        katmed_images_validate_variant(index, profile);
+#ifdef ESP_PLATFORM
+    KatmedUserImageInfo info;
+    KatmedImageReader reader;
+    if (status == KATMED_IMAGE_OK) {
+        if (!uploaded_image) user_id = UINT32_C(0x80000000) | (index << 1u) | profile;
+        status = katmed_image_store_open_read(user_id, &reader, &info);
+    }
+#endif
+    if (status != KATMED_IMAGE_OK) {
+        if ((status == KATMED_IMAGE_BUSY || status == KATMED_IMAGE_UNAVAILABLE) &&
+            decoder_open_reader_status)
+            *decoder_open_reader_status = status;
         return NULL;
     }
 #ifdef ESP_PLATFORM
-    if (!user_image && katmed_images_validate_variant(index, profile) != KATMED_IMAGE_OK)
-        return NULL;
-    if (!user_image) user_id = UINT32_C(0x80000000) | (index << 1u) | profile;
-    KatmedUserImageInfo info;
-    KatmedImageReader reader;
-    if (katmed_image_store_open_read(user_id, &reader, &info) != KATMED_IMAGE_OK) return NULL;
     *file = (ImageFile){.position=0u, .length=info.bytes, .reader=reader,
                         .sticky=KATMED_IMAGE_OK, .user_image=true, .used=true};
 #else
-    if(katmed_images_validate_variant(index, profile) != KATMED_IMAGE_OK) return NULL;
     const KatmedImageVariant *variant = katmed_images_variant(index, profile);
     *file = (ImageFile){.index = (uint8_t)index, .profile = (uint8_t)profile,
                         .position = 0u, .length=variant->length,
@@ -426,11 +445,11 @@ static lv_fs_res_t fs_close(lv_fs_drv_t *driver, void *opaque)
     for(unsigned i = 0; i < KATMED_IMAGE_MAX_OPEN_FILES; ++i) {
         if(opaque == &file_pool[i] && file_pool[i].used) {
             if(file_pool[i].render_cache && fclose(file_pool[i].render_cache))
-                katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+                record_render_error(KATMED_IMAGE_IO_ERROR);
 #ifdef ESP_PLATFORM
             if (file_pool[i].user_image &&
                 katmed_image_store_close_read(file_pool[i].reader) != KATMED_IMAGE_OK)
-                katmed_images_record_error(KATMED_IMAGE_IO_ERROR);
+                record_render_error(KATMED_IMAGE_IO_ERROR);
 #endif
             file_pool[i].used = false;
             --open_files;
@@ -451,12 +470,12 @@ static lv_fs_res_t fs_read(lv_fs_drv_t *driver, void *opaque, void *buffer,
     if(file->render_cache) {
         if(!render_cache_ready || render_cache_generation != katmed_images_asset_generation() ||
            wanted > file->length - file->position) {
-            katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR;
+            record_render_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR;
         }
         size_t got = fread(buffer, 1, wanted, file->render_cache);
         file->position += (uint32_t)got;
         if(actual) *actual = (uint32_t)got;
-        if(got != wanted) { katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR; }
+        if(got != wanted) { record_render_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR; }
         return LV_FS_RES_OK;
     }
 #ifdef ESP_PLATFORM
@@ -466,7 +485,7 @@ static lv_fs_res_t fs_read(lv_fs_drv_t *driver, void *opaque, void *buffer,
             file->reader, (uint8_t *)buffer, wanted, &read_count);
         if (status != KATMED_IMAGE_OK) {
             file->sticky = status;
-            katmed_images_record_error(status);
+            record_render_error(status);
             return LV_FS_RES_FS_ERR;
         }
         file->position += (uint32_t)read_count;
@@ -477,7 +496,7 @@ static lv_fs_res_t fs_read(lv_fs_drv_t *driver, void *opaque, void *buffer,
     const KatmedImageVariant *variant = katmed_images_variant(file->index, file->profile);
     if(variant == NULL || file->position > variant->length) {
         file->sticky = KATMED_IMAGE_BAD_RANGE;
-        katmed_images_record_error(file->sticky);
+        record_render_error(file->sticky);
         return LV_FS_RES_FS_ERR;
     }
     uint32_t available = variant->length - file->position;
@@ -487,7 +506,7 @@ static lv_fs_res_t fs_read(lv_fs_drv_t *driver, void *opaque, void *buffer,
         file->index, file->profile, file->position, (uint8_t *)buffer, take, &read_count);
     if(status != KATMED_IMAGE_OK || read_count != take) {
         file->sticky = status == KATMED_IMAGE_OK ? KATMED_IMAGE_IO_ERROR : status;
-        katmed_images_record_error(file->sticky);
+        record_render_error(file->sticky);
         return LV_FS_RES_FS_ERR;
     }
     file->position += (uint32_t)read_count;
@@ -513,11 +532,15 @@ static lv_fs_res_t fs_seek(lv_fs_drv_t *driver, void *opaque, uint32_t position,
     else next = UINT64_MAX;
     if(next > length) {
         file->sticky = KATMED_IMAGE_BAD_RANGE;
-        katmed_images_record_error(file->sticky);
+        record_render_error(file->sticky);
         return LV_FS_RES_INV_PARAM;
     }
-    if(file->render_cache && fseek(file->render_cache, (long)next, SEEK_SET)) {
-        katmed_images_record_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR;
+    /* The streaming decoder seeks before reading a row, even when it follows
+     * the previous row. Keep the stream position and buffer in that case. */
+    if(file->render_cache &&
+       (next != file->position || feof(file->render_cache) || ferror(file->render_cache)) &&
+       fseek(file->render_cache, (long)next, SEEK_SET)) {
+        record_render_error(KATMED_IMAGE_IO_ERROR); return LV_FS_RES_FS_ERR;
     }
 #ifdef ESP_PLATFORM
     if (file->user_image) {
@@ -526,8 +549,8 @@ static lv_fs_res_t fs_seek(lv_fs_drv_t *driver, void *opaque, uint32_t position,
         KatmedImageStatus status = katmed_image_store_seek(file->reader, position, store_whence);
         if (status != KATMED_IMAGE_OK) {
             file->sticky = status;
-            katmed_images_record_error(status);
-            return LV_FS_RES_INV_PARAM;
+            record_render_error(status);
+            return status == KATMED_IMAGE_BAD_RANGE ? LV_FS_RES_INV_PARAM : LV_FS_RES_FS_ERR;
         }
     }
 #endif
@@ -583,6 +606,7 @@ void katmed_images_register_lvgl_fs(void)
 
 static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
 {
+    katmed_images_render_trace(KATMED_RENDER_INNER_JPEG_DECODE,true,0);
     uint64_t start = monotonic_us();
     if(++jpeg_sequence == 0) ++jpeg_sequence;
 #ifdef ESP_PLATFORM
@@ -603,18 +627,25 @@ static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
         pool_largest = (uint32_t)memory.free_biggest_size;
     }
 #endif
-    if(lv_image_decoder_open(&decoder, selection->lvgl_path, NULL) != LV_RESULT_OK) {
+    KatmedImageStatus reader_status = KATMED_IMAGE_IO_ERROR;
+    KatmedImageStatus *const previous_open = decoder_open_reader_status;
+    decoder_open_reader_status = &reader_status;
+    const lv_result_t opened = lv_image_decoder_open(&decoder, selection->lvgl_path, NULL);
+    decoder_open_reader_status = previous_open;
+    if(opened != LV_RESULT_OK) {
         uint64_t end = monotonic_us();
         jpeg_decode_timing = (KatmedImageTimingSample){
             .elapsed_us = end >= start ? end - start : 0,
-            .status = KATMED_IMAGE_IO_ERROR, .measured = true,
+            .status = reader_status, .measured = true,
             .sequence=jpeg_sequence, .decode_stage=KATMED_JPEG_OPEN_FAILED,
             .pool_valid=pool_valid, .pool_free=pool_free, .pool_largest=pool_largest};
         if(cache) { fclose(cache); clear_render_cache(); }
 #ifdef ESP_PLATFORM
         if(writer) katmed_source_writer_leave();
 #endif
-        return KATMED_IMAGE_IO_ERROR;
+        katmed_images_render_trace(KATMED_RENDER_INNER_JPEG_DECODE,false,
+                                   (uint8_t)reader_status);
+        return reader_status;
     }
     lv_area_t full = {0, 0, (lv_coord_t)selection->width - 1,
                       (lv_coord_t)selection->height - 1};
@@ -653,6 +684,7 @@ static KatmedImageStatus decode_check(const KatmedImageSelection *selection)
         .decode_stage=complete ? KATMED_JPEG_COMPLETE : stage,
         .decoded_areas=decoded_areas,
         .pool_valid=pool_valid, .pool_free=pool_free, .pool_largest=pool_largest};
+    katmed_images_render_trace(KATMED_RENDER_INNER_JPEG_DECODE,false,(uint8_t)status);
     return status;
 }
 
@@ -661,6 +693,15 @@ static void show_fallback(lv_obj_t *image, lv_obj_t *label)
     lv_image_set_src(image, NULL);
     lv_obj_set_hidden(image, true);
     lv_obj_set_hidden(label, false);
+}
+
+static bool set_image_source(lv_obj_t *image, const char *source)
+{
+    lv_image_set_src(image, source);
+    const void *actual_source = lv_image_get_src(image);
+    /* A failed path copy can leave the preceding LVGL source in place. */
+    return actual_source != NULL && lv_image_src_get_type(actual_source) == LV_IMAGE_SRC_FILE &&
+           strcmp((const char *)actual_source, source) == 0;
 }
 
 static void image_event(lv_event_t *event)
@@ -683,12 +724,15 @@ static void fallback_event(lv_event_t *event)
 static void display_event(lv_event_t *event)
 {
     if(lv_event_get_target(event) != active_display) return;
-    if(lv_event_get_code(event) == LV_EVENT_REFR_START) render_cache_checked = false;
+    if(lv_event_get_code(event) == LV_EVENT_REFR_START) {
+        render_cache_checked = false;
+        frame_image_failed = false;
+    }
     if(lv_event_get_code(event) == LV_EVENT_DELETE) {
         active_display = NULL;
     }
     else if(lv_event_get_code(event) == LV_EVENT_REFR_READY && active_image != NULL &&
-            active_fallback != NULL && katmed_images_last_error() != KATMED_IMAGE_OK &&
+            active_fallback != NULL && frame_image_failed &&
             !lv_obj_is_hidden(active_image)) {
         // LVGL 9.4 forbids invalidation during DRAW_POST/RENDER_READY.
         // REFR_READY runs after rendering and requires no deferred allocation.
@@ -730,26 +774,33 @@ static void prepare_fallback(lv_obj_t *image, lv_obj_t *label)
 KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback_label,
                                         uint32_t index, Orientation orientation)
 {
+    katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_PRESENT,true,0);
     /* A failed selection has no decoder run. Do not expose the preceding
      * scene's duration as if it belonged to this request. */
     jpeg_decode_timing = (KatmedImageTimingSample){0};
     if(image == NULL || fallback_label == NULL) {
         record_failed_presentation();
+        katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_PRESENT,false,
+                                   (uint8_t)KATMED_IMAGE_BAD_ID);
         return KATMED_IMAGE_BAD_ID;
     }
     prepare_fallback(image, fallback_label);
     clear_render_cache();
     KatmedImageSelection selection;
+    katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_SELECT,true,0);
     KatmedImageStatus status = katmed_images_select(index, orientation, &selection);
+    katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_SELECT,false,(uint8_t)status);
     if(status == KATMED_IMAGE_OK) status = decode_check(&selection);
     if(status == KATMED_IMAGE_OK) {
-        const char *source = render_cache_ready ? render_cache_source : selection.lvgl_path;
-        lv_image_set_src(image, source);
-        const void *actual_source = lv_image_get_src(image);
-        /* LVGL can retain the previous source when copying a new path fails.
-         * A non-NULL source alone therefore does not prove this selection. */
-        if(actual_source == NULL || lv_image_src_get_type(actual_source) != LV_IMAGE_SRC_FILE ||
-           strcmp((const char *)actual_source, source) != 0)
+        bool installed = false;
+        if(render_cache_ready) {
+            installed = set_image_source(image, render_cache_source);
+            if(!installed) {
+                clear_render_cache();
+                lv_image_set_src(image, NULL);
+            }
+        }
+        if(!installed && !set_image_source(image, selection.lvgl_path))
             status = KATMED_IMAGE_IO_ERROR;
     }
     if(status == KATMED_IMAGE_OK) {
@@ -763,5 +814,6 @@ KatmedImageStatus katmed_images_present(lv_obj_t *image, lv_obj_t *fallback_labe
         show_fallback(image, fallback_label);
         clear_render_cache();
     }
+    katmed_images_render_trace(KATMED_RENDER_INNER_IMAGE_PRESENT,false,(uint8_t)status);
     return status;
 }

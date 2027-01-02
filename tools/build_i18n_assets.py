@@ -22,7 +22,8 @@ def cstr(text):
 
 def display():
     rows = []
-    for key in SOURCE["display"]:
+    # Match the byte ordering used by strcmp in the generated lookup.
+    for key in sorted(SOURCE["display"], key=str.encode):
         values = [cstr(key)]
         for code in ORDER:
             if code == "de":
@@ -55,27 +56,52 @@ const char *katmed_i18n_text(const char *source) {
     if (!source) return "";
     const uint8_t language = katmed_i18n_selected();
     if (language == KATMED_LANG_DE) return source;
-    for (size_t i = 0; i < sizeof(entries)/sizeof(entries[0]); ++i)
-        if (strcmp(entries[i].source, source) == 0)
-            return entries[i].value[language] ? entries[i].value[language] : source;
+    size_t first = 0, end = sizeof(entries)/sizeof(entries[0]);
+    while (first < end) {
+        const size_t middle = first + (end - first) / 2;
+        const Entry *entry = &entries[middle];
+        const int order = strcmp(source, entry->source);
+        if (order == 0) return entry->value[language] ? entry->value[language] : source;
+        if (order < 0) end = middle;
+        else first = middle + 1;
+    }
     return source;
 }
 '''
 
 
 def browser():
-    keys = list(SOURCE["web_static"]) + list(SOURCE["web_dynamic"])
+    # Static and dynamic UI text share the same browser lookup.
+    keys = list(dict.fromkeys(SOURCE["web_static"] + SOURCE["web_dynamic"]))
     data = {"keys": keys, "values": {}}
     for code in ORDER:
         if code == "de":
             data["values"][code] = None  # Preserve locale order, alias source keys below.
             continue
         elif code in LOCALES:
-            data["values"][code] = [LOCALES[code]["web_static"].get(key,
-                                     LOCALES[code]["web_dynamic"].get(key)) for key in keys]
+            locale = LOCALES[code]
+            row = []
+            first_occurrence = {}
+            for index, key in enumerate(keys, 1):
+                value = locale["web_static"].get(key, locale["web_dynamic"].get(key))
+                if value == key:
+                    row.append(0)
+                    continue
+                # Positive indices refer to an earlier string in this locale.
+                first = first_occurrence.setdefault(value, index)
+                row.append(value if first == index else first)
+            data["values"][code] = row
     return "/* Generated from firmware/i18n JSON. */\nwindow.KATMED_I18N = " + \
-        json.dumps(data, ensure_ascii=False, separators=(",", ":")) + \
-        ";\nwindow.KATMED_I18N.values.de = window.KATMED_I18N.keys;\n"
+        json.dumps(data, ensure_ascii=False, separators=(",", ":")) + """;
+{
+  const { keys, values } = window.KATMED_I18N;
+  for (const code of Object.keys(values))
+    values[code] = values[code] === null ? keys : values[code].map((value, i, row) => {
+      if (value === 0) return keys[i];
+      return typeof value === "number" ? row[value - 1] : value;
+    });
+}
+"""
 
 
 def main():

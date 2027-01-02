@@ -11,6 +11,16 @@
           "tls_server_name": "TLS-Prüfname aus dem Gerätezertifikat (optional)"
         }
       },
+      "reconfigure": {
+        "title": "Katmed ESP erneut verbinden",
+        "description": "Gib die aktuelle Adresse und das Webpasswort desselben Geräts ein.",
+        "data": {
+          "host": "IPv4-Adresse des Geräts",
+          "password": "Vorhandenes Webpasswort",
+          "ca_file": "Pfad zur vertrauenswürdigen CA-PEM-Datei (optional)",
+          "tls_server_name": "TLS-Prüfname aus dem Gerätezertifikat (optional)"
+        }
+      },
       "reauth_confirm": {
         "title": "Webanmeldung erneuern",
         "data": {

@@ -5,8 +5,9 @@ out=$(mktemp)
 fixture=$(mktemp)
 trap 'rm -f "$out" "$fixture"' EXIT
 adapter="${KATMED_MESH_ADAPTER:-$repo/firmware/components/katmed_mesh/katmed_mesh_idf.cpp}"
+driver="${KATMED_MESH_TEST_SOURCE:-$repo/tests/host_mesh/check_engine.cpp}"
 sanitizers=()
-if [[ "${KATMED_HOST_SANITIZE:-0}" == 1 ]]; then sanitizers=(-fsanitize=address,undefined -fno-omit-frame-pointer); fi
+if [[ "${KATMED_HOST_SANITIZE:-0}" == 1 ]]; then sanitizers=("-fsanitize=address,undefined" -fno-omit-frame-pointer); fi
 g++ -pthread "${sanitizers[@]}" -std=c++17 -Wall -Wextra -Werror -DKATMED_MESH_HOST \
   -I"$repo/firmware/components/katmed_ui/include" \
   -I"$repo/tests/host_mesh/stubs" \
@@ -23,16 +24,34 @@ g++ -pthread "${sanitizers[@]}" -std=c++17 -Wall -Wextra -Werror -DKATMED_MESH_H
   "$adapter" \
   "$repo/firmware/components/katmed_store/katmed_store.cpp" \
   "$repo/firmware/components/katmed_core/katmed_core.cpp" \
-  "$repo/tests/host_mesh/check_engine.cpp" -l:libcrypto.so.3 -lz -o "$out"
+  "$driver" -l:libcrypto.so.3 -lz -o "$out"
 if [[ $# -gt 0 ]]; then
     for scenario in "$@"; do "$out" "$scenario"; done
     exit 0
 fi
 "$out"
+[[ -z ${KATMED_MESH_TEST_SOURCE:-} ]] || exit 0
+"$out" network_events
+"$out" wifi_last_profile_removed
+"$out" wifi_router_configuration_fallback
 "$out" night_interleave
 "$out" night_solo
 "$out" night_copy
+"$out" night_lost_report
+"$out" night_rejected_reorder
+"$out" night_older_completion
+"$out" night_factory_reset_epoch
+"$out" night_refresh_same_epoch
+"$out" night_refresh_inflight
+"$out" rejoin_names_barrier
+"$out" rejoin_names_merge_source
+"$out" rejoin_names_merge_other
+"$out" rejoin_morse_owner_a
+"$out" rejoin_morse_owner_b
+"$out" rejoin_night_origin
 "$out" night_leaf
+"$out" night_leaf_late_unknown
+"$out" night_leaf_late_known
 "$out" mesh_only
 "$out" offline
 "$out" startup_checkpoints

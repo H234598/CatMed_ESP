@@ -30,7 +30,8 @@ static void write32(uint32_t n)
 static int validate()
 {
     std::vector<uint8_t> input;
-    if (!read_all(input, 8 + KATMED_STORE_BLOB_MAX + MESH_HISTORY_BLOB) || input.size() < 8)
+    if (!read_all(input, 8 + KATMED_STORE_BLOB_MAX + MESH_HISTORY_BLOB +
+                  KATMED_STORE_OFFLINE_BLOB_SIZE) || input.size() < 8)
         return 1;
     const size_t state_size = le32(input.data());
     if (state_size < 12 || state_size > KATMED_STORE_BLOB_MAX || input.size() < state_size + 8)
@@ -38,10 +39,14 @@ static int validate()
     const size_t history_size = le32(input.data() + 4 + state_size);
     if (history_size != 0 && history_size != MESH_HISTORY_BLOB &&
         history_size != MESH_HISTORY_LEGACY_BLOB) return 1;
-    if (input.size() != 8 + state_size + history_size) return 1;
+    const size_t offline_offset = 8 + state_size + history_size;
+    if (input.size() < offline_offset) return 1;
 
     StoreRecord record{};
     if (decode_record(input.data() + 4, state_size, &record) != STORE_OK) return 1;
+    if (input.size() != offline_offset &&
+        !store_import_offline_blob_valid(input.data() + offline_offset,
+                                         input.size() - offline_offset, record.device)) return 1;
     if (history_size) {
         MeshHistory history{};
         if (mesh_history_decode(&history, input.data() + 8 + state_size,
@@ -158,10 +163,25 @@ static int fixture(unsigned version)
     return std::cout.good() ? 0 : 1;
 }
 
+static int offline_fixture()
+{
+    Store store{};
+    store.record.device = 1;
+    store.offline_backend.write_commit = [](void *, const uint8_t *bytes, size_t length) {
+        std::cout.write(reinterpret_cast<const char *>(bytes), length);
+        return std::cout.good() ? STORE_OK : STORE_IO;
+    };
+    StoreOfflineRecord offline{};
+    offline.settings = app_default_settings();
+    offline.settings.revision = {0, store.record.device};
+    return write_offline(&store, offline) == STORE_OK ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
     if (std::strcmp(argv[1], "validate") == 0) return validate();
+    if (std::strcmp(argv[1], "synthetic-offline-fixture") == 0) return offline_fixture();
     if (std::strcmp(argv[1], "synthetic-fixture") == 0) return fixture(kCurrentVersion);
     if (std::strcmp(argv[1], "synthetic-v13-fixture") == 0) return fixture(13);
     if (std::strcmp(argv[1], "synthetic-v12-fixture") == 0) return fixture(12);

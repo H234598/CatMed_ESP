@@ -41,6 +41,7 @@ typedef struct {
     uint32_t used_bytes;
     uint32_t free_bytes;
     uint32_t image_count;
+    uint32_t generation; /* Local inventory revision sampled under the Store lock. */
 } KatmedImageStoreStats;
 
 /* Mounts the dedicated user-image partition without formatting it. A missing,
@@ -50,8 +51,8 @@ bool katmed_image_store_quiescent(void);
 void katmed_image_store_unmount(void);
 
 /* Uploads use generated IDs, never caller-provided file paths. Begin creates
- * a private temporary file; commit validates JPEG bounds and atomically
- * publishes it; abort removes only that temporary file. */
+ * a private temporary file; commit checks JPEG framing and bounds before
+ * atomically publishing it; abort removes only that temporary file. */
 KatmedImageStatus katmed_image_store_upload_begin(uint32_t expected_bytes,
                                                    KatmedImageUpload *out);
 KatmedImageStatus katmed_image_store_upload_write(KatmedImageUpload upload,
@@ -81,9 +82,30 @@ KatmedImageStatus katmed_image_store_seek(KatmedImageReader reader,
 KatmedImageStatus katmed_image_store_close_read(KatmedImageReader reader);
 
 KatmedImageStatus katmed_image_store_get(uint32_t id, KatmedUserImageInfo *out);
+/* The display can retry an unavailable lookup without treating the ID as invalid. */
+KatmedImageStatus katmed_image_store_get_for_display(uint32_t id, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out);
 KatmedImageStatus katmed_image_store_remove(uint32_t id);
 KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out);
+/* Returns 0 when space cannot be determined. Does not read the image directory. */
+uint32_t katmed_image_store_free_bytes(void);
+/* Reads one ordered page and its storage totals under a single Store lock. */
+#define KATMED_IMAGE_STORE_PAGE_MAX 16u
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats);
+/* Local display inventory notification and one-pass selection. Neither is
+ * used for the shared catalogue or for render-cache invalidation. */
+typedef struct {
+    uint32_t count;
+    uint32_t selected;
+    uint32_t first;
+    bool contains_current;
+} KatmedLocalImageInventory;
+
+uint32_t katmed_image_store_local_generation(void);
+KatmedImageStatus katmed_image_store_local_pick(uint32_t current, bool random,
+                                                KatmedLocalImageInventory *out);
 /* Removes only generated uploaded-image and abandoned-upload files. Never
  * formats or touches factory-images in the same filesystem. Idempotent. */
 KatmedImageStatus katmed_image_store_clear_user_data(void);

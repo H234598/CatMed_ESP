@@ -81,6 +81,7 @@ static void keys(const char *text)
 
 static void render(void)
 {
+    publish_ui_owner(&runtime); /* Same publication boundary as the app loop. */
     ClockSample now = clock_sample(runtime.boot_domain);
     ui_render(&runtime.state, &runtime.local, SETTINGS, &now);
     lv_obj_update_layout(lv_screen_active());
@@ -226,6 +227,7 @@ int SETTINGS_VALUES_ENTRYPOINT(int argc, char **argv)
     expect_text("Mesh bisher erfasst (ab Einführung): inaktiv");
     click("Zurück");
 
+    runtime.state.deadline.regular_utc.valid = false;
     runtime.state.deadline.effective_utc.valid = false;
     render();
     const unsigned before_unknown_open = writes;
@@ -236,7 +238,8 @@ int SETTINGS_VALUES_ENTRYPOINT(int argc, char **argv)
     click("Status");
     expect_text("Nächster Alarm: Zeit nicht verfügbar");
     click("Zurück");
-    runtime.state.deadline.effective_utc = (UtcInstant){true, INT64_MAX};
+    runtime.state.deadline.regular_utc = (UtcInstant){true, INT64_MAX};
+    runtime.state.deadline.effective_utc = runtime.state.deadline.regular_utc;
     render();
     click("Nächste Fälligkeit HH:MM");
     expect_text("_");

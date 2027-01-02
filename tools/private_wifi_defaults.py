@@ -5,13 +5,43 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import stat
+import subprocess  # nosec B404 - Read Git worktree metadata before accepting private paths.
 import sys
 import tempfile
 
 
 class ConfigError(Exception):
     pass
+
+
+def require_external_private_paths(*paths: pathlib.Path) -> None:
+    source = pathlib.Path(__file__).resolve().parents[1]
+    git = shutil.which("git", path=os.defpath)
+    if git is None:
+        raise ConfigError("could not verify the private path's Git boundary")
+    env = dict(os.environ, LC_ALL="C")
+    for override in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        env.pop(override, None)
+    for path in paths:
+        lexical = pathlib.Path(os.path.abspath(path))
+        target = path.resolve()
+        if lexical.is_relative_to(source) or target.is_relative_to(source):
+            raise ConfigError("private paths must be outside the repository")
+        ancestor = target
+        while not ancestor.is_dir():
+            ancestor = ancestor.parent
+        # Fixed, read-only Git operation; the resolved directory is a separate argument.
+        lookup = subprocess.run(  # nosec B603
+            [git, "-C", str(ancestor), "rev-parse", "--is-inside-work-tree", "--is-bare-repository"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        if lookup.returncode == 0:
+            if "true" in lookup.stdout.splitlines():
+                raise ConfigError("private paths must be outside every Git worktree or repository")
+        elif not lookup.stderr.startswith("fatal: not a git repository"):
+            raise ConfigError("could not verify the private path's Git boundary")
 
 
 def _private_regular_file(path: pathlib.Path) -> bytes:
@@ -164,6 +194,11 @@ def _write_private(output: pathlib.Path, content: bytes) -> None:
 
 def generate(config_path: pathlib.Path | None, output_path: pathlib.Path,
              ui_profile_path: pathlib.Path | None = None) -> None:
+    if config_path is not None:
+        paths = (config_path, output_path)
+        if ui_profile_path is not None:
+            paths += (ui_profile_path,)
+        require_external_private_paths(*paths)
     config_bytes = None if config_path is None else _private_regular_file(config_path)
     # Validate every requested representation before publishing either header.
     wifi = _render_wifi(config_bytes)

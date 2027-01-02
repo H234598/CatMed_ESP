@@ -30,6 +30,7 @@ typedef struct {
     AppState *state;
     void *context;
     void (*shared_result)(void *context, EventId id, KatmedMeshSharedOutcome outcome);
+    /* A time sample from the current coordinator with a fresh HELLO. */
     void (*utc_received)(void *context, uint64_t observed_mono_ms,
                          int64_t utc_ms, ClockQuality source_quality);
     bool (*time_shareable)(void *context); /* False for a merely manual local anchor. */
@@ -55,11 +56,18 @@ typedef struct {
 void katmed_mesh_counts(KatmedMeshCounts *out);
 void katmed_mesh_poll(const ClockSample *now);
 bool katmed_mesh_connected(void);
+/* True when the last poll found a peer with a recent authenticated HELLO. */
+bool katmed_mesh_peer_recent(void);
 /* True while this provisioned Mesh is active; channel=0 means unavailable.
  * Reads the current shared Wi-Fi/ESP-NOW radio channel, never configuration. */
 bool katmed_mesh_radio_channel(uint8_t *channel);
 bool katmed_mesh_is_coordinator(void);
-/* Root role AND a current IP_EVENT_STA_GOT_IP without a later LOST_IP. */
+/* The current STA IPv4 generation, or zero without a usable address.
+ * Safe for status readers outside the application task. */
+uint32_t katmed_mesh_sta_ip_generation(void);
+/* Zero without a usable root STA address. A new IPv4 link after disconnect
+ * has a different generation even if DHCP assigns the same address. */
+uint32_t katmed_mesh_root_ip_generation(void);
 bool katmed_mesh_root_has_ip(void);
 typedef struct {
     uint32_t sdk_send_failures;
@@ -69,6 +77,8 @@ typedef struct {
     uint32_t ip_lost_transitions;
     uint32_t authenticated_session_up;
     uint32_t authenticated_session_down;
+    /* At least one authenticated peer with a fresh HELLO at the last poll. */
+    bool authenticated_session_present;
     /* Direct STA reads, independent of Mesh role and IP event counters.
      * Interpret only when station_valid=1. DHCP: 0 INIT, 1 STARTED, 2 STOPPED.
      * IPv4 is API-nonzero; when down the SDK may return a cached address.

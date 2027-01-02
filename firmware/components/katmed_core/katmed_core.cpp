@@ -515,8 +515,16 @@ AppResult adopt(AppState &local, const StateSnapshot &snap, const ClockSample &n
     next.last_time_sync = local.last_time_sync;
     next.last_time_sync_id = local.last_time_sync_id;
     next.clock = now;
-    next.catalog_mismatch = remote.catalog_mismatch || remote.image_count != local.image_count ||
-                           std::memcmp(remote.catalog_id, local.catalog_id, KATMED_CATALOG_BYTES) != 0;
+    const bool same_catalog = std::memcmp(remote.catalog_id, local.catalog_id,
+                                          KATMED_CATALOG_BYTES) == 0;
+    const bool legacy_count = same_catalog && !remote.catalog_mismatch && !local.catalog_mismatch &&
+                              katmed_legacy_image_count(local.image_count, remote.image_count);
+    if (legacy_count) {
+        next.image_count = local.image_count;
+        if (next.image_id >= next.image_count) next.image_id = local.image_id;
+    }
+    next.catalog_mismatch = remote.catalog_mismatch || !same_catalog ||
+                            (!legacy_count && remote.image_count != local.image_count);
     // Keep local catalog identity so a foreign image never becomes a valid index.
     if (next.catalog_mismatch) {
         next.image_count = local.image_count;
@@ -580,12 +588,14 @@ AppResult app_alarm_animation(const AppState *state, const ClockSample *now,
     if (age < kStageMs) {
         value.color = ALARM_COLOR_BLUE;
         value.frequency_millihz = 385; // 1000 / 2.6 seconds, rounded.
+        value.cycle = age / kBlueCycleMs;
         value.phase_permyriad = static_cast<uint16_t>(
             (age % kBlueCycleMs) * 10000 / kBlueCycleMs);
     } else if (age < 2 * kStageMs) {
         value.color = ALARM_COLOR_YELLOW;
         value.frequency_millihz = 577; // 1.5 * blue, rounded.
         const uint64_t numerator = 2 * kStageMs + 3 * (age - kStageMs);
+        value.cycle = numerator / (2 * kBlueCycleMs);
         value.phase_permyriad = static_cast<uint16_t>(
             (numerator % (2 * kBlueCycleMs)) * 10000 / (2 * kBlueCycleMs));
     } else {
@@ -594,22 +604,22 @@ AppResult app_alarm_animation(const AppState *state, const ClockSample *now,
         const uint64_t base_numerator = 2 * kStageMs + 3 * kStageMs;
         const uint64_t base_phase =
             (base_numerator % (2 * kBlueCycleMs)) * 10000 / (2 * kBlueCycleMs);
+        uint64_t phase;
         if (red_age < kRedRampMs) {
-            // Integral of f(t) = 1 + t/3600 s cycles per second. The whole
-            // cycle terms vanish modulo 10000; products stay below uint64_t.
-            const uint64_t linear_phase = (red_age % 1000) * 10;
-            const uint64_t quadratic_phase =
-                ((red_age * red_age) % 7200000000ULL) * 10000 / 7200000000ULL;
-            value.phase_permyriad = static_cast<uint16_t>(
-                (base_phase + linear_phase + quadratic_phase) % 10000);
+            // Integral of f(t) = 1 + t/3600 s cycles per second. The ramp
+            // bounds red_age, so the numerator fits in uint64_t.
+            phase = base_phase + red_age * 10 +
+                    red_age * red_age * 10000 / 7200000000ULL;
             value.frequency_millihz = static_cast<uint32_t>(
                 1000 + (red_age * 1000 + kRedRampMs / 2) / kRedRampMs);
         } else {
             const uint64_t after_ramp = red_age - kRedRampMs;
-            value.phase_permyriad = static_cast<uint16_t>(
-                (base_phase + (after_ramp % 500) * 20) % 10000);
+            value.cycle = kRedRampMs / 1000 * 3 / 2 + after_ramp / 500;
+            phase = base_phase + (after_ramp % 500) * 20;
             value.frequency_millihz = 2000;
         }
+        value.cycle += phase / 10000;
+        value.phase_permyriad = static_cast<uint16_t>(phase % 10000);
     }
     *out = value;
     return APP_OK;

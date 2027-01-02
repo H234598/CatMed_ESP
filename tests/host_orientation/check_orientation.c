@@ -6,6 +6,7 @@
 static void stable(BoardOrientationPolicy *p,int x,int y,int z,uint64_t t,Orientation want)
 {
     assert(!board_orientation_update(p,true,x,y,z,t));
+    assert(!board_orientation_update(p,true,x,y,z,t+200));
     assert(!board_orientation_update(p,true,x,y,z,t+399));
     assert(board_orientation_update(p,true,x,y,z,t+400));
     assert(p->valid && p->accepted==want);
@@ -39,9 +40,10 @@ static void mounted_frame_stability(void)
     assert(!board_orientation_update(&edge,true,8192,6145,0,700));
     assert(!board_orientation_update(&edge,true,0,8192,5735,800));
     assert(!board_orientation_update(&edge,true,8192,4097,5734,900));
-    assert(edge.valid && edge.accepted==ORIENTATION_270 && !edge.pending);
-    stable(&edge,0,8192,5734,1000,ORIENTATION_180);
-    stable(&edge,8192,6144,0,2000,ORIENTATION_270);
+    assert(!edge.valid && edge.accepted==ORIENTATION_270 && !edge.pending);
+    stable(&edge,8192,0,0,1000,ORIENTATION_270);
+    stable(&edge,0,8192,5734,2000,ORIENTATION_180);
+    stable(&edge,8192,6144,0,3000,ORIENTATION_270);
 }
 int main(void)
 {
@@ -68,8 +70,14 @@ int main(void)
     assert(p.accepted==ORIENTATION_180);
     assert(!board_orientation_update(&p,true,8192,0,0,5500));
     assert(!board_orientation_update(&p,true,8192,0,0,20)); // clock restart
+    assert(!board_orientation_update(&p,true,8192,0,0,220));
     assert(!board_orientation_update(&p,true,8192,0,0,419));
     assert(board_orientation_update(&p,true,8192,0,0,420));
+    assert(!board_orientation_update(&p,true,0,-8192,0,520));
+    assert(!board_orientation_update(&p,true,0,-8192,0,1520)); // missed measurements
+    assert(!p.valid && p.accepted==ORIENTATION_270);
+    assert(!board_orientation_update(&p,true,0,-8192,0,1770));
+    assert(board_orientation_update(&p,true,0,-8192,0,1920));
     const BoardGeometry c6={172,320,true};
     /* Four asymmetric physical corners, not just the central alarm target.
      * These expected points also match the pinned LVGL clockwise point map

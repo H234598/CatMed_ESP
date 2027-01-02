@@ -2,7 +2,6 @@
 """Force dormant migration APIs into an existing Security IDF 6.1 target link."""
 
 import argparse
-import os
 from pathlib import Path
 import re
 import shlex
@@ -24,9 +23,13 @@ parser.add_argument("--symbol", choices=("katmed_source_export",
                     default="katmed_source_export")
 args = parser.parse_args()
 build = args.build_dir or ROOT / "firmware" / f"build-a61-{args.board}-security"
-ninja = shutil.which("ninja") or str(Path(os.environ.get(
-    "KATMED_TOOLS_DIR", Path.home() / ".local/share/katmed-tools")) /
-    "bootstrap/bin/ninja")
+ninja = shutil.which("ninja")
+if ninja is None:
+    # This fixed locator is independent of the caller's ELF/build arguments.
+    tools = Path(subprocess.check_output(  # nosec B603
+        ["/bin/bash", ROOT / "tools/idf_env.sh", "--tools-dir"], text=True,
+    ).removesuffix("\n"))
+    ninja = str(tools / "bootstrap/bin/ninja")
 if not Path(ninja).is_file() or not (build / "katmed_foundation.elf").is_file():
     raise SystemExit("Pinned target build and ninja are required")
 

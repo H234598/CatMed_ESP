@@ -1,6 +1,15 @@
 #ifndef KATMED_CORE_H
 #define KATMED_CORE_H
 #include "katmed_types.h"
+
+/* Legacy firmware counted local uploads alongside the 72 standard images.
+ * Even before filesystem overhead, an accepted file needed at least 16
+ * bytes on the largest supported (8 MiB) flash. Callers verify the hash. */
+static inline bool katmed_legacy_image_count(uint32_t standard, uint32_t combined)
+{
+    return standard == KATMED_STANDARD_IMAGE_COUNT && combined > standard &&
+           combined - standard <= 8u * 1024u * 1024u / 16u;
+}
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -48,6 +57,7 @@ typedef struct {
     uint16_t phase_permyriad;
     uint32_t frequency_millihz; /* Rounded display value, not phase source. */
     uint64_t elapsed_ms;
+    uint64_t cycle; /* Whole cycles before phase_permyriad. Compare within one color. */
 } AlarmAnimation;
 AppResult app_alarm_animation(const AppState *state, const ClockSample *now,
                               AlarmAnimation *out);

@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_dir="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 source "${repo_dir}/tools/idf_env.sh"
-tool_dir="${KATMED_TOOLS_DIR:-${HOME}/.local/share/katmed-tools}"
+tool_dir="$(bash "$repo_dir/tools/idf_env.sh" --tools-dir)"
 build_dir="${repo_dir}/build-ui-review-32"
 "${tool_dir}/bootstrap/bin/cmake" -S "${repo_dir}/firmware/components/katmed_ui/host" \
     -B "${build_dir}" -G Ninja -DCMAKE_MAKE_PROGRAM="${tool_dir}/bootstrap/bin/ninja" \

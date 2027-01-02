@@ -6,11 +6,13 @@
 #include <sys/time.h>
 
 #include "esp_netif_sntp.h"
+#include "esp_sntp.h"
 #include "freertos/queue.h"
 #include "katmed_time.h"
 #include "katmed_time_idf.h"
 
 static esp_sntp_time_cb_t callback;
+const ip_addr_t *esp_sntp_getserver(unsigned char index) { assert(index == 0); return NULL; }
 static int64_t monotonic_us;
 static struct {
     unsigned length;
@@ -59,6 +61,7 @@ int main(void)
 {
     KatmedTime time;
     ClockSample observation;
+    uint32_t server_ipv4;
     const uint8_t server[] = "time.example.org";
     katmed_time_init(&time, 123);
     assert(katmed_time_idf_set_root(&time, true, true, server, sizeof(server) - 1) == ESP_OK);
@@ -70,13 +73,14 @@ int main(void)
     fputs("entering maximal SNTP callback\n", stderr);
     callback(&limit);
     fputs("returned from maximal SNTP callback\n", stderr);
-    assert(!katmed_time_idf_poll(&time, &observation));
+    assert(!katmed_time_idf_poll(&time, &observation, &server_ipv4));
 
     struct timeval normal = {.tv_sec = 1792000000, .tv_usec = 123000};
     monotonic_us += 1000;
     callback(&normal);
-    assert(katmed_time_idf_poll(&time, &observation));
+    assert(katmed_time_idf_poll(&time, &observation, &server_ipv4));
     assert(observation.utc_valid && observation.utc_ms == 1792000000123LL);
+    assert(server_ipv4 == 0);
     assert(katmed_time_idf_set_root(&time, false, false, NULL, 0) == ESP_OK);
     puts("SNTP callback rejects overflowing fractional milliseconds and accepts valid UTC");
     return 0;

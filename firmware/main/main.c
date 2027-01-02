@@ -17,6 +17,9 @@
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_lvgl_port.h"
+#if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
+#include "esp_lvgl_port_c3_alarm_probe.h"
+#endif
 #include "esp_mesh_lite.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -72,16 +75,38 @@ static bool source_snapshot_writers_idle(void)
 static ClockSample clock_sample(uint64_t domain);
 static uint64_t monotonic_ms(void);
 
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+typedef struct {
+    uint64_t sampled_ms;
+    uint64_t remaining_ms;
+    uint64_t inventory_retry_ms;
+    uint64_t pick_retry_ms;
+    uint32_t generation;
+    uint32_t inventory_attempted;
+    uint32_t uploads;
+    uint32_t selection; /* Standard index or a tagged local file ID. */
+    uint32_t interval;
+    RotationMode rotation;
+    bool armed;
+    bool paused;
+} LocalPlayback;
+#endif
+
 typedef struct {
     Store store;
     StoreIdfNvs nvs;
     NamesIdf names_nvs;
     AppState state;
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+    LocalPlayback playback;
+#endif
     LocalSettings local;
     KatmedDisplayPolicy display_policy;
     bool backlight_applied;
+    uint64_t backlight_visible_since_ms;
     uint8_t brightness_applied;
     uint8_t brightness_preview; /* app-loop owned; zero means no transient override */
+    bool orientation_restore_pending;
     EventId boot;
     uint64_t boot_domain; /* Distinguishes independent monotonic clocks. */
     KatmedTime time;
@@ -182,8 +207,11 @@ static bool katmed_runtime_reset_arm(void *context,bool from_web)
 
 static bool reset_cancel_locked(Runtime *rt)
 {
+    /* Boot already erased the one-use marker before opening this warning.
+     * Its remaining authority lives in RAM and can be revoked without NVS. */
+    const bool warning_only=rt->reset_warning_ready && !rt->reset_prepared;
     const bool ok=!rt->reset_requested && !rt->reset_active &&
-        katmed_reset_idf_cancel_preparation();
+        (warning_only || katmed_reset_idf_cancel_preparation());
     if (ok) {
         rt->reset_prepared=false;
         rt->reset_warning_ready=false;
@@ -193,6 +221,26 @@ static bool reset_cancel_locked(Runtime *rt)
         memset(&rt->reset_confirmation,0,sizeof(rt->reset_confirmation));
     }
     return ok;
+}
+
+static bool reset_cancel_and_queue_close_locked(Runtime *rt)
+{
+    if (!reset_cancel_locked(rt)) return false;
+    rt->reset_web_close_generation=rt->reset_generation;
+    rt->reset_web_close=true;
+    return true;
+}
+
+static const uint64_t reset_confirmation_lifetime_ms=90000u;
+static const uint64_t reset_retry_interval_ms=5000u;
+
+static bool reset_expired_locked(const Runtime *rt,uint64_t now_ms)
+{
+    if (rt->reset_prepared)
+        return now_ms>=rt->reset_prepared_at_ms &&
+            now_ms-rt->reset_prepared_at_ms>reset_confirmation_lifetime_ms;
+    return rt->reset_warning_ready && rt->reset_confirmation.valid &&
+        now_ms>rt->reset_confirmation.expires_ms;
 }
 
 static bool boot_pin_high(void *context)
@@ -226,13 +274,9 @@ static bool boot_reset_prepared(void *context)
 
 static bool boot_cancel_preparation(void *context)
 {
-    Runtime *rt=context;
-    if (!reset_cancel_locked(rt)) return false;
     /* If GPIO9 goes Low again after the durable cancellation, BOOT will not
      * restart. Close the now-stale instruction tile on the normal UI path. */
-    rt->reset_web_close_generation=rt->reset_generation;
-    rt->reset_web_close=true;
-    return true;
+    return reset_cancel_and_queue_close_locked(context);
 }
 
 static uint64_t boot_now_ms(void *context)
@@ -268,7 +312,7 @@ bool katmed_runtime_reset_prepare(void *context,char *out,size_t capacity,size_t
         katmed_reset_idf_maintenance_status(NULL) == KATMED_APPMAINT_ABSENT &&
 #endif
         katmed_reset_confirmation_prepare(&rt->reset_confirmation,reset_random_bytes,NULL,
-            monotonic_ms(),90000u,out,capacity,length);
+            monotonic_ms(),reset_confirmation_lifetime_ms,out,capacity,length);
     xSemaphoreGive(reset_mutex);
     return ok;
 }
@@ -307,13 +351,15 @@ static bool reset_runtime_step(Runtime *rt,uint64_t now_ms)
     const bool requested=rt->reset_requested;
     const bool active=rt->reset_active;
     xSemaphoreGive(reset_mutex);
+    if ((requested || active) && now_ms<rt->reset_retry_due_ms) return true;
     if (requested && !active) {
         /* A persisted intent resumes before Web on the next boot. Stop the
          * HTTPS listener and its borrowed PSA key before writing that intent. */
         if (!web_prepare_listener_stop(rt) || !katmed_web_stop()) return true;
         KatmedResetJournalBackend backend=reset_backend();
         if (!katmed_reset_begin(backend)) {
-            ESP_LOGE("katmed_reset","could not commit reset intent; user data is unchanged");
+            rt->reset_retry_due_ms=now_ms+reset_retry_interval_ms;
+            ESP_LOGE("katmed_reset","could not confirm reset intent; recovery will retry");
             return true;
         }
         if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))!=pdTRUE) return true;
@@ -327,13 +373,12 @@ static bool reset_runtime_step(Runtime *rt,uint64_t now_ms)
         rt->reset_retry_due_ms=0;
     }
     if (!rt->reset_active) return false;
-    if (now_ms<rt->reset_retry_due_ms) return true;
     bool pending=true;
     if (katmed_reset_resume(reset_backend(),&pending) && !pending) {
         ESP_LOGI("katmed_reset","journaled user-data reset complete; restarting");
         esp_restart();
     }
-    rt->reset_retry_due_ms=now_ms+5000u;
+    rt->reset_retry_due_ms=now_ms+reset_retry_interval_ms;
     ESP_LOGE("katmed_reset","reset stage remains pending; recovery will retry");
     return true;
 }
@@ -346,16 +391,12 @@ static bool resume_reset_at_startup(void)
     if (!journal.pending) return true;
     ESP_LOGW("katmed_reset","resuming durable reset journal before normal startup");
     for (;;) {
-        if (katmed_image_store_mount()!=KATMED_IMAGE_OK) {
-            vTaskDelay(pdMS_TO_TICKS(5000));
-            continue;
-        }
         bool pending=true;
         if (katmed_reset_resume(backend,&pending) && !pending) {
             esp_restart();
             return false;
         }
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(reset_retry_interval_ms));
     }
 }
 /* LVGL callbacks enqueue bounded transient inputs. Only the application loop
@@ -411,7 +452,7 @@ static void interaction_status(void *context, KatmedInteractionStatus *out, uint
     *out = interaction_snapshot; /* serialized with render_ui by the LVGL lock */
     INTERACTION_LOCK();
     out->overflow = out->overflow || interaction_queue.quality_pending;
-    if (!runtime.state.alarm_active) interaction_queue.quality_pending = false;
+    if (!out->alarm_active) interaction_queue.quality_pending = false;
     INTERACTION_UNLOCK();
 }
 static void interaction_drain(uint64_t now)
@@ -521,7 +562,7 @@ static bool time_event_id(Runtime *rt, EventId *id)
     return true;
 }
 
-static void tick_runtime(Runtime *rt, const ClockSample *now)
+static void tick_shared(Runtime *rt, const ClockSample *now)
 {
     static AppState candidate;
     candidate = rt->state;
@@ -539,6 +580,7 @@ static void tick_runtime(Runtime *rt, const ClockSample *now)
         rt->state.catalog_mismatch || rt->state.image_count == 0 ||
         rt->state.revision.number == UINT64_MAX || !rt->store_ready ||
         rt->reboot_required || rt->shared_pending ||
+        (rt->store.offline_active && rt->store.offline_status!=STORE_OK) ||
         !rt->store.record.provision.configured ||
         store_get_status(&rt->store, NULL, NULL, NULL) != STORE_OK ||
         (!offline_local && (!rt->mesh_started || !katmed_mesh_is_coordinator()))) return;
@@ -561,9 +603,123 @@ static void tick_runtime(Runtime *rt, const ClockSample *now)
     };
     AppEffects committed_effects;
     AppResult core_result;
-    if (store_apply_event(&rt->store, &rt->state, &event, now, false,
+    if (store_apply_active_event(&rt->store, &rt->state, &event, now, false,
                          &committed_effects, &core_result) == STORE_OK && rt->mesh_started)
         katmed_mesh_notify_local_commit();
+}
+
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+static uint32_t display_image(void *context, uint32_t standard)
+{
+    const Runtime *rt = context;
+    if (!rt->playback.uploads || (rt->state.catalog_mismatch && rt->state.image_count))
+        return standard;
+    return rt->playback.selection;
+}
+
+static void refresh_local_playback(LocalPlayback *playback, uint32_t standard,
+                                   uint32_t local, bool local_only, uint64_t now_ms)
+{
+    const uint32_t generation = katmed_image_store_local_generation();
+    if (generation == playback->generation ||
+        (generation == playback->inventory_attempted && now_ms < playback->inventory_retry_ms))
+        return;
+    playback->inventory_attempted = generation;
+    KatmedLocalImageInventory inventory;
+    KatmedImageStatus status = katmed_image_store_local_pick(local, false, &inventory);
+    if (status != KATMED_IMAGE_OK) {
+        /* Retry the same generation after a temporary writer or directory error. */
+        playback->inventory_retry_ms = now_ms + 1000;
+        return;
+    }
+    playback->generation = generation;
+    playback->uploads = inventory.count;
+    if ((local && !inventory.contains_current) || (local_only && !local))
+        playback->selection = local_only && inventory.first
+            ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.first : standard;
+}
+
+static void tick_local_playback(Runtime *rt, const ClockSample *now)
+{
+    LocalPlayback *playback = &rt->playback;
+    const AppState *state = &rt->state;
+    uint32_t local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
+        ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
+    /* Local uploads do not depend on the built-in partition being mounted. */
+    const bool local_only = state->image_count == 0;
+    refresh_local_playback(playback, state->image_id, local, local_only, now->monotonic_ms);
+    if (!playback->uploads || (state->catalog_mismatch && !local_only)) {
+        playback->selection = state->image_id;
+        playback->armed = false;
+        playback->pick_retry_ms = 0;
+        return;
+    }
+    if (now->domain != state->clock.domain || now->monotonic_ms < playback->sampled_ms) return;
+    const bool paused = state->alarm_active || state->settings.rotation == ROTATION_OFF;
+    if (!playback->armed || playback->interval != state->settings.image_seconds ||
+        playback->rotation != state->settings.rotation) {
+        if (!playback->armed && !local_only) playback->selection = state->image_id;
+        playback->armed = true;
+        playback->interval = state->settings.image_seconds;
+        playback->rotation = state->settings.rotation;
+        playback->remaining_ms = state->image_remaining_ms;
+        playback->sampled_ms = now->monotonic_ms;
+        playback->pick_retry_ms = 0;
+    }
+    /* Seed from the accepted interval and remaining time. A follower can
+     * finish its local cycle while the next shared random choice is in flight. */
+    const uint64_t elapsed = paused || playback->paused ? 0 :
+                             now->monotonic_ms - playback->sampled_ms;
+    playback->sampled_ms = now->monotonic_ms;
+    playback->paused = paused;
+    if (paused) return;
+    if (elapsed < playback->remaining_ms) {
+        playback->remaining_ms -= elapsed;
+        return;
+    }
+    const bool retrying = playback->pick_retry_ms != 0;
+    if (retrying && now->monotonic_ms < playback->pick_retry_ms) return;
+    playback->pick_retry_ms = 0;
+    playback->remaining_ms = (uint64_t)playback->interval * 1000;
+    local = playback->selection & KATMED_DISPLAY_LOCAL_IMAGE
+        ? playback->selection & ~KATMED_DISPLAY_LOCAL_IMAGE : 0;
+    const uint32_t standard = state->image_count;
+    if (!local && playback->selection >= standard) playback->selection = state->image_id;
+    const bool random = state->settings.rotation == ROTATION_RANDOM;
+    if (!retrying && random && !local_only) {
+        const uint32_t available_standard = standard - (local == 0);
+        uint32_t index = esp_random() % (available_standard + playback->uploads - (local != 0));
+        if (index < available_standard) {
+            if (!local && index >= playback->selection) ++index;
+            playback->selection = index;
+            return;
+        }
+    } else if (!retrying && !local && playback->selection + 1 < standard) {
+        ++playback->selection;
+        return;
+    }
+    KatmedLocalImageInventory inventory;
+    const KatmedImageStatus status = katmed_image_store_local_pick(
+        local, random, &inventory);
+    if (status != KATMED_IMAGE_OK) {
+        /* Preserve the due pick until the Store responds with a complete result. */
+        playback->remaining_ms = 0;
+        playback->pick_retry_ms = now->monotonic_ms + 1000;
+        return;
+    }
+    if (local_only && !inventory.selected)
+        inventory.selected = random && inventory.contains_current ? local : inventory.first;
+    playback->selection = inventory.selected ? KATMED_DISPLAY_LOCAL_IMAGE | inventory.selected :
+                          random ? state->image_id : 0;
+}
+#endif
+
+static void tick_runtime(Runtime *rt, const ClockSample *now)
+{
+    tick_shared(rt, now);
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_LOCAL_PLAYBACK)
+    tick_local_playback(rt, now);
+#endif
 }
 
 static bool apply_time_sample(Runtime *rt, const ClockSample *sample)
@@ -585,8 +741,36 @@ static bool apply_time_sample(Runtime *rt, const ClockSample *sample)
     };
     AppEffects effects;
     AppResult core_result;
-    return store_apply_event(&rt->store, &rt->state, &event, &now, false,
+    return store_apply_active_event(&rt->store, &rt->state, &event, &now, false,
                              &effects, &core_result) == STORE_OK;
+}
+
+static void poll_root_time(Runtime *rt, uint32_t root_ip_generation)
+{
+    if (!rt->store_ready || !rt->store.record.provision.configured || rt->reboot_required)
+        return;
+    const StoreProvision *provision = &rt->store.record.provision;
+    if (katmed_time_idf_set_root(&rt->time,
+        rt->mesh_started && katmed_mesh_is_coordinator(), root_ip_generation,
+        provision->time_source, provision->time_source_length) != ESP_OK)
+        return;
+
+    const KatmedTime previous = rt->time;
+    ClockSample new_sync;
+    uint32_t server_ipv4;
+    if (!katmed_time_idf_poll(&rt->time, &new_sync, &server_ipv4)) return;
+    if (katmed_mesh_root_ip_generation() != root_ip_generation) {
+        rt->time = previous;
+        katmed_time_mark_holdover(&rt->time);
+        return;
+    }
+    if (!apply_time_sample(rt, &new_sync)) {
+        rt->time = previous;
+        return;
+    }
+    rt->utc_source=1;
+    manual_clock_marker=0;
+    katmed_time_idf_commit_sync_source(server_ipv4);
 }
 
 static bool time_shareable(void *context) {
@@ -601,6 +785,8 @@ static void mesh_utc_received(void *context, uint64_t observed_mono_ms,
     const KatmedTime previous = rt->time;
     if (!katmed_time_accept_utc(&rt->time, observed_mono_ms, utc_ms, quality))
         return;
+    /* A fresh coordinator HELLO may have arrived in this same Mesh poll. */
+    katmed_time_set_link(&rt->time, true);
     const ClockSample sample = katmed_time_sample(&rt->time, observed_mono_ms);
     if (!apply_time_sample(rt, &sample)) rt->time = previous;
     else {rt->utc_source=2;manual_clock_marker=0;}
@@ -627,7 +813,9 @@ static void mesh_shared_result(void *context, EventId id, KatmedMeshSharedOutcom
     }
 }
 
-static bool accept_manual_clock(Runtime *rt, const char *text);
+static KatmedConfigStatus accept_manual_clock(Runtime *rt, const char *text,
+                                               struct timeval *previous_wall, bool publish_trust);
+static bool same_alarm_round(AlarmRoundId a, AlarmRoundId b);
 
 static bool orientation_auto_supported(void)
 {
@@ -643,21 +831,143 @@ static bool orientation_auto_for(const Runtime *rt)
            !rt->store.record.orientation_manual;
 }
 
-static void poll_auto_orientation(Runtime *rt)
+static BoardResult rotate_live_display(Orientation orientation)
 {
+#if CONFIG_IDF_TARGET_ESP32C6
+    if (!lvgl_port_lock(1000)) return BOARD_IO_ERROR;
+    /* Keep the old geometry on a reset veto. The board takes the same
+     * recursive LVGL lock when applying panel and touch transforms. */
+    BoardResult result = ui_prepare_display_rebuild()
+        ? board_set_orientation(orientation) : BOARD_IO_ERROR;
+    lvgl_port_unlock();
+    return result;
+#else
+    return board_set_orientation(orientation);
+#endif
+}
+
+static void poll_display_orientation(Runtime *rt)
+{
+    if (rt->orientation_restore_pending) {
+        if (lvgl_port_lock(10)) {
+            rt->orientation_restore_pending = board_set_orientation(rt->local.orientation)!=BOARD_OK;
+            lvgl_port_unlock();
+        }
+        return;
+    }
 #if CONFIG_IDF_TARGET_ESP32C6
     Orientation sensed;
     if (orientation_auto_for(rt) && board_auto_orientation(&sensed) &&
-        sensed!=rt->local.orientation && board_set_orientation(sensed)==BOARD_OK)
+        sensed!=rt->local.orientation && rotate_live_display(sensed)==BOARD_OK)
         rt->local.orientation=sensed; /* no Store, shared event or clock mutation */
-#else
-    (void)rt;
 #endif
 }
 
 static DisplayUiMailbox display_mailbox=DISPLAY_MB_INITIALIZER;
 /* The LVGL callback must not read the app-loop-owned Store mode. Reuse the
  * mailbox's short POD lock for this published scalar, never for Store/I2C. */
+typedef struct {
+    bool valid, ready, divergent, has_confirmation, configured, setup_open;
+    bool setup_dismissed, manual_clock_required, mesh_started, connected, mesh_active;
+    uint8_t mesh_channel;
+    KatmedMeshCounts mesh_counts;
+    uint8_t pending, conflicts;
+    AppState state;
+    LocalSettings local;
+    ClockSample clock, confirmation;
+    UiConflict conflict[KATMED_STORE_CONFLICT_MAX];
+    char setup_ssid[33], setup_password[17];
+} UiOwnerSnapshot;
+static UiOwnerSnapshot ui_owner_snapshot;
+static UiCertificateStatus ui_certificate_owner_snapshot;
+static KatmedWebWifiRenderSnapshot wifi_render_snapshot;
+static bool wifi_render_active;
+_Static_assert(KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES==KATMED_STORE_WIFI_PROFILE_MAX,
+               "render WiFi view must match Store profile capacity");
+static bool publish_ui_owner(Runtime *rt)
+{
+    UiOwnerSnapshot next={0};
+    next.valid=rt!=NULL;
+    if (rt) {
+        next.state=rt->state;next.local=rt->local;next.clock=clock_sample(rt->boot_domain);
+        next.ready=rt->store_ready && store_get_status(&rt->store,NULL,&next.pending,NULL)==STORE_OK;
+        next.mesh_started=rt->mesh_started;next.setup_open=rt->setup_ap;
+        if (rt->store_ready) {
+            next.configured=rt->store.record.provision.configured;
+            next.setup_dismissed=rt->store.record.setup_dismissed;
+            next.manual_clock_required=(next.configured && rt->store.record.provision.network_mode!=STORE_NETWORK_ONLINE) ||
+                (!next.configured && next.setup_dismissed && !next.setup_open);
+            if (rt->store.offline_active) {
+                next.pending=0;
+                next.ready=next.ready && rt->store.offline_status==STORE_OK;
+            } else next.divergent=store_durable_divergent(&rt->store);
+            if (next.ready) {
+                const StoreConfirmationHistory *last=store_active_confirmation(&rt->store);
+                next.has_confirmation=last->valid;
+                if (last->valid) next.confirmation=last->occurred_at;
+            }
+            uint8_t count=0;
+            if(!rt->store.offline_active && store_conflict_count(&rt->store,&count)==STORE_OK) for(size_t i=0;i<count && i<KATMED_STORE_CONFLICT_MAX;++i){
+                StorePendingConfirm entry;
+                if(store_conflict_at(&rt->store,i,&entry)!=STORE_OK)break;
+                next.conflict[next.conflicts++]=(UiConflict){entry.id,entry.round,entry.occurred_at};
+            }
+        }
+        if(next.mesh_started){
+            next.connected=katmed_mesh_peer_recent();
+            if(next.configured){next.mesh_active=katmed_mesh_radio_channel(&next.mesh_channel);katmed_mesh_counts(&next.mesh_counts);}
+        }
+        if(next.setup_open){memcpy(next.setup_ssid,rt->setup_ssid,sizeof(next.setup_ssid));memcpy(next.setup_password,rt->setup_password,sizeof(next.setup_password));}
+    }
+    DISPLAY_MB_LOCK(&display_mailbox);
+    ui_owner_snapshot=next;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    return next.ready;
+}
+
+static void wifi_revision(const Runtime *rt, char out[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    /* An opaque version of the list, unrelated to network credentials. */
+    (void)snprintf(out,KATMED_WEB_WIFI_REVISION_SIZE,"%016" PRIx64 "%016" PRIx64,
+                   rt->boot_domain,rt->store.wifi_revision);
+}
+
+static void publish_render_owner(Runtime *rt)
+{
+    bool valid=publish_ui_owner(rt);
+    KatmedWebWifiRenderSnapshot wifi={0};
+    if (valid) {
+        wifi.configured=rt->store.record.provision.configured;
+        wifi.recovery=true;
+        wifi.limit=store_wifi_profile_limit();
+        wifi.count=rt->store.record.wifi_profile_count;
+        wifi_revision(rt,wifi.revision);
+        valid=wifi.limit==KATMED_WEB_WIFI_SNAPSHOT_MAX_PROFILES && wifi.count<=wifi.limit;
+        for (size_t i=0;valid && i<wifi.count;++i) {
+            const StoreWifiProfile *source=&rt->store.record.wifi_profiles[i];
+            KatmedWebWifiProfileView *view=&wifi.profiles[i];
+            if (!source->id || !source->priority || source->ssid_length==0 ||
+                source->ssid_length>sizeof(source->ssid)) {
+                valid=false;
+                break;
+            }
+            view->id=source->id;
+            view->priority=source->priority;
+            view->secured=source->secured;
+            memcpy(view->ssid,source->ssid,source->ssid_length);
+        }
+    }
+    DISPLAY_MB_LOCK(&display_mailbox);
+    if (valid) wifi_render_snapshot=wifi;
+    wifi_render_active=valid;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+}
+static void finish_render_owner(void)
+{
+    DISPLAY_MB_LOCK(&display_mailbox);
+    wifi_render_active=false;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+}
 static bool published_orientation_automatic;
 static bool orientation_automatic(void *context)
 {
@@ -680,7 +990,7 @@ static void night_copy_status(void *context,KatmedNightCopyStatus *out)
 {
     (void)context;display_mb_snapshot(&display_mailbox,NULL,out);
 }
-static void display_ui_publish(Runtime *rt)
+static void display_ui_publish_settings(Runtime *rt)
 {
     const KatmedDisplaySettings settings=rt->store_ready ? rt->store.record.display : katmed_display_defaults();
     KatmedNightCopyStatus night={0};katmed_mesh_night_status(&night);
@@ -690,6 +1000,16 @@ static void display_ui_publish(Runtime *rt)
     published_orientation_automatic=automatic;
     DISPLAY_MB_UNLOCK(&display_mailbox);
 }
+static void display_ui_publish(Runtime *rt)
+{
+    publish_ui_owner(rt);
+    display_ui_publish_settings(rt);
+}
+static bool display_ui_awake(const Runtime *rt)
+{
+    return rt->backlight_applied && (!rt->display_policy.initialized || rt->display_policy.awake);
+}
+
 static void display_policy_step(Runtime *rt,const ClockSample *now)
 {
     const KatmedDisplaySettings settings=rt->store_ready ? rt->store.record.display : katmed_display_defaults();
@@ -698,7 +1018,8 @@ static void display_policy_step(Runtime *rt,const ClockSample *now)
     const uint16_t minute=valid ? (uint16_t)(local.hour*60+local.minute) : 0;
     const bool awake=katmed_display_evaluate(&rt->display_policy,settings,valid,minute,
                                             rt->state.alarm_active,now->monotonic_ms);
-    if(!rt->store_ready || rt->reboot_required || store_get_status(&rt->store,NULL,NULL,NULL)!=STORE_OK)
+    if(!awake || !rt->store_ready || rt->reboot_required ||
+       store_get_status(&rt->store,NULL,NULL,NULL)!=STORE_OK)
         rt->brightness_preview=0;
     const uint8_t brightness=rt->brightness_preview ? rt->brightness_preview : settings.brightness;
     if(rt->brightness_applied!=brightness){
@@ -706,9 +1027,38 @@ static void display_policy_step(Runtime *rt,const ClockSample *now)
         else rt->brightness_preview=0; /* retry only the accepted value on the next policy step */
     }
     if(rt->backlight_applied!=awake && lvgl_port_lock(10)){
-        ui_set_display_awake(awake);lvgl_port_unlock();
-        if(board_set_backlight(awake)==BOARD_OK)rt->backlight_applied=awake;
+        if(board_set_backlight(awake)==BOARD_OK){
+            rt->backlight_applied=awake;
+            if(awake)rt->backlight_visible_since_ms=monotonic_ms();
+        }
+        ui_set_display_awake(display_ui_awake(rt));
+        lvgl_port_unlock();
     }
+}
+
+/* app_main only: same non-wrapping uint32 HA sequence as the original single
+ * press, applied in O(1) for a counted batch. This never touches Store. */
+static UiSubmitResult submit_emergency_count(Runtime *rt,uint64_t count)
+{
+    if(!rt || rt->reboot_required || !count)return UI_SUBMIT_UNAVAILABLE;
+    const uint32_t room=UINT32_MAX-rt->emergency_button_sequence;
+    rt->emergency_button_sequence+=count<room ? (uint32_t)count : room;
+    return UI_SUBMIT_OBSERVED;
+}
+static void emergency_ui_poll(Runtime *rt)
+{
+    /* Only scalar RAM work under the existing lock: no Store, UI, allocation,
+     * transport or foreign callback. Completion counts cannot exceed the
+     * capacity reserved when their presses were accepted. */
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const uint64_t count=display_mailbox.emergency_pending;
+    if(count){
+        const UiSubmitResult result=submit_emergency_count(rt,count);
+        if(result==UI_SUBMIT_OBSERVED)display_mailbox.emergency_observed+=count;
+        else display_mailbox.emergency_failed+=count;
+        display_mailbox.emergency_pending=0;
+    }
+    DISPLAY_MB_UNLOCK(&display_mailbox);
 }
 
 static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
@@ -717,10 +1067,13 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
     Runtime *rt = (Runtime *)context;
     if (rt == NULL || request == NULL || rt->reboot_required)
         return UI_SUBMIT_UNAVAILABLE;
-    if(request->kind==UI_REQUEST_EMERGENCY) {
-        if(rt->emergency_button_sequence<UINT32_MAX)++rt->emergency_button_sequence;
-        return UI_SUBMIT_COMMITTED;
-    }
+    if (request->guard_model &&
+        (!same_alarm_round(request->expected_round,rt->state.round) ||
+         request->expected_revision.number!=rt->state.revision.number ||
+         request->expected_revision.coordinator!=rt->state.revision.coordinator))
+        return UI_SUBMIT_STALE;
+    if(request->kind==UI_REQUEST_EMERGENCY)
+        return submit_emergency_count(rt,1);
     if (request->kind == UI_REQUEST_DISMISS_BOOT) {
         const ClockSample now = clock_sample(rt->boot_domain);
         return app_dismiss_boot_alarm(&rt->state, &now, NULL) == APP_OK
@@ -744,10 +1097,14 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         if (request->value.clock_style > ANALOG) return UI_SUBMIT_REJECTED;
         if (request->value.clock_style == rt->local.clock_style)
             return UI_SUBMIT_COMMITTED;
-        LocalSettings wanted = rt->local;
+        /* The live C6 sensor angle can differ from the stored startup angle. */
+        LocalSettings saved = rt->store.record.local;
+        LocalSettings wanted = saved;
         wanted.clock_style = request->value.clock_style;
-        return store_set_local(&rt->store, &rt->local, &wanted) == STORE_OK
-            ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
+        if (store_set_local(&rt->store, &saved, &wanted) != STORE_OK)
+            return UI_SUBMIT_UNAVAILABLE;
+        rt->local.clock_style = saved.clock_style;
+        return UI_SUBMIT_COMMITTED;
     }
     if(request->kind>=UI_REQUEST_SET_BRIGHTNESS && request->kind<=UI_REQUEST_SET_NIGHT_END){
         KatmedDisplaySettings settings=rt->store.record.display;
@@ -778,6 +1135,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
     }
     if (request->kind == UI_REQUEST_SET_ORIENTATION_AUTOMATIC) {
         if (!orientation_auto_supported()) return UI_SUBMIT_REJECTED;
+        if (orientation_auto_for(rt)) return UI_SUBMIT_COMMITTED;
         const StoreResult result=store_set_orientation(&rt->store,&rt->local,
                                                        rt->local.orientation,false);
         return result==STORE_OK || result==STORE_DUPLICATE ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
@@ -785,19 +1143,24 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
     if (request->kind == UI_REQUEST_SET_ORIENTATION) {
         if (request->value.orientation > ORIENTATION_270) return UI_SUBMIT_REJECTED;
         const Orientation previous=rt->local.orientation;
-        if (request->value.orientation!=previous &&
-            board_set_orientation(request->value.orientation)!=BOARD_OK)
+        if ((request->value.orientation!=previous || rt->orientation_restore_pending) &&
+            rotate_live_display(request->value.orientation)!=BOARD_OK)
             return UI_SUBMIT_UNAVAILABLE;
+        rt->orientation_restore_pending=false;
         const StoreResult result=store_set_orientation(&rt->store,&rt->local,
             request->value.orientation,orientation_auto_supported());
         if (result!=STORE_OK && result!=STORE_DUPLICATE) {
-            if (request->value.orientation!=previous) (void)board_set_orientation(previous);
+            if (request->value.orientation!=previous)
+                rt->orientation_restore_pending=board_set_orientation(previous)!=BOARD_OK;
             return UI_SUBMIT_UNAVAILABLE;
         }
         return UI_SUBMIT_COMMITTED;
     }
-    if (request->kind==UI_REQUEST_SET_SYSTEM_TIME)
-        return accept_manual_clock(rt,request->value.local_datetime) ? UI_SUBMIT_COMMITTED : UI_SUBMIT_REJECTED;
+    if (request->kind==UI_REQUEST_SET_SYSTEM_TIME) {
+        const KatmedConfigStatus status=accept_manual_clock(rt,request->value.local_datetime,NULL,true);
+        return status==KATMED_CONFIG_OK ? UI_SUBMIT_COMMITTED :
+               status==KATMED_CONFIG_INVALID ? UI_SUBMIT_REJECTED : UI_SUBMIT_UNAVAILABLE;
+    }
     if (request->kind==UI_REQUEST_OPEN_SETUP) {
         if (store_request_setup(&rt->store)!=STORE_OK) return UI_SUBMIT_UNAVAILABLE;
         rt->reboot_required=true;rt->reboot_due_ms=monotonic_ms()+1000u;
@@ -814,6 +1177,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         const bool offline = rt->store.record.provision.configured &&
             rt->store.record.provision.network_mode == STORE_NETWORK_OFFLINE;
         if (offline && (rt->mesh_started || rt->shared_pending ||
+                        (rt->store.offline_active && rt->store.offline_status!=STORE_OK) ||
                         rt->state.revision.coordinator != rt->boot.device))
             return UI_SUBMIT_UNAVAILABLE;
         /* Intentional Offline has durable local authority, not a Mesh outbox. */
@@ -838,7 +1202,7 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         };
         AppEffects effects;
         AppResult core_result = APP_INVALID;
-        const StoreResult result = store_apply_event(&rt->store, &rt->state,
+        const StoreResult result = store_apply_active_event(&rt->store, &rt->state,
             &event, &now, !coordinator, &effects, &core_result);
         if (result == STORE_OK) {
             if (rt->mesh_started) katmed_mesh_notify_local_commit();
@@ -857,6 +1221,8 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         request->kind == UI_REQUEST_SET_IMAGE_SECONDS ||
         request->kind == UI_REQUEST_SET_ROTATION_MODE;
     const bool offline=rt->store.record.provision.configured && rt->store.record.provision.network_mode==STORE_NETWORK_OFFLINE;
+    if (rt->store.offline_active && rt->store.offline_status!=STORE_OK)
+        return UI_SUBMIT_UNAVAILABLE;
     bool standalone=(local_interval_or_rotation ||
         (offline && request->kind==UI_REQUEST_SET_NEXT_LOCAL_TIME)) && !rt->mesh_started &&
         (offline || (!rt->store.record.provision.configured && rt->store.record.group_origin==STORE_GROUP_ORIGIN_FRESH_UNBOUND)) &&
@@ -907,9 +1273,12 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
          * transport/confirmation queue and no relaxation of Core guards. */
         event.coordinator_accepted = true;
         AppResult core_result = APP_INVALID;
-        return store_apply_event(&rt->store, &rt->state, &event, &now, false,
-                                 &effects, &core_result) == STORE_OK
-            ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
+        const StoreResult result = kind==EVENT_SET_NEXT_LOCAL_TIME && !rt->store.offline_active
+            ? store_apply_offline_manual_due(&rt->store, &rt->state, &event, &now,
+                                             &effects, &core_result)
+            : store_apply_active_event(&rt->store, &rt->state, &event, &now, false,
+                                &effects, &core_result);
+        return result==STORE_OK ? UI_SUBMIT_COMMITTED : UI_SUBMIT_UNAVAILABLE;
     }
     const KatmedMeshResult result = katmed_mesh_submit_shared(&event, &now, &effects);
     if (result == MESH_ACCEPTED) return UI_SUBMIT_COMMITTED;
@@ -927,18 +1296,20 @@ static UiSubmitResult submit_ui(void *context, const UiRequest *request)
     return submit_ui_with_id(context,request,NULL);
 }
 
-/* Called from taskLVGL: new display intents perform no Store/Mesh work here. */
+/* taskLVGL only copies an intent; every Runtime/Core/Store action executes on
+ * app_main. Never wait for the owner while holding the LVGL lock. */
 static UiSubmitResult submit_ui_dispatch(void *context,const UiRequest *request)
 {
-    if(request && ((request->kind>=UI_REQUEST_SET_BRIGHTNESS && request->kind<=UI_REQUEST_COPY_NIGHT) ||
-                   request->kind==UI_REQUEST_SET_ORIENTATION ||
-                   request->kind==UI_REQUEST_SET_ORIENTATION_AUTOMATIC))
-        return display_mb_submit(&display_mailbox,request) ? UI_SUBMIT_QUEUED : UI_SUBMIT_UNAVAILABLE;
-    return submit_ui(context,request);
+    if (!context || !request || request->kind>UI_REQUEST_COPY_NIGHT)
+        return UI_SUBMIT_UNAVAILABLE;
+    if(request->kind==UI_REQUEST_EMERGENCY)
+        return display_mb_emergency_submit(&display_mailbox) ? UI_SUBMIT_QUEUED : UI_SUBMIT_UNAVAILABLE;
+    return display_mb_submit(&display_mailbox,request) ? UI_SUBMIT_QUEUED : UI_SUBMIT_UNAVAILABLE;
 }
 /* Sole consumer, on app_main before rendering; no UI lock held. */
 static void display_ui_poll(Runtime *rt)
 {
+    emergency_ui_poll(rt);
     uint8_t preview;
     if(display_mb_take_preview(&display_mailbox,&preview))
         rt->brightness_preview=rt->store_ready && !rt->reboot_required &&
@@ -949,7 +1320,11 @@ static void display_ui_poll(Runtime *rt)
         UiSubmitResult result=submit_ui(rt,&request);
         display_ui_publish(rt);
         (void)display_mb_complete(&display_mailbox,sequence,result);
-    }else display_ui_publish(rt);
+    }else {
+        /* The owner model is refreshed later in publish_render_owner. */
+        display_ui_publish_settings(rt);
+    }
+    emergency_ui_poll(rt); /* Includes presses that arrived during ordinary work. */
 }
 
 static uint64_t config_mix(uint64_t hash, uint64_t value)
@@ -982,7 +1357,10 @@ static void config_revision(const Runtime *rt, char out[KATMED_CONFIG_REVISION_M
         hash=config_mix(hash,d.brightness);hash=config_mix(hash,d.night_enabled);
         hash=config_mix(hash,d.night_start);hash=config_mix(hash,d.night_end);}
     hash = config_mix(hash, (uint64_t)rt->local.clock_style);
-    hash = config_mix(hash, (uint64_t)rt->store.record.manual_intent.pending);
+    hash = config_mix(hash, (uint64_t)store_active_manual_intent(&rt->store)->pending);
+    hash = config_mix(hash, rt->time.utc_known);
+    hash = config_mix(hash, rt->time.anchor_monotonic_ms);
+    hash = config_mix(hash, (uint64_t)rt->time.anchor_utc_ms);
     (void)snprintf(out, KATMED_CONFIG_REVISION_MAX, "%016" PRIx64, hash);
 }
 
@@ -1024,6 +1402,13 @@ static void config_snapshot(const Runtime *rt, KatmedConfigSnapshot *out)
     *out=(KatmedConfigSnapshot){0};
     config_hours(out->medication_hours,rt->state.settings.medication_seconds);
     config_hours(out->image_hours,rt->state.settings.image_seconds);
+    const ClockSample clock=katmed_time_sample(&rt->time,monotonic_ms());
+    LocalDateTime civil;
+    if(clock.utc_valid && app_berlin_local_time(clock.utc_ms,&civil)==APP_OK &&
+       civil.year>0 && civil.year<=9999)
+        (void)snprintf(out->system_datetime,sizeof(out->system_datetime),
+                       "%04d-%02u-%02uT%02u:%02u",civil.year,civil.month,civil.day,
+                       civil.hour,civil.minute);
     out->clock_style=rt->local.clock_style;
     out->orientation=rt->local.orientation;
     out->orientation_auto_supported=orientation_auto_supported();
@@ -1033,17 +1418,18 @@ static void config_snapshot(const Runtime *rt, KatmedConfigSnapshot *out)
     out->rotation=rt->state.settings.rotation;
     out->restore_status=rt->state.start_reason==START_MANUAL ?
         KATMED_RESTORE_NONE : rt->manual_restore_status;
-    if (rt->store.record.manual_intent.pending &&
-        rt->state.start_reason!=START_MANUAL) {
-        const StoreManualIntent *intent=&rt->store.record.manual_intent;
+    const StoreManualIntent *intent=store_active_manual_intent(&rt->store);
+    if (intent->pending && rt->state.start_reason!=START_MANUAL) {
         config_write_hhmm(out->next_due_hhmm,intent->hour,intent->minute);
         out->next_due_state=KATMED_DUE_PAUSED_BOOT;
     } else if (!rt->state.alarm_active && rt->state.deadline.effective_utc.valid) {
         LocalDateTime local;
         if (app_berlin_local_time(rt->state.deadline.effective_utc.ms,&local)==APP_OK) {
-            (void)snprintf(out->next_due_hhmm,sizeof(out->next_due_hhmm),
-                           "%02u:%02u",local.hour,local.minute);
+            config_write_hhmm(out->next_due_hhmm,local.hour,local.minute);
             out->next_due_state=KATMED_DUE_ACTIVE;
+            if (rt->state.deadline.night_advanced && rt->state.deadline.regular_utc.valid &&
+                app_berlin_local_time(rt->state.deadline.regular_utc.ms,&local)==APP_OK)
+                config_write_hhmm(out->next_due_regular_hhmm,local.hour,local.minute);
         }
     }
     config_revision(rt,out->revision);
@@ -1063,50 +1449,142 @@ static void config_preview_token(const char *revision,
     (void)snprintf(out,KATMED_CONFIG_PREVIEW_TOKEN_MAX,"%016" PRIx64,hash);
 }
 
-static bool accept_manual_clock(Runtime *rt, const char *text) {
+static KatmedConfigStatus accept_manual_clock(Runtime *rt, const char *text,
+                                               struct timeval *previous_wall, bool publish_trust)
+{
     int64_t utc;
-    if (!rt || !text || app_parse_local_datetime(text,&utc)!=APP_OK) return false;
-    KatmedTime previous=rt->time;
-    if (!katmed_time_accept_utc(&rt->time,monotonic_ms(),utc,CLOCK_HOLDOVER)) return false;
-    ClockSample sample=katmed_time_sample(&rt->time,monotonic_ms());
+    if (!rt || !text || app_parse_local_datetime(text,&utc)!=APP_OK)
+        return KATMED_CONFIG_INVALID;
+    const KatmedTime previous=rt->time;
+    if (!katmed_time_accept_utc(&rt->time,monotonic_ms(),utc,CLOCK_HOLDOVER))
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
+    const ClockSample sample=katmed_time_sample(&rt->time,monotonic_ms());
     struct timeval old_wall;
-    if(gettimeofday(&old_wall,NULL)!=0) {rt->time=previous;return false;}
-    struct timeval wall={.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
-    if (settimeofday(&wall,NULL)!=0) {rt->time=previous;return false;}
-    if (!apply_time_sample(rt,&sample)) {
-        (void)settimeofday(&old_wall,NULL);rt->time=previous;return false;
+    if (gettimeofday(&old_wall,NULL)!=0) {
+        rt->time=previous;
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
     }
-    manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;
-    return true;
+    if (previous_wall) *previous_wall=old_wall;
+    struct timeval wall={.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
+    const uint32_t old_marker=manual_clock_marker;
+    manual_clock_marker=0;
+    if (settimeofday(&wall,NULL)!=0) {
+        manual_clock_marker=old_marker;
+        rt->time=previous;
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
+    }
+    if (!apply_time_sample(rt,&sample)) {
+        const bool restored=settimeofday(&old_wall,NULL)==0;
+        if (restored) manual_clock_marker=old_marker;
+        rt->time=previous;
+        return !restored || rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN :
+               KATMED_CONFIG_TIME_UNAVAILABLE;
+    }
+    if (publish_trust) {manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;}
+    return KATMED_CONFIG_OK;
+}
+
+static void restore_manual_clock_after_boot(Runtime *rt, esp_reset_reason_t reason)
+{
+    if(reason==ESP_RST_POWERON){
+        manual_clock_marker=0;
+        return;
+    }
+    if(manual_clock_marker!=MANUAL_CLOCK_MARKER || !rt->store_ready)return;
+    const StoreRecord *record=&rt->store.record;
+    const bool uses_manual_clock=record->provision.configured
+        ? record->provision.network_mode!=STORE_NETWORK_ONLINE
+        : record->setup_dismissed && !record->setup_requested;
+    if(!uses_manual_clock)return;
+
+    struct timeval wall;
+    if (gettimeofday(&wall, NULL) != 0) return;
+    const KatmedTime previous = rt->time;
+    if (!katmed_time_accept_utc(&rt->time, monotonic_ms(),
+            (int64_t)wall.tv_sec * 1000 + wall.tv_usec / 1000, CLOCK_HOLDOVER)) return;
+    const ClockSample manual = clock_sample(rt->boot_domain);
+    if (apply_time_sample(rt, &manual)) rt->utc_source = 3;
+    else rt->time = previous;
 }
 
 static bool start_setup_ap(Runtime *rt) {
+    if (rt->setup_ap) return true;
     if (esp_netif_init()!=ESP_OK) return false;
     esp_err_t e=esp_event_loop_create_default();
     if (e!=ESP_OK && e!=ESP_ERR_INVALID_STATE) return false;
-    if (!esp_netif_create_default_wifi_ap()) return false;
+    esp_netif_t *ap=esp_netif_create_default_wifi_ap();
+    if (!ap) return false;
     wifi_init_config_t init=WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&init)!=ESP_OK || esp_wifi_set_storage(WIFI_STORAGE_RAM)!=ESP_OK) return false;
-    uint8_t random[8];esp_fill_random(random,sizeof(random));
-    for(size_t i=0;i<sizeof(random);++i) snprintf(rt->setup_password+2*i,3,"%02x",random[i]);
-    memset(random,0,sizeof(random));
-    memcpy(rt->setup_ssid,"Katmed_ESP_SETUP",sizeof("Katmed_ESP_SETUP"));
-    wifi_config_t config={0};
-    memcpy(config.ap.ssid,rt->setup_ssid,strlen(rt->setup_ssid));config.ap.ssid_len=strlen(rt->setup_ssid);
-    memcpy(config.ap.password,rt->setup_password,16);config.ap.authmode=WIFI_AUTH_WPA2_PSK;
-    config.ap.max_connection=1;config.ap.channel=1;
-    bool ok=esp_wifi_set_mode(WIFI_MODE_AP)==ESP_OK && esp_wifi_set_config(WIFI_IF_AP,&config)==ESP_OK && esp_wifi_start()==ESP_OK;
-    memset(&config,0,sizeof(config));rt->setup_ap=ok;return ok;
+    const bool initialized=esp_wifi_init(&init)==ESP_OK;
+    if (initialized && esp_wifi_set_storage(WIFI_STORAGE_RAM)==ESP_OK) {
+        static const char ssid[]="Katmed_ESP_SETUP";
+        wifi_config_t config={0};
+        memcpy(config.ap.ssid,ssid,sizeof(ssid));
+        config.ap.ssid_len=sizeof(ssid)-1;
+        uint8_t random[8];
+        esp_fill_random(random,sizeof(random));
+        for (size_t i=0;i<sizeof(random);++i)
+            snprintf((char *)config.ap.password+2*i,3,"%02x",random[i]);
+        memset(random,0,sizeof(random));
+        config.ap.authmode=WIFI_AUTH_WPA2_PSK;
+        config.ap.max_connection=1;
+        config.ap.channel=1;
+        if (esp_wifi_set_mode(WIFI_MODE_AP)==ESP_OK &&
+            esp_wifi_set_config(WIFI_IF_AP,&config)==ESP_OK) {
+            rt->setup_ap=esp_wifi_start()==ESP_OK;
+            if (!rt->setup_ap) (void)esp_wifi_stop();
+        }
+        if (rt->setup_ap) {
+            memcpy(rt->setup_ssid,ssid,sizeof(ssid));
+            memcpy(rt->setup_password,config.ap.password,sizeof(rt->setup_password));
+        }
+        memset(&config,0,sizeof(config));
+    }
+    if (rt->setup_ap) return true;
+    esp_netif_destroy_default_wifi(ap);
+    if (initialized && esp_wifi_deinit()!=ESP_OK)
+        ESP_LOGE("katmed","could not release Wi-Fi after setup AP failure");
+    return false;
 }
 
+static void wifi_execute(Runtime *rt,const KatmedConfigRequest *request,KatmedConfigResponse *response);
 static void config_execute(void *context, const KatmedConfigRequest *request,
                            KatmedConfigResponse *response)
 {
     Runtime *rt=context;
     if (!response) return;
     response->status=KATMED_CONFIG_UNAVAILABLE;
+    if(rt && request && request->operation>=KATMED_CONFIG_WIFI_STATUS && request->operation<=KATMED_CONFIG_WIFI_RECONNECT){
+        wifi_execute(rt,request,response);return;
+    }
     if (!rt || !request || !response || !rt->store_ready || rt->reboot_required ||
         store_get_status(&rt->store,NULL,NULL,NULL)!=STORE_OK) return;
+    if (request->operation == KATMED_CONFIG_SECURITY_TIME) {
+        const ClockSample sample = katmed_time_sample(&rt->time, monotonic_ms());
+        if (sample.utc_valid && sample.quality == CLOCK_SYNCHRONIZED &&
+            (rt->utc_source == 1 || rt->utc_source == 2)) {
+            response->security_utc_ms = sample.utc_ms;
+            response->status = KATMED_CONFIG_OK;
+        } else response->status = KATMED_CONFIG_TIME_UNAVAILABLE;
+        return;
+    }
+    if (request->operation==KATMED_CONFIG_LANGUAGE_GET ||
+        request->operation==KATMED_CONFIG_LANGUAGE_SAVE) {
+        if (request->operation==KATMED_CONFIG_LANGUAGE_SAVE) {
+            const UiRequest language={.kind=UI_REQUEST_SET_LANGUAGE,
+                                      .value.language=request->language};
+            const UiSubmitResult result=submit_ui(rt,&language);
+            if (result!=UI_SUBMIT_COMMITTED) {
+                response->status=result==UI_SUBMIT_REJECTED ? KATMED_CONFIG_INVALID :
+                    rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_UNAVAILABLE;
+                return;
+            }
+        }
+        response->language=katmed_i18n_available(rt->store.record.language) ?
+            rt->store.record.language : KATMED_LANG_EN;
+        response->status=KATMED_CONFIG_OK;
+        return;
+    }
     if (request->operation==KATMED_CONFIG_HA_GET) {
         const ClockSample clock=clock_sample(rt->boot_domain);
         snprintf(response->ha.device_id,sizeof(response->ha.device_id),"%012" PRIx64,rt->boot.device);
@@ -1117,7 +1595,7 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         AlarmAnimation animation;
         if(response->ha.alarm_active && app_alarm_animation(&rt->state,&clock,&animation)==APP_OK) response->ha.alarm_severity=(uint8_t)animation.color+1u;
         response->ha.next_due_ms=clock.utc_valid && rt->state.deadline.effective_utc.valid ? rt->state.deadline.effective_utc.ms : 0;
-        const StoreConfirmationHistory *last=&rt->store.record.last_confirmation;
+        const StoreConfirmationHistory *last=store_active_confirmation(&rt->store);
         response->ha.last_dose_known=last->valid;
         response->ha.last_dose_ms=last->valid && last->occurred_at.utc_valid ? last->occurred_at.utc_ms : 0;
         response->ha.emergency_button_sequence=rt->emergency_button_sequence;
@@ -1127,6 +1605,14 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         config_snapshot(rt,&response->snapshot);
         response->setup.configured=rt->store.record.provision.configured;
         response->setup.mode=rt->store.record.provision.network_mode;
+        response->setup.time_source[0]=0;
+        if (response->setup.configured) {
+            const StoreProvision *saved=&rt->store.record.provision;
+            const size_t length=saved->time_source_length;
+            if (length>sizeof(saved->time_source)) return;
+            memcpy(response->setup.time_source,saved->time_source,length);
+            response->setup.time_source[length]=0;
+        }
         response->setup.setup_open=rt->setup_ap;
         response->setup.clock_required=!clock_sample(rt->boot_domain).utc_valid;
         response->status=KATMED_CONFIG_OK;return;
@@ -1161,9 +1647,39 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
             memcpy(p.password,request->setup.password,password);p.password_length=password;
             memcpy(p.time_source,request->setup.time_source,source);p.time_source_length=source;
         }
+        struct timeval previous_wall={0};
+        KatmedTime previous_time=rt->time;
+        const uint8_t previous_source=rt->utc_source;
+        const uint32_t previous_marker=manual_clock_marker;
+        /* Main is the sole owner of this path; keep the AppState copy off its stack. */
+        static AppState previous_state;
+        if(mode!=STORE_NETWORK_ONLINE) {
+            previous_state=rt->state;
+            const KatmedConfigStatus clock_status=
+                accept_manual_clock(rt,request->setup.local_datetime,&previous_wall,false);
+            if (clock_status!=KATMED_CONFIG_OK) {
+                memset(&p,0,sizeof(p));
+                response->status=clock_status;
+                return;
+            }
+        }
         StoreResult saved=store_save_setup(&rt->store,&p);memset(&p,0,sizeof(p));
-        if(saved!=STORE_OK) {response->status=saved==STORE_STALE?KATMED_CONFIG_STALE:saved==STORE_INVALID?KATMED_CONFIG_INVALID:KATMED_CONFIG_COMMIT_UNKNOWN;return;}
-        if(mode!=STORE_NETWORK_ONLINE && !accept_manual_clock(rt,request->setup.local_datetime)) {response->status=KATMED_CONFIG_COMMIT_UNKNOWN;return;}
+        if(saved!=STORE_OK) {
+            bool restore_failed=false;
+            if(mode!=STORE_NETWORK_ONLINE) {
+                restore_failed=settimeofday(&previous_wall,NULL)!=0;
+                rt->state=previous_state;rt->time=previous_time;
+                rt->utc_source=previous_source;
+                manual_clock_marker=restore_failed ? 0 : previous_marker;
+            }
+            response->status=restore_failed ? KATMED_CONFIG_COMMIT_UNKNOWN :
+                saved==STORE_STALE?KATMED_CONFIG_STALE:
+                saved==STORE_INVALID?KATMED_CONFIG_INVALID:KATMED_CONFIG_COMMIT_UNKNOWN;
+            return;
+        }
+        if(mode!=STORE_NETWORK_ONLINE) {
+            manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;
+        }
         rt->reboot_required=true;rt->reboot_due_ms=monotonic_ms()+1000u;
         response->status=KATMED_CONFIG_OK;return;
     }
@@ -1250,6 +1766,10 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
             else if (strcmp(request->value,"analog")==0) ui_request.value.clock_style=ANALOG;
             else { response->status=KATMED_CONFIG_INVALID; return; }
             break;
+        case KATMED_CONFIG_SYSTEM_DATETIME:
+            response->status=accept_manual_clock(rt,request->value,NULL,true);
+            if (response->status==KATMED_CONFIG_OK) config_snapshot(rt,&response->snapshot);
+            return;
         case KATMED_CONFIG_BRIGHTNESS: {
             unsigned value=0;size_t length=strlen(request->value);
             if(length<1 || length>3){response->status=KATMED_CONFIG_INVALID;return;}
@@ -1301,8 +1821,9 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         response->status=KATMED_CONFIG_PENDING;
     else if (result==UI_SUBMIT_STALE) response->status=KATMED_CONFIG_STALE;
     else if (result==UI_SUBMIT_REJECTED) response->status=KATMED_CONFIG_INVALID;
-    else response->status=rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN :
-        KATMED_CONFIG_UNAVAILABLE;
+    else response->status=rt->store.uncertain ||
+        (rt->store.offline_active && rt->store.offline_status==STORE_COMMIT_UNKNOWN)
+        ? KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_UNAVAILABLE;
 }
 
 static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
@@ -1316,9 +1837,9 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
         }
         return;
     }
+    const StoreManualIntent intent=*store_active_manual_intent(&rt->store);
     if (!rt->store_ready || rt->manual_restore_attempted || rt->reboot_required ||
-        !rt->store.record.manual_intent.pending || !now->utc_valid) return;
-    const StoreManualIntent intent=rt->store.record.manual_intent;
+        !intent.pending || !now->utc_valid) return;
     /* A coordinator may have committed our timed-out request while its ACK
      * was lost. A matching durable snapshot proves adoption without another
      * event; otherwise retries use the same EventId for deduplication. */
@@ -1329,8 +1850,8 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
         rt->manual_restore_retry=false;
         return;
     }
-    if (memcmp(intent.bound_group,rt->store.record.bound_group,
-               sizeof(intent.bound_group))!=0 ||
+    if ((!rt->store.offline_active && memcmp(intent.bound_group,rt->store.record.bound_group,
+               sizeof(intent.bound_group))!=0) ||
         intent.revision.number!=rt->state.settings.revision.number ||
         intent.revision.coordinator!=rt->state.settings.revision.coordinator) {
         if (store_clear_manual_intent(&rt->store)==STORE_OK) {
@@ -1349,8 +1870,13 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
     }
     /* Only a closed boot notice permits restoration. Closing that notice
      * cannot itself create a confirmation or restart the medication clock. */
-    if (rt->state.alarm_active || rt->state.start_reason==START_MANUAL ||
-        !rt->mesh_started) return;
+    if (rt->state.alarm_active || rt->state.start_reason==START_MANUAL) return;
+    if (intent.offline_local) {
+        const StoreRecord *record=&rt->store.record;
+        if (rt->mesh_started || !record->provision.configured ||
+            record->provision.network_mode!=STORE_NETWORK_OFFLINE ||
+            rt->state.revision.coordinator!=rt->boot.device) return;
+    } else if (!rt->mesh_started) return;
     ManualTimePreview preview;
     if (app_preview_local_time(now,intent.hour,intent.minute,&preview)!=APP_OK ||
         preview.regular_utc.ms!=intent.regular_utc.ms ||
@@ -1384,62 +1910,40 @@ static void restore_manual_if_ready(Runtime *rt, const ClockSample *now)
     }
 }
 
+static bool manual_clock_prompt_required(void *context)
+{
+    if (!context) return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool required=ui_owner_snapshot.manual_clock_required && !ui_owner_snapshot.clock.utc_valid;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    return required;
+}
+
 /* Read current SDK interfaces, never stored provisioning addresses. A cached
  * netif address is not usable unless the STA is associated and up now. */
 static void network_status(void *context, UiNetworkStatus *out)
 {
-    Runtime *rt = context;
     if (!out) return;
     *out = (UiNetworkStatus){0};
     snprintf(out->device_name, sizeof(out->device_name), "KatmedESP");
     katmed_mesh_device_name(out->device_name,sizeof(out->device_name),&out->device_name_assigned,
                             &out->device_name_uncertain);
-    out->configured = rt && rt->store_ready &&
-                      rt->store.record.provision.configured;
-    out->setup_open=rt && rt->setup_ap;
-    out->offline_setup_exited=rt && rt->store_ready && !out->configured &&
-        rt->store.record.setup_dismissed && !out->setup_open;
-    out->manual_clock_required=rt && rt->store_ready &&
-        ((out->configured && rt->store.record.provision.network_mode!=STORE_NETWORK_ONLINE) ||
-         out->offline_setup_exited) && !clock_sample(rt->boot_domain).utc_valid;
-    if(out->setup_open) {memcpy(out->setup_ssid,rt->setup_ssid,sizeof(out->setup_ssid));memcpy(out->setup_password,rt->setup_password,sizeof(out->setup_password));}
-    if (!out->configured || !rt->mesh_started) return;
-    out->mesh_active = katmed_mesh_radio_channel(&out->mesh_channel);
-    KatmedMeshCounts mesh_counts = {0};
-    katmed_mesh_counts(&mesh_counts);
-    out->mesh_current_count = mesh_counts.current;
-    out->mesh_history_count = mesh_counts.history;
-    out->mesh_quality = mesh_counts.quality;
-    out->mesh_current_valid = mesh_counts.current_valid;
-    out->mesh_history_complete = mesh_counts.history_complete;
-    esp_netif_t *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if(!context)return;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    out->configured=ui_owner_snapshot.configured;
+    out->setup_open=ui_owner_snapshot.setup_open;
+    out->offline_setup_exited=ui_owner_snapshot.valid && !out->configured &&
+        ui_owner_snapshot.setup_dismissed && !out->setup_open;
+    const bool mesh_started=ui_owner_snapshot.mesh_started;
+    out->mesh_active=ui_owner_snapshot.mesh_active;out->mesh_channel=ui_owner_snapshot.mesh_channel;
+    out->mesh_current_count=ui_owner_snapshot.mesh_counts.current;out->mesh_history_count=ui_owner_snapshot.mesh_counts.history;
+    out->mesh_quality=ui_owner_snapshot.mesh_counts.quality;out->mesh_current_valid=ui_owner_snapshot.mesh_counts.current_valid;
+    out->mesh_history_complete=ui_owner_snapshot.mesh_counts.history_complete;
+    if(out->setup_open){memcpy(out->setup_ssid,ui_owner_snapshot.setup_ssid,sizeof(out->setup_ssid));memcpy(out->setup_password,ui_owner_snapshot.setup_password,sizeof(out->setup_password));}
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    const bool mesh_network = out->configured && mesh_started;
+    if (!out->setup_open && !mesh_network) return;
     esp_netif_ip_info_t ip = {0};
-    wifi_ap_record_t access_point;
-    if (station && esp_netif_is_netif_up(station) &&
-        esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
-        esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr != 0 &&
-        esp_netif_is_netif_up(station) &&
-        esp_wifi_sta_get_ap_info(&access_point) == ESP_OK) {
-        out->connected = true;
-        snprintf(out->station_ip, sizeof(out->station_ip), IPSTR, IP2STR(&ip.ip));
-        if (ip.gw.addr != 0)
-            snprintf(out->gateway, sizeof(out->gateway), IPSTR, IP2STR(&ip.gw));
-    }
-    if (out->connected) {
-        esp_netif_dns_info_t dns = {0};
-        if (esp_netif_get_dns_info(station, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
-            dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0)
-            snprintf(out->dns_ip, sizeof(out->dns_ip), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
-        esp_ip4_addr_t server = {.addr = katmed_time_idf_sync_server_ipv4()};
-        if (server.addr != 0)
-            snprintf(out->sync_server_ip, sizeof(out->sync_server_ip), IPSTR, IP2STR(&server));
-        /* Suppress cached values if the station vanished during the snapshot. */
-        if (!esp_netif_is_netif_up(station) || esp_wifi_sta_get_ap_info(&access_point) != ESP_OK) {
-            out->connected = false;
-            out->station_ip[0] = out->gateway[0] = 0;
-            out->dns_ip[0] = out->sync_server_ip[0] = 0;
-        }
-    }
     wifi_mode_t mode;
     esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (esp_wifi_get_mode(&mode) == ESP_OK &&
@@ -1447,6 +1951,126 @@ static void network_status(void *context, UiNetworkStatus *out)
         esp_netif_is_netif_up(ap) && esp_netif_get_ip_info(ap, &ip) == ESP_OK &&
         ip.ip.addr != 0)
         snprintf(out->ap_ip, sizeof(out->ap_ip), IPSTR, IP2STR(&ip.ip));
+    if (out->setup_open) return;
+    esp_netif_t *station = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    wifi_ap_record_t access_point;
+    const uint32_t generation = katmed_mesh_sta_ip_generation();
+    if (station && esp_netif_is_netif_up(station) &&
+        esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
+        esp_netif_get_ip_info(station, &ip) == ESP_OK && ip.ip.addr != 0) {
+        uint8_t bssid[sizeof(access_point.bssid)];
+        memcpy(bssid, access_point.bssid, sizeof(bssid));
+        esp_netif_dns_info_t dns = {0};
+        const bool dns_valid = esp_netif_get_dns_info(station, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0;
+        esp_ip4_addr_t server = {.addr = katmed_time_idf_sync_server_ipv4(generation)};
+        /* Discard the snapshot even if a reconnect reused the AP and IP. */
+        esp_netif_ip_info_t current;
+        if (esp_netif_is_netif_up(station) &&
+            esp_netif_get_ip_info(station, &current) == ESP_OK &&
+            current.ip.addr == ip.ip.addr && current.gw.addr == ip.gw.addr &&
+            esp_wifi_sta_get_ap_info(&access_point) == ESP_OK &&
+            memcmp(bssid, access_point.bssid, sizeof(bssid)) == 0 &&
+            katmed_mesh_sta_ip_generation() == generation) {
+            out->connected = true;
+            snprintf(out->station_ip, sizeof(out->station_ip), IPSTR, IP2STR(&ip.ip));
+            if (ip.gw.addr != 0)
+                snprintf(out->gateway, sizeof(out->gateway), IPSTR, IP2STR(&ip.gw));
+            if (dns_valid)
+                snprintf(out->dns_ip, sizeof(out->dns_ip), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+            if (server.addr != 0)
+                snprintf(out->sync_server_ip, sizeof(out->sync_server_ip), IPSTR, IP2STR(&server));
+        }
+    }
+}
+
+typedef struct {
+    esp_netif_t *netif;
+    uint32_t address;
+    uint8_t bssid[6];
+} CertificateStation;
+
+/* The management proof uses the upstream STA in ordinary online operation.
+ * The Mesh SoftAP can be up at the same time. Its address is never nominated. */
+static bool certificate_station(const Runtime *runtime, CertificateStation *station)
+{
+    if (runtime->setup_ap || !runtime->mesh_started ||
+        !runtime->store.record.provision.configured ||
+        runtime->store.record.provision.network_mode != STORE_NETWORK_ONLINE)
+        return false;
+
+    wifi_mode_t mode;
+    if (esp_wifi_get_mode(&mode) != ESP_OK ||
+        (mode != WIFI_MODE_STA && mode != WIFI_MODE_APSTA))
+        return false;
+
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info = {0};
+    wifi_ap_record_t before, after;
+    if (!netif || !esp_netif_is_netif_up(netif) ||
+        esp_wifi_sta_get_ap_info(&before) != ESP_OK ||
+        esp_netif_get_ip_info(netif, &info) != ESP_OK || !info.ip.addr ||
+        !esp_netif_is_netif_up(netif) ||
+        esp_wifi_sta_get_ap_info(&after) != ESP_OK ||
+        memcmp(before.bssid, after.bssid, sizeof(before.bssid)) != 0)
+        return false;
+
+    station->netif = netif;
+    station->address = info.ip.addr;
+    memcpy(station->bssid, after.bssid, sizeof(station->bssid));
+    return true;
+}
+
+/* Run only on Main. The display copies public values only. */
+static void publish_certificate_status(const Runtime *runtime)
+{
+    UiCertificateStatus status = {.request = ui_certificate_status_request()};
+    if (status.request) status.sampled_tick = lv_tick_get();
+    KatmedWebBootstrapSnapshot snapshot;
+    if (status.request && runtime->store_ready && !runtime->store.uncertain &&
+        !runtime->reboot_required && !runtime->state.alarm_active &&
+        (!runtime->display_policy.initialized || runtime->display_policy.awake) &&
+        runtime->boot.device && katmed_web_bootstrap_snapshot(&snapshot)) {
+        CertificateStation station, repeated_station;
+        if (certificate_station(runtime, &station) &&
+            certificate_station(runtime, &repeated_station) &&
+            station.netif == repeated_station.netif &&
+            station.address == repeated_station.address &&
+            memcmp(station.bssid, repeated_station.bssid, sizeof(station.bssid)) == 0 &&
+            katmed_web_bootstrap_snapshot_matches(snapshot.generation, snapshot.origin_revision)) {
+            _Static_assert(sizeof(status.dns_san) == sizeof(snapshot.dns_san),
+                           "UI must accommodate the entire Web bootstrap DNS SAN");
+            _Static_assert(sizeof(status.origin) >= sizeof("https://") + sizeof(snapshot.authority) - 1,
+                           "UI must accommodate the entire configured HTTPS Origin");
+            status.generation = snapshot.generation;
+            status.origin_revision = snapshot.origin_revision;
+            status.device = runtime->boot.device;
+            status.interface = UI_CERTIFICATE_STA;
+            memcpy(status.sha256, snapshot.sha256, sizeof(status.sha256));
+            memcpy(status.dns_san, snapshot.dns_san, sizeof(status.dns_san));
+            if (snapshot.authority[0])
+                snprintf(status.origin, sizeof(status.origin), "https://%s", snapshot.authority);
+            const esp_ip4_addr_t ip = {.addr = station.address};
+            snprintf(status.ipv4, sizeof(status.ipv4), IPSTR, IP2STR(&ip));
+        }
+    }
+    if (!status.generation)
+        status = (UiCertificateStatus){.request = status.request,
+                                       .sampled_tick = status.sampled_tick};
+    DISPLAY_MB_LOCK(&display_mailbox);
+    ui_certificate_owner_snapshot = status;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+}
+
+static void certificate_status(void *context, UiCertificateStatus *out)
+{
+    (void)context;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    *out = ui_certificate_owner_snapshot;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    if (out->generation &&
+        !katmed_web_bootstrap_snapshot_matches(out->generation, out->origin_revision))
+        *out = (UiCertificateStatus){.request = out->request, .sampled_tick = out->sampled_tick};
 }
 
 static void web_wipe(void *buffer, size_t length)
@@ -1461,26 +2085,43 @@ static bool web_wifi_ready(Runtime *rt)
         store_get_status(&rt->store, NULL, NULL, NULL) == STORE_OK;
 }
 
-static bool web_language_get(void *context, uint8_t *out)
+static bool web_wifi_render_snapshot(void *context,
+                                     KatmedWebWifiRenderSnapshot *out)
 {
-    Runtime *rt=context;
-    if (!out || !web_wifi_ready(rt)) return false;
-    *out=katmed_i18n_available(rt->store.record.language) ?
-        rt->store.record.language : KATMED_LANG_EN;
-    return true;
+    if (!context || !out) return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool valid=wifi_render_active;
+    if (valid) *out=wifi_render_snapshot;
+    DISPLAY_MB_UNLOCK(&display_mailbox);
+    return valid;
 }
 
-static bool web_language_set(void *context, uint8_t language)
+/* These language callbacks never dereference Runtime/Store on HTTPD.
+ * Validation, transaction and snapshot execute on the app-loop owner. */
+static KatmedConfigStatus web_language_get(void *context, uint8_t *out)
 {
-    Runtime *rt=context;
-    if (!web_wifi_ready(rt) || !katmed_i18n_available(language)) return false;
-    const StoreResult result=store_set_language(&rt->store,language);
-    if (result!=STORE_OK && result!=STORE_DUPLICATE) return false;
-    katmed_i18n_select(language);
-    return true;
+    if (!context || !out) return KATMED_CONFIG_UNAVAILABLE;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_LANGUAGE_GET};
+    KatmedConfigResponse response={0};
+    const KatmedConfigStatus status=katmed_config_exchange(&request,&response,1500u);
+    if (status==KATMED_CONFIG_OK) *out=response.language;
+    return status;
 }
 
-static bool web_wifi_configured(void *context, bool *out)
+static KatmedConfigStatus web_language_set(void *context, uint8_t language,
+                                           uint8_t *committed)
+{
+    if (!context || !committed) return KATMED_CONFIG_UNAVAILABLE;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_LANGUAGE_SAVE,
+                                       .language=language};
+    KatmedConfigResponse response={0};
+    const KatmedConfigStatus status=katmed_config_exchange(&request,&response,1500u);
+    if (status==KATMED_CONFIG_OK) *committed=response.language;
+    return status;
+}
+
+_Static_assert(KATMED_CONFIG_WIFI_MAX==KATMED_STORE_WIFI_PROFILE_MAX,"WiFi bridge capacity must match Store");
+static bool owner_wifi_configured(void *context, bool *out)
 {
     Runtime *rt = context;
     if (!out || !web_wifi_ready(rt)) return false;
@@ -1488,7 +2129,7 @@ static bool web_wifi_configured(void *context, bool *out)
     return true;
 }
 
-static bool web_wifi_recovery_available(void *context, bool *out)
+static bool owner_wifi_recovery_available(void *context, bool *out)
 {
     Runtime *rt = context;
     if (!out) return false;
@@ -1496,14 +2137,14 @@ static bool web_wifi_recovery_available(void *context, bool *out)
     return true;
 }
 
-static bool web_wifi_profile_limit(void *context, size_t *out)
+static bool owner_wifi_profile_limit(void *context, size_t *out)
 {
     if (!out || !web_wifi_ready((Runtime *)context)) return false;
     *out = store_wifi_profile_limit();
     return true;
 }
 
-static bool web_wifi_list_profiles(void *context, KatmedWebWifiProfileView *out,
+static bool owner_wifi_list_profiles(void *context, KatmedWebWifiProfileView *out,
                                    size_t capacity, size_t *count)
 {
     Runtime *rt = context;
@@ -1528,7 +2169,7 @@ done:
     return ok;
 }
 
-static bool web_wifi_save_profiles(void *context,
+static bool owner_wifi_save_profiles(void *context,
                                    const KatmedWebWifiProfileUpdate *input,
                                    size_t count)
 {
@@ -1542,6 +2183,7 @@ static bool web_wifi_save_profiles(void *context,
         while (ssid_len < sizeof(input[i].ssid) && input[i].ssid[ssid_len]) ++ssid_len;
         while (password_len < sizeof(input[i].password) && input[i].password[password_len])
             ++password_len;
+        if(ssid_len>sizeof(updates[i].ssid) || password_len>sizeof(updates[i].password))goto done;
         updates[i].id = input[i].id;
         updates[i].priority = input[i].priority;
         updates[i].ssid_length = (uint8_t)ssid_len;
@@ -1562,17 +2204,152 @@ done:
     return ok;
 }
 
-static bool web_wifi_delete_profile(void *context, uint32_t id)
+static bool owner_wifi_delete_profile(void *context, uint32_t id)
 {
     Runtime *rt = context;
     return web_wifi_ready(rt) &&
         store_wifi_profile_delete_atomic(&rt->store, id) == STORE_OK;
 }
 
-static bool web_wifi_schedule_reconnect(void *context)
+static bool owner_wifi_schedule_reconnect(void *context)
 {
     Runtime *rt = context;
     return rt && rt->mesh_started && katmed_mesh_schedule_reconnect();
+}
+
+static void wifi_execute(Runtime *rt,const KatmedConfigRequest *request,KatmedConfigResponse *response)
+{
+    bool ok=false;
+    if(request->operation==KATMED_CONFIG_WIFI_STATUS){
+        size_t limit=store_wifi_profile_limit();
+        bool configured=false,recovery=false;
+        /* Recovery=false is a valid status even when Store is unavailable. */
+        ok=owner_wifi_recovery_available(rt,&recovery);
+        if(web_wifi_ready(rt))ok=owner_wifi_configured(rt,&configured) && owner_wifi_profile_limit(rt,&limit);
+        response->wifi.ready=web_wifi_ready(rt);response->wifi.configured=configured;response->wifi.recovery=recovery;response->wifi.limit=(uint8_t)limit;
+    }else if(request->operation==KATMED_CONFIG_WIFI_LIST){
+        KatmedWebWifiProfileView views[KATMED_CONFIG_WIFI_MAX]={0};size_t count=0;
+        ok=owner_wifi_list_profiles(rt,views,KATMED_CONFIG_WIFI_MAX,&count);
+        if(ok){
+            response->wifi.count=(uint8_t)count;
+            wifi_revision(rt,response->snapshot.revision);
+            for(size_t i=0;i<count;++i){
+                response->wifi.profiles[i]=(KatmedConfigWifiView){.id=views[i].id,.priority=views[i].priority,.secured=views[i].secured};
+                memcpy(response->wifi.profiles[i].ssid,views[i].ssid,sizeof(views[i].ssid));
+            }
+        }
+        web_wipe(views,sizeof(views));
+    }else if(request->operation==KATMED_CONFIG_WIFI_SAVE){
+        if (web_wifi_ready(rt)) {
+            char current[KATMED_WEB_WIFI_REVISION_SIZE];
+            wifi_revision(rt,current);
+            if (strcmp(current,request->revision)) {
+                response->status=KATMED_CONFIG_STALE;
+                return;
+            }
+        }
+        KatmedWebWifiProfileUpdate updates[KATMED_CONFIG_WIFI_MAX]={0};
+        if(request->wifi.count>KATMED_CONFIG_WIFI_MAX)return;
+        for(size_t i=0;i<request->wifi.count;++i){
+            updates[i]=(KatmedWebWifiProfileUpdate){.id=request->wifi.profiles[i].id,.priority=request->wifi.profiles[i].priority,.credential_action=(KatmedWebWifiCredentialAction)request->wifi.profiles[i].credential_action};
+            memcpy(updates[i].ssid,request->wifi.profiles[i].ssid,sizeof(updates[i].ssid));
+            memcpy(updates[i].password,request->wifi.profiles[i].password,sizeof(updates[i].password));
+        }
+        ok=owner_wifi_save_profiles(rt,updates,request->wifi.count);
+        web_wipe(updates,sizeof(updates));
+    }else if(request->operation==KATMED_CONFIG_WIFI_DELETE)ok=owner_wifi_delete_profile(rt,request->wifi.id);
+    else if(request->operation==KATMED_CONFIG_WIFI_RECONNECT)ok=owner_wifi_schedule_reconnect(rt);
+    response->status=ok ? KATMED_CONFIG_OK : rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_UNAVAILABLE;
+}
+
+/* HTTPD only copies POD through the existing single-owner bridge. */
+static bool web_wifi_status(void *context,KatmedConfigResponse *response,unsigned stage,
+                            KatmedWebWifiStatusDiagnostic *out_diagnostic)
+{
+    if(!context || !response)return false;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_STATUS};
+    KatmedConfigBridgeDiagnostic diagnostic=KATMED_CONFIG_BRIDGE_DIAG_RESPONSE;
+    KatmedConfigBridgeTrace trace={0};
+    const KatmedConfigStatus status=katmed_config_exchange_diagnostic(
+        &request,response,1500u,&diagnostic,&trace);
+    const bool valid=status==KATMED_CONFIG_OK;
+    if(out_diagnostic)*out_diagnostic=(KatmedWebWifiStatusDiagnostic){
+        .bridge=(int)status,.bridge_diag=(unsigned)diagnostic,
+        .ready_valid=valid,.ready=valid && response->wifi.ready,.available=true,
+        .trace=trace};
+    if(!valid || (stage!=2u && !response->wifi.ready))
+        ESP_LOGW("katmed_wifi","status_stage=%u bridge=%d bridge_diag=%u ready_valid=%u ready=%u",
+                 stage,(int)status,(unsigned)diagnostic,(unsigned)valid,
+                 (unsigned)(valid && response->wifi.ready));
+    return valid;
+}
+static bool web_wifi_configured(void *context,bool *out,KatmedWebWifiStatusDiagnostic *diagnostic)
+{
+    KatmedConfigResponse response={0};
+    if(!out || !web_wifi_status(context,&response,1u,diagnostic) || !response.wifi.ready)return false;
+    *out=response.wifi.configured;return true;
+}
+static bool web_wifi_recovery_available(void *context,bool *out,KatmedWebWifiStatusDiagnostic *diagnostic)
+{
+    KatmedConfigResponse response={0};
+    if(!out || !web_wifi_status(context,&response,2u,diagnostic))return false;
+    *out=response.wifi.recovery;return true;
+}
+static bool web_wifi_profile_limit(void *context,size_t *out,KatmedWebWifiStatusDiagnostic *diagnostic)
+{
+    KatmedConfigResponse response={0};
+    if(!out || !web_wifi_status(context,&response,3u,diagnostic) || !response.wifi.ready)return false;
+    *out=response.wifi.limit;return true;
+}
+static bool web_wifi_list_profiles(void *context,KatmedWebWifiProfileView *out,size_t capacity,size_t *count,
+                                   char revision[KATMED_WEB_WIFI_REVISION_SIZE])
+{
+    if(!context || !count || !revision || (!out && capacity))return false;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_LIST};
+    KatmedConfigResponse response={0};
+    if(katmed_config_exchange(&request,&response,1500u)!=KATMED_CONFIG_OK || response.wifi.count>capacity || response.wifi.count>KATMED_CONFIG_WIFI_MAX)return false;
+    for(size_t i=0;i<response.wifi.count;++i){
+        out[i]=(KatmedWebWifiProfileView){.id=response.wifi.profiles[i].id,.priority=response.wifi.profiles[i].priority,.secured=response.wifi.profiles[i].secured};
+        memcpy(out[i].ssid,response.wifi.profiles[i].ssid,sizeof(out[i].ssid));
+    }
+    memcpy(revision,response.snapshot.revision,KATMED_WEB_WIFI_REVISION_SIZE);
+    *count=response.wifi.count;return true;
+}
+static KatmedWebWifiSaveResult web_wifi_save_profiles(void *context,const KatmedWebWifiProfileUpdate *input,
+                                                      size_t count,const char *revision)
+{
+    if(!context || !revision || count>KATMED_CONFIG_WIFI_MAX || (count && !input) ||
+       strlen(revision)!=KATMED_WEB_WIFI_REVISION_SIZE-1) return KATMED_WEB_WIFI_SAVE_UNAVAILABLE;
+    KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_SAVE};
+    memcpy(request.revision,revision,KATMED_WEB_WIFI_REVISION_SIZE);
+    request.wifi.count=(uint8_t)count;
+    for(size_t i=0;i<count;++i){
+        if(input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_KEEP &&
+           input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_REPLACE &&
+           input[i].credential_action!=KATMED_WEB_WIFI_CREDENTIAL_OPEN){web_wipe(&request,sizeof(request));return KATMED_WEB_WIFI_SAVE_UNAVAILABLE;}
+        request.wifi.profiles[i]=(KatmedConfigWifiUpdate){.id=input[i].id,.priority=input[i].priority,.credential_action=(uint8_t)input[i].credential_action};
+        memcpy(request.wifi.profiles[i].ssid,input[i].ssid,sizeof(input[i].ssid));
+        memcpy(request.wifi.profiles[i].password,input[i].password,sizeof(input[i].password));
+    }
+    KatmedConfigResponse response={0};
+    const KatmedConfigStatus status=katmed_config_exchange(&request,&response,1500u);
+    web_wipe(&request,sizeof(request));
+    if (status==KATMED_CONFIG_STALE) return KATMED_WEB_WIFI_SAVE_STALE;
+    return status==KATMED_CONFIG_OK ? KATMED_WEB_WIFI_SAVE_OK : KATMED_WEB_WIFI_SAVE_UNAVAILABLE;
+}
+static bool web_wifi_delete_profile(void *context,uint32_t id)
+{
+    if(!context)return false;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_DELETE,.wifi.id=id};
+    KatmedConfigResponse response={0};
+    return katmed_config_exchange(&request,&response,1500u)==KATMED_CONFIG_OK;
+}
+static bool web_wifi_schedule_reconnect(void *context)
+{
+    if(!context)return false;
+    const KatmedConfigRequest request={.operation=KATMED_CONFIG_WIFI_RECONNECT};
+    KatmedConfigResponse response={0};
+    return katmed_config_exchange(&request,&response,1500u)==KATMED_CONFIG_OK;
 }
 
 static bool web_reset_offer(void *context)
@@ -1619,14 +2396,9 @@ static KatmedWebResetCancelResult web_reset_cancel(void *context)
         xSemaphoreGive(reset_mutex);
         return KATMED_WEB_RESET_CANCEL_UNAVAILABLE;
     }
-    if (!reset_cancel_locked(rt)) {
-        xSemaphoreGive(reset_mutex);
-        return KATMED_WEB_RESET_CANCEL_FAILED;
-    }
-    rt->reset_web_close_generation=rt->reset_generation;
-    rt->reset_web_close=true;
+    const bool cancelled=reset_cancel_and_queue_close_locked(rt);
     xSemaphoreGive(reset_mutex);
-    return KATMED_WEB_RESET_CANCELLED;
+    return cancelled ? KATMED_WEB_RESET_CANCELLED : KATMED_WEB_RESET_CANCEL_FAILED;
 }
 
 static bool reset_close_matches_locked(const Runtime *rt,uint64_t generation)
@@ -1646,6 +2418,31 @@ static void reset_web_offer_complete(Runtime *rt,uint64_t epoch,bool opened)
     }
 }
 
+static void reset_display_step(Runtime *rt,uint64_t now_ms)
+{
+    if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))!=pdTRUE) return;
+    /* A busy panel must not prolong the authority of the one-boot marker. */
+    if (reset_expired_locked(rt,now_ms))
+        (void)reset_cancel_and_queue_close_locked(rt);
+    const bool reset_offer=rt->reset_web_offer;
+    const uint64_t offer_epoch=rt->reset_web_offer_epoch;
+    const bool reset_close=rt->reset_web_close;
+    xSemaphoreGive(reset_mutex);
+    if (!reset_offer && !reset_close) return;
+    if (!lvgl_port_lock(100)) return;
+
+    /* A cancelled tile stays queued until both owners allow the close. */
+    if (reset_close && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
+        const bool current=rt->reset_web_close &&
+            reset_close_matches_locked(rt,rt->reset_web_close_generation);
+        rt->reset_web_close=false;
+        if (current) ui_reset_close_remote();
+        xSemaphoreGive(reset_mutex);
+    }
+    if (reset_offer) reset_web_offer_complete(rt,offer_epoch,ui_reset_offer_from_web());
+    lvgl_port_unlock();
+}
+
 static bool web_device_info(void *context, KatmedWebDeviceInfo *out)
 {
     Runtime *rt = context;
@@ -1660,69 +2457,54 @@ static bool web_device_info(void *context, KatmedWebDeviceInfo *out)
 static bool group_connected(void *context)
 {
     Runtime *rt = (Runtime *)context;
-    return rt != NULL && rt->mesh_started && katmed_mesh_connected();
+    if(!rt)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);const bool connected=ui_owner_snapshot.connected;DISPLAY_MB_UNLOCK(&display_mailbox);
+    return connected;
 }
 
 static bool historical_confirmation(void *context, ClockSample *historical)
 {
-    Runtime *rt = (Runtime *)context;
-    StoreRecovery recovery;
-    if (rt == NULL || historical == NULL ||
-        store_get_recovery(&rt->store, &recovery) != STORE_OK ||
-        !recovery.has_last_confirmation) return false;
-    *historical = recovery.last_confirmation;
-    return true;
+    if(!context || !historical)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool ok=ui_owner_snapshot.valid && ui_owner_snapshot.has_confirmation;
+    if(ok)*historical=ui_owner_snapshot.confirmation;
+    DISPLAY_MB_UNLOCK(&display_mailbox);return ok;
 }
-
 static uint8_t pending_confirmations(void *context)
 {
-    Runtime *rt = (Runtime *)context;
-    uint8_t pending = 0;
-    if (rt != NULL) (void)store_get_status(&rt->store, NULL, &pending, NULL);
-    return pending;
+    if(!context)return 0;
+    DISPLAY_MB_LOCK(&display_mailbox);const uint8_t n=ui_owner_snapshot.pending;DISPLAY_MB_UNLOCK(&display_mailbox);return n;
 }
-
 static bool storage_ready(void *context)
 {
-    Runtime *rt = (Runtime *)context;
-    return rt != NULL && store_get_status(&rt->store, NULL, NULL, NULL) == STORE_OK;
+    if(!context)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);const bool ready=ui_owner_snapshot.ready;DISPLAY_MB_UNLOCK(&display_mailbox);return ready;
 }
-
-static bool read_ui_model(void *context, AppState *state, LocalSettings *local,
-                          ClockSample *clock)
+static bool read_ui_model(void *context, AppState *state, LocalSettings *local, ClockSample *clock)
 {
-    Runtime *rt = context;
-    if (!rt || !state || !local || !clock) return false;
-    *state = rt->state;
-    *local = rt->local;
-    *clock = clock_sample(rt->boot_domain);
-    return true;
+    if(!context || !state || !local || !clock)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool ok=ui_owner_snapshot.valid;
+    if(ok){*state=ui_owner_snapshot.state;*local=ui_owner_snapshot.local;*clock=ui_owner_snapshot.clock;}
+    DISPLAY_MB_UNLOCK(&display_mailbox);return ok;
 }
-
 static bool durable_divergence(void *context)
 {
-    Runtime *rt = (Runtime *)context;
-    return rt != NULL && store_durable_divergent(&rt->store);
+    if(!context)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);const bool value=ui_owner_snapshot.divergent;DISPLAY_MB_UNLOCK(&display_mailbox);return value;
 }
-
 static uint8_t conflict_count(void *context)
 {
-    Runtime *rt = (Runtime *)context;
-    uint8_t count = 0;
-    if (rt != NULL) (void)store_conflict_count(&rt->store, &count);
-    return count;
+    if(!context)return 0;
+    DISPLAY_MB_LOCK(&display_mailbox);const uint8_t n=ui_owner_snapshot.conflicts;DISPLAY_MB_UNLOCK(&display_mailbox);return n;
 }
-
 static bool conflict_at(void *context, size_t index, UiConflict *out)
 {
-    Runtime *rt = (Runtime *)context;
-    StorePendingConfirm entry;
-    if (rt == NULL || out == NULL ||
-        store_conflict_at(&rt->store, index, &entry) != STORE_OK) return false;
-    out->id = entry.id;
-    out->round = entry.round;
-    out->occurred_at = entry.occurred_at;
-    return true;
+    if(!context || !out)return false;
+    DISPLAY_MB_LOCK(&display_mailbox);
+    const bool ok=index<ui_owner_snapshot.conflicts;
+    if(ok)*out=ui_owner_snapshot.conflict[index];
+    DISPLAY_MB_UNLOCK(&display_mailbox);return ok;
 }
 
 static void stop_group_for_reboot(Runtime *rt, const ClockSample *now,
@@ -1730,7 +2512,7 @@ static void stop_group_for_reboot(Runtime *rt, const ClockSample *now,
 {
     katmed_mesh_stop();
     rt->mesh_started = false;
-    (void)katmed_time_idf_set_root(&rt->time, false, false, NULL, 0);
+    (void)katmed_time_idf_set_root(&rt->time, false, 0, NULL, 0);
     katmed_time_set_link(&rt->time, false);
     rt->utc_source = 0;
     rt->shared_pending = false;
@@ -1782,6 +2564,50 @@ static void witness_catalog(const uint8_t bytes[KATMED_CATALOG_BYTES], char text
     text[64] = '\0';
 }
 
+#if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
+static uint32_t c3_probe_status_word(void)
+{
+    lvgl_c3_alarm_probe_result_t probe;
+    if (!lvgl_port_c3_alarm_probe_snapshot(&probe) ||
+        (unsigned)probe.state > LVGL_C3_ALARM_PROBE_UNKNOWN ||
+        (unsigned)probe.pixel_class > LVGL_C3_ALARM_PIXEL_OUTSIDE_FILL_HULL ||
+        (probe.phase_valid && probe.phase_permyriad > 10000u)) {
+        return UINT32_MAX; /* The formatter rejects an invalid snapshot. */
+    }
+    return (probe.phase_valid ? (uint32_t)probe.phase_permyriad : 0u) |
+           ((uint32_t)probe.state << 14) |
+           ((probe.sample_valid ? (uint32_t)probe.pixel_class : 0u) << 17) |
+           ((uint32_t)probe.phase_valid << 19) |
+           ((uint32_t)probe.sample_valid << 20) |
+           ((uint32_t)probe.completion_valid << 21);
+}
+
+static void log_c3_probe_frames(void)
+{
+    static bool reported[LVGL_C3_ALARM_PROBE_COLOR_COUNT];
+    for (unsigned color = 0; color < LVGL_C3_ALARM_PROBE_COLOR_COUNT; ++color) {
+        lvgl_c3_alarm_probe_record_t record;
+        if (reported[color] || !lvgl_port_c3_alarm_probe_snapshot_v2(color, &record) ||
+            (record.result.state != LVGL_C3_ALARM_PROBE_COMPLETED &&
+             record.result.state != LVGL_C3_ALARM_PROBE_UNKNOWN)) {
+            continue;
+        }
+        const lvgl_c3_alarm_probe_frame_t *frame = &record.frame;
+        const lvgl_c3_alarm_probe_result_t *probe = &record.result;
+        ESP_LOGI("katmed_alarm", "c3_spi_probe_v2 color=%s boot=%" PRIu64
+                 " frame_ms=%" PRIu64 " utc_valid=%u utc_ms=%" PRId64
+                 " state=%u phase_valid=%u phase=%u sample_valid=%u pixel_class=%u completion=%u",
+                 frame->color == LVGL_C3_ALARM_PROBE_RED ? "red" : "yellow",
+                 frame->boot_domain, frame->monotonic_ms, (unsigned)frame->utc_valid,
+                 frame->utc_ms, (unsigned)probe->state, (unsigned)probe->phase_valid,
+                 (unsigned)(probe->phase_valid ? probe->phase_permyriad : 0u),
+                 (unsigned)probe->sample_valid, (unsigned)probe->pixel_class,
+                 (unsigned)probe->completion_valid);
+        reported[color] = true;
+    }
+}
+#endif
+
 static void process_usb(Runtime *rt, const ClockSample *now)
 {
     static const uint8_t build_wifi_ssid[] = KATMED_WIFI_DEFAULT_SSID;
@@ -1809,6 +2635,10 @@ static void process_usb(Runtime *rt, const ClockSample *now)
             .device = rt->boot.device,
             .clock_quality = now->quality,
         };
+#if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
+        status.c3_probe_present = true;
+        status.c3_probe_word = c3_probe_status_word();
+#endif
         memcpy(status.catalog_id, katmed_images_catalog_sha256(),
                sizeof(status.catalog_id));
         char reply[KATMED_STORE_USB_REPLY_MAX] = {0};
@@ -1947,62 +2777,82 @@ static bool same_alarm_round(AlarmRoundId a, AlarmRoundId b)
 
 static void display_touch_sample(const AppState *state,const BoardTouch *touch,bool valid)
 {
+    /* A failed backlight change must not let a contact begun in the dark
+     * reach the UI, even if the light recovers before the finger lifts. */
+    const bool lit=runtime.backlight_applied &&
+        touch->monotonic_ms>=runtime.backlight_visible_since_ms;
+    if(!lit && valid && touch->down)runtime.display_policy.consume_contact=true;
     const bool allow=katmed_display_touch(&runtime.display_policy,valid,touch->down,
                                           state && state->alarm_active,touch->monotonic_ms);
-    if(allow || !valid || (valid && !touch->down && runtime.display_policy.awake &&
-                           !runtime.display_policy.consume_contact))
+    if(!valid || (lit && (allow || (!touch->down && runtime.display_policy.awake &&
+                                   !runtime.display_policy.consume_contact))))
         ui_touch_sample(touch->down,touch->x,touch->y,valid,touch->monotonic_ms);
     else ui_touch_sample(false,0,0,false,touch->monotonic_ms);
 }
 
-static bool render_ui(const AppState *state, const LocalSettings *local,
-                      const ClockSample *clock, const BoardTouch *touch,
-                      bool touch_valid, bool render_due)
+static void render_trace_observer(void *context, KatmedRenderInnerPhase phase,
+                                  bool begin, uint8_t outcome)
 {
-    /* A missed sample can hide either an I/O error or a swipe excursion.
-     * The next successful lock must cancel the whole contact before it may
-     * process another sample, including a valid-looking release. */
-    static bool contact_interrupted;
+    (void)context;
+    katmed_config_render_inner(phase,begin,outcome);
+}
+
+static void deliver_display_results(void)
+{
+    uint64_t emergency_observed,emergency_failed;
+    display_mb_emergency_results(&display_mailbox,&emergency_observed,&emergency_failed);
+    const UiRequest emergency={.kind=UI_REQUEST_EMERGENCY};
+    /* One feedback per same-result batch; every press remains counted in RAM.
+     * These completions never consume or overwrite the ordinary result. */
+    if(emergency_observed)ui_deferred_result(&emergency,UI_SUBMIT_OBSERVED);
+    if(emergency_failed)ui_deferred_result(&emergency,UI_SUBMIT_UNAVAILABLE);
+    UiRequest completed_request;UiSubmitResult completed_result;
+    if(display_mb_result(&display_mailbox,&completed_request,&completed_result))
+        ui_deferred_result(&completed_request,completed_result);
+    /* Deliver the initial PENDING_SHARED completion before its final result,
+     * even if a previous render could not acquire the LVGL lock. */
+    if(runtime.shared_feedback){
+        if(runtime.shared_feedback==-2)ui_shared_timeout();
+        else ui_shared_result(runtime.shared_feedback>0);
+        runtime.shared_feedback=0;
+    }
+}
+
+static bool project_alarm_for_input(const AppState *state, const LocalSettings *local,
+                                    const ClockSample *clock, bool ui_awake)
+{
     static bool projected_state_available;
     static bool projected_alarm_active;
     static Orientation projected_orientation;
     static AlarmRoundId projected_round;
-    if (!lvgl_port_lock(100)) {
-#if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
-        if (!board_touch_sampler_running()) contact_interrupted = true;
-#else
-        contact_interrupted = true;
-#endif
-        return false;
-    }
-#ifdef ESP_PLATFORM
-    if (runtime.mesh_started)
-        katmed_mesh_interaction_status(&interaction_snapshot, clock->monotonic_ms);
-#endif
-    UiRequest completed_request;UiSubmitResult completed_result;
-    if(display_mb_result(&display_mailbox,&completed_request,&completed_result))
-        ui_deferred_result(&completed_request,completed_result);
-    ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
-    if (contact_interrupted) {
-        ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
-        contact_interrupted = false;
-    }
+    /* ui_render skips dark frames. Re-project the current state on wake,
+     * even if the previous dark tick saw the same alarm or orientation. */
+    if (!ui_awake) projected_state_available = false;
     /* A new alarm or round must reach the UI before a release is evaluated.
      * This holds even on the 25 ms tick between scheduled redraws. */
-    const bool alarm_changed = state != NULL && local != NULL &&
+    const bool alarm_changed = ui_awake && state != NULL && local != NULL &&
         (!projected_state_available || projected_orientation!=local->orientation ||
         projected_alarm_active != state->alarm_active ||
         (state->alarm_active && !same_alarm_round(projected_round, state->round)));
     if (alarm_changed) {
+        katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,true,0);
         ui_render(state, local, ui_current_view(), clock);
+        katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,false,0);
         projected_orientation=local->orientation;
         projected_alarm_active = state->alarm_active;
         projected_round = state->round;
         projected_state_available = true;
     }
+    return alarm_changed;
+}
+
+static bool process_display_samples(const AppState *state, const ClockSample *clock,
+                                    const BoardTouch *touch, bool touch_valid)
+{
+    bool input_processed = touch != NULL;
     if (touch != NULL) {
         display_touch_sample(state,touch,touch_valid);
-        ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
+        ui_set_display_awake(display_ui_awake(&runtime));
     }
 #if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
     if (board_touch_sampler_running()) {
@@ -2017,16 +2867,71 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
                 round_floor = state->deadline.effective_monotonic_ms;
         }
         while (board_touch_sampler_take(&queued, &result)) {
+            input_processed = true;
             const bool valid=result==BOARD_OK && queued.monotonic_ms>=round_floor;
             display_touch_sample(state,&queued,valid);
         }
-        ui_set_display_awake(!runtime.display_policy.initialized || runtime.display_policy.awake);
+        ui_set_display_awake(display_ui_awake(&runtime));
     }
+#else
+    (void)clock;
 #endif
-    if (render_due && state != NULL && local != NULL)
+    return input_processed;
+}
+
+static bool render_ui_with_pairing(const AppState *state, const LocalSettings *local,
+                                   const ClockSample *clock, const BoardTouch *touch,
+                                   bool touch_valid, bool render_due, const char *pairing_code)
+{
+    /* A missed sample can hide either an I/O error or a swipe excursion.
+     * The next successful lock must cancel the whole contact before it may
+     * process another sample, including a valid-looking release. */
+    static bool contact_interrupted;
+    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,true,0);
+    const bool lvgl_locked=lvgl_port_lock(100);
+    katmed_config_render_inner(KATMED_RENDER_INNER_LVGL_LOCK,false,
+                               (uint8_t)lvgl_locked);
+    if (!lvgl_locked) {
+#if defined(ESP_PLATFORM) || defined(KATMED_HOST_TOUCH_SAMPLER)
+        if (!board_touch_sampler_running()) contact_interrupted = true;
+#else
+        contact_interrupted = true;
+#endif
+        return false;
+    }
+    if (pairing_code) {
+        if (pairing_code[0]) ui_set_pairing_code(pairing_code);
+        else ui_clear_pairing_code();
+    }
+#ifdef ESP_PLATFORM
+    if (runtime.mesh_started)
+        katmed_mesh_interaction_status(&interaction_snapshot, clock->monotonic_ms);
+#endif
+    deliver_display_results();
+    const bool ui_awake = display_ui_awake(&runtime);
+    ui_set_display_awake(ui_awake);
+    if (contact_interrupted) {
+        ui_touch_sample(false, 0, 0, false, clock->monotonic_ms);
+        contact_interrupted = false;
+    }
+    const bool alarm_changed=project_alarm_for_input(state,local,clock,ui_awake);
+    const bool input_processed=process_display_samples(state,clock,touch,touch_valid);
+    /* Without intervening input, the alarm projection already supplied this frame. */
+    if (render_due && display_ui_awake(&runtime) && state != NULL && local != NULL &&
+        (!alarm_changed || input_processed)) {
+        katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,true,0);
         ui_render(state, local, ui_current_view(), clock);
+        katmed_config_render_inner(KATMED_RENDER_INNER_UI_RENDER,false,0);
+    }
     lvgl_port_unlock();
     return true;
+}
+
+static inline bool render_ui(const AppState *state, const LocalSettings *local,
+                             const ClockSample *clock, const BoardTouch *touch,
+                             bool touch_valid, bool render_due)
+{
+    return render_ui_with_pairing(state,local,clock,touch,touch_valid,render_due,NULL);
 }
 #endif
 
@@ -2185,7 +3090,7 @@ static bool start_runtime_network(Runtime *rt)
         rt->mesh_started=result==MESH_ACCEPTED || result==MESH_PENDING;
         if (!rt->mesh_started) ESP_LOGE("katmed","group service unavailable: %d",result);
     }
-    const bool management=setup_needed ||
+    const bool management=setup_needed ? rt->setup_ap :
         (configured && rt->store.record.provision.network_mode==STORE_NETWORK_ONLINE);
     katmed_web_set_enabled(management);
     return management;
@@ -2235,6 +3140,11 @@ void app_main(void)
     runtime.reset_warning_ready=katmed_reset_warning_after_boot(
         runtime.reset_warning_ready,reset_reason_allows_warning(reset_reason));
 
+    if (!resume_reset_at_startup()) {
+        ESP_LOGE(tag,"reset journal unavailable; normal startup is held");
+        return;
+    }
+
     if (!boot_identity(&runtime.boot)) {
         ESP_LOGE(tag, "read-only device identity unavailable");
         return;
@@ -2268,10 +3178,6 @@ void app_main(void)
         return;
     }
 #endif
-    if (!resume_reset_at_startup()) {
-        ESP_LOGE(tag,"reset journal unavailable; normal startup is held");
-        return;
-    }
     /* Import replay, reset replay and mount cleanup have completed. No Store,
      * Mesh, Web, image upload or ACME service has started. Close this one-shot
      * window before opening the live Store backend. */
@@ -2283,7 +3189,7 @@ void app_main(void)
     katmed_source_snapshot_boot_window_close();
     startup_heap_sample("after_images_reset");
     SharedSettings settings = app_default_settings();
-    const uint32_t image_count = image_status == KATMED_IMAGE_OK ? katmed_images_count() : 0;
+    const uint32_t image_count = image_status == KATMED_IMAGE_OK ? katmed_images_builtin_count() : 0;
     runtime.local = (LocalSettings){
         .orientation = ORIENTATION_0,
         .clock_style = DIGITAL_LARGE,
@@ -2294,7 +3200,8 @@ void app_main(void)
     const StoreResult backend_result = store_idf_open_backend(&runtime.nvs, &backend);
     StoreResult open_result = backend_result;
     if (backend_result == STORE_OK) {
-        open_result = store_open(&runtime.store, backend, runtime.boot.device,
+        open_result = store_open_with_offline(&runtime.store, backend,
+            store_idf_offline_backend(&runtime.nvs), runtime.boot.device,
             katmed_images_catalog_sha256(), image_count, &recovery);
         if (open_result == STORE_OK) {
             runtime.store_ready = true;
@@ -2317,8 +3224,11 @@ void app_main(void)
     if (setup_exit_after_physical_boot(&runtime.store,runtime.store_ready,
                                        runtime.reset_warning_ready,reset_reason)!=STORE_OK)
         ESP_LOGE(tag,"manual setup exit could not be stored; setup remains active");
+    const NamesBackend names_backend=names_idf_backend(&runtime.names_nvs,&runtime.nvs);
+    runtime.store.external_group_state=names_idf_group_state;
+    runtime.store.external_group_state_context=&runtime.names_nvs;
     const NamesResult names_result=katmed_mesh_names_backend(
-        names_idf_backend(&runtime.names_nvs,&runtime.nvs),runtime.boot.device,
+        names_backend,runtime.boot.device,
         runtime.store.record.provision.configured?runtime.store.record.provision.group:
                                                   runtime.store.record.bound_group);
     if(names_result!=NAMES_OK&&names_result!=NAMES_BUSY)ESP_LOGE(tag,"durable Mesh names unavailable: %d",names_result);
@@ -2334,16 +3244,9 @@ void app_main(void)
         board_deinit();
         return;
     }
-    runtime.state.divergent = store_durable_divergent(&runtime.store);
+    runtime.state.divergent = !runtime.store.offline_active && store_durable_divergent(&runtime.store);
     startup_heap_sample("after_store_app");
-    if(esp_reset_reason()==ESP_RST_POWERON) manual_clock_marker=0;
-    else if(manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.store_ready && runtime.store.record.provision.network_mode!=STORE_NETWORK_ONLINE) {
-        struct timeval wall;
-        if(gettimeofday(&wall,NULL)==0 && katmed_time_accept_utc(&runtime.time,monotonic_ms(),(int64_t)wall.tv_sec*1000+wall.tv_usec/1000,CLOCK_HOLDOVER)) {
-            ClockSample manual=clock_sample(runtime.boot_domain);
-            if(apply_time_sample(&runtime,&manual)) runtime.utc_source=3;
-        }
-    }
+    restore_manual_clock_after_boot(&runtime,esp_reset_reason());
     if (board_set_orientation(runtime.local.orientation) != BOARD_OK) {
         ESP_LOGE(tag, "initial orientation failed");
         names_idf_close(&runtime.names_nvs);
@@ -2367,6 +3270,10 @@ void app_main(void)
         .display_settings=display_settings,
         .brightness_preview=brightness_preview,
         .night_copy_status=night_copy_status,
+        .render_trace=render_trace_observer,
+#ifdef ESP_PLATFORM
+        .display_image=display_image,
+#endif
         .orientation_auto_available = orientation_auto_supported(),
         .orientation_automatic = orientation_automatic,
         .submit = submit_ui_dispatch,
@@ -2375,6 +3282,8 @@ void app_main(void)
         .interaction_status = interaction_status,
         .connected = group_connected,
         .network_status = network_status,
+        .manual_clock_required = manual_clock_prompt_required,
+        .certificate_status = certificate_status,
         .last_confirmation = historical_confirmation,
         .pending_count = pending_confirmations,
         .storage_ready = storage_ready,
@@ -2418,6 +3327,7 @@ void app_main(void)
     if (!katmed_config_bridge_start())
         ESP_LOGE(tag,"web configuration bridge unavailable");
     else {
+        katmed_images_set_render_trace(render_trace_observer,NULL);
         startup_heap_sample("after_config_bridge");
         const KatmedWebServices web_services = {
             .context = &runtime,
@@ -2430,6 +3340,7 @@ void app_main(void)
                 .recovery_available = web_wifi_recovery_available,
                 .profile_limit = web_wifi_profile_limit,
                 .list_profiles = web_wifi_list_profiles,
+                .render_snapshot = web_wifi_render_snapshot,
                 .save_profiles_atomic = web_wifi_save_profiles,
                 .delete_profile_atomic = web_wifi_delete_profile,
                 .schedule_reconnect = web_wifi_schedule_reconnect,
@@ -2440,8 +3351,12 @@ void app_main(void)
                 .cancel_on_display = web_reset_cancel,
             },
         };
-        if (management && !katmed_web_start(&web_services))
-            ESP_LOGE(tag, "HTTPS configuration listener unavailable");
+        if (management) {
+            const esp_err_t error = katmed_web_start(&web_services);
+            if (error != ESP_OK)
+                ESP_LOGE(tag, "HTTPS configuration listener unavailable err=%s (0x%x)",
+                         esp_err_to_name(error), (unsigned)error);
+        }
     }
 
     uint64_t last_render_ms = now.monotonic_ms;
@@ -2461,8 +3376,11 @@ void app_main(void)
         .restart = boot_restart_now,
     };
     for (;;) {
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_SLEEP);
         vTaskDelay(pdMS_TO_TICKS(25));
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_PRE_POLL);
         if (reset_runtime_step(&runtime,monotonic_ms())) {
+            katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_SLEEP);
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
@@ -2475,101 +3393,66 @@ void app_main(void)
         if (runtime.mesh_started && !runtime.reboot_required)
             katmed_mesh_poll(&now);
         display_ui_poll(&runtime);
-        const bool root_ip = runtime.mesh_started && katmed_mesh_root_has_ip();
+        const uint32_t root_ip_generation = runtime.mesh_started ?
+            katmed_mesh_root_ip_generation() : 0;
+        const bool root_ip = root_ip_generation != 0;
 #if KATMED_ACME_RESOURCE_PROBE
         if (root_ip && !acme_probe_launched)
             acme_probe_launched = katmed_acme_resource_probe_launch();
         katmed_acme_resource_probe_observe();
 #endif
         katmed_time_set_link(&runtime.time, root_ip ||
-                             (runtime.mesh_started && katmed_mesh_connected() &&
+                             (runtime.mesh_started && katmed_mesh_peer_recent() &&
                               !katmed_mesh_is_coordinator()));
-        if (runtime.store_ready && runtime.store.record.provision.configured &&
-            !runtime.reboot_required) {
-            const StoreProvision *provision = &runtime.store.record.provision;
-            const esp_err_t time_result = katmed_time_idf_set_root(&runtime.time,
-                runtime.mesh_started && katmed_mesh_is_coordinator(), root_ip,
-                provision->time_source, provision->time_source_length);
-            if (time_result == ESP_OK) {
-                const KatmedTime previous = runtime.time;
-                ClockSample new_sync;
-                if (katmed_time_idf_poll(&runtime.time, &new_sync)) {
-                    if (!apply_time_sample(&runtime, &new_sync))
-                        runtime.time = previous;
-                    else {runtime.utc_source=1;manual_clock_marker=0;}
-                }
-            }
-        }
+        poll_root_time(&runtime, root_ip_generation);
         now = clock_sample(runtime.boot_domain);
         tick_runtime(&runtime, &now);
         display_policy_step(&runtime,&now);
-        poll_auto_orientation(&runtime);
+        poll_display_orientation(&runtime);
         process_usb(&runtime, &now);
         now = clock_sample(runtime.boot_domain);
         restore_manual_if_ready(&runtime,&now);
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_POLL);
         katmed_config_poll(config_execute,&runtime);
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_WEB);
         katmed_web_poll(now.monotonic_ms);
-        bool reset_offer=false, reset_close=false, reset_expired=false;
-        uint64_t reset_close_generation=0, reset_expired_generation=0;
-        uint64_t reset_offer_epoch=0;
-        if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-            reset_offer=runtime.reset_web_offer;
-            reset_offer_epoch=runtime.reset_web_offer_epoch;
-            reset_close=runtime.reset_web_close;
-            reset_close_generation=runtime.reset_web_close_generation;
-            reset_expired=runtime.reset_prepared &&
-                now.monotonic_ms-runtime.reset_prepared_at_ms>90000u;
-            reset_expired_generation=runtime.reset_generation;
-            runtime.reset_web_close=false;
-            xSemaphoreGive(reset_mutex);
-        }
-        if (reset_offer || reset_close || reset_expired) {
-            if (lvgl_port_lock(100)) {
-                if (reset_close) {
-                    if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                        const bool current=reset_close_matches_locked(&runtime,
-                            reset_close_generation);
-                        if (current) ui_reset_close_remote();
-                        xSemaphoreGive(reset_mutex);
-                    }
-                }
-                if (reset_expired && xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                    const bool current=runtime.reset_generation==reset_expired_generation &&
-                        runtime.reset_prepared;
-                    const bool cancelled=current && reset_cancel_locked(&runtime);
-                    xSemaphoreGive(reset_mutex);
-                    if (cancelled)
-                        ui_reset_close_remote();
-                }
-                if (reset_offer) {
-                    reset_web_offer_complete(&runtime,reset_offer_epoch,
-                        ui_reset_offer_from_web());
-                }
-                lvgl_port_unlock();
-            } else if (xSemaphoreTake(reset_mutex,pdMS_TO_TICKS(100))==pdTRUE) {
-                runtime.reset_web_close |= reset_close;
-                xSemaphoreGive(reset_mutex);
-            }
-        }
-        char pairing_code[7] = {0};
-        bool pairing_visible = katmed_web_pairing_code(pairing_code);
-        if (lvgl_port_lock(10)) {
-            if (pairing_visible) ui_set_pairing_code(pairing_code);
-            else ui_clear_pairing_code();
-            lvgl_port_unlock();
-        }
-        memset(pairing_code, 0, sizeof(pairing_code));
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
+        reset_display_step(&runtime,now.monotonic_ms);
         if (runtime.mesh_started && !runtime.reboot_required)
             interaction_drain(now.monotonic_ms);
         const bool render_due = now.monotonic_ms - last_render_ms >= 50;
-        if (runtime.shared_feedback != 0 && lvgl_port_lock(100)) {
-            if (runtime.shared_feedback==-2) ui_shared_timeout();
-            else ui_shared_result(runtime.shared_feedback > 0);
-            runtime.shared_feedback = 0;
-            lvgl_port_unlock();
+        publish_certificate_status(&runtime);
+        publish_render_owner(&runtime);
+        char pairing_code[7] = {0};
+        if (!katmed_web_pairing_code(pairing_code)) pairing_code[0] = '\0';
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_RENDER_CALL);
+        const bool rendered=render_ui_with_pairing(&runtime.state, &runtime.local, &now, NULL,
+                                                   false, render_due, pairing_code);
+        memset(pairing_code, 0, sizeof(pairing_code));
+#if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
+        static bool c3_alarm_probe_reported;
+        lvgl_c3_alarm_probe_result_t c3_alarm_probe;
+        if (!c3_alarm_probe_reported &&
+            lvgl_port_c3_alarm_probe_snapshot(&c3_alarm_probe) &&
+            (c3_alarm_probe.state == LVGL_C3_ALARM_PROBE_COMPLETED ||
+             c3_alarm_probe.state == LVGL_C3_ALARM_PROBE_UNKNOWN)) {
+            ESP_LOGI("katmed_alarm", "c3_spi_probe state=%u phase_valid=%u"
+                     " phase=%u sample_valid=%u pixel_class=%u completion=%u"
+                     " logical_x=5 logical_y=90",
+                     (unsigned)c3_alarm_probe.state,
+                     (unsigned)c3_alarm_probe.phase_valid,
+                     (unsigned)(c3_alarm_probe.phase_valid ?
+                                c3_alarm_probe.phase_permyriad : 0u),
+                     (unsigned)c3_alarm_probe.sample_valid,
+                     (unsigned)c3_alarm_probe.pixel_class,
+                     (unsigned)c3_alarm_probe.completion_valid);
+            c3_alarm_probe_reported = true;
         }
-        if (render_ui(&runtime.state, &runtime.local, &now, NULL,
-                      false, render_due) && render_due) {
+        log_c3_probe_frames();
+#endif
+        katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
+        finish_render_owner();
+        if (rendered && render_due) {
             last_render_ms = now.monotonic_ms;
         }
         if (katmed_runtime_metrics_due(&metrics_gate, now.monotonic_ms)) {
@@ -2603,7 +3486,7 @@ void app_main(void)
                     health.mesh_ip_lost=mesh_diag.ip_lost_transitions;
                     health.mesh_session_up=mesh_diag.authenticated_session_up;
                     health.mesh_session_down=mesh_diag.authenticated_session_down;
-                    health.mesh_connected=katmed_mesh_connected();
+                    health.mesh_connected=mesh_diag.authenticated_session_present;
                     health.mesh_root=katmed_mesh_is_coordinator();
                     health.mesh_root_ip=katmed_mesh_root_has_ip();
                 }
@@ -2649,6 +3532,7 @@ void app_main(void)
                     dhcp_diag.resource_dma_free,dhcp_diag.resource_dma_largest,
                     dhcp_diag.resource_result);
 #endif
+                katmed_runtime_c3_touch_log(&metrics,sequence,runtime.boot_domain);
                 katmed_runtime_evidence_log(&state,&health);
             }
         }

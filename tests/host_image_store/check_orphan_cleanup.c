@@ -25,7 +25,7 @@ static bool exists(const char *path)
 
 int main(void)
 {
-    char root[] = "/tmp/katmed-image-cleanup-XXXXXX";
+    char root[] = "katmed-image-cleanup-XXXXXX";
     assert(mkdtemp(root));
     char orphan[256], image[256], unrelated[256], link_path[256], target[256];
     assert(snprintf(orphan, sizeof(orphan), "%s/.upload-0123abcd.tmp", root) > 0);
@@ -44,7 +44,7 @@ int main(void)
     assert(katmed_image_store_cleanup_orphan_uploads(root)); /* Idempotent. */
 
     create_file(target);
-    assert(symlink(target, link_path) == 0);
+    assert(symlink("target", link_path) == 0);
     assert(!katmed_image_store_cleanup_orphan_uploads(root));
     assert(exists(link_path) && exists(target));
     assert(unlink(link_path) == 0);

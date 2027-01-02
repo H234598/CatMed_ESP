@@ -13,6 +13,8 @@
 
 namespace {
 bool fail_next_image_path_copy = false;
+bool fail_original_path_after_cache = false;
+bool fail_next_original_path_copy = false;
 unsigned failed_image_path_copies = 0;
 bool fail_draw_read=false;
 static lv_fs_res_t (*original_fs_read)(lv_fs_drv_t *,void *,void *,uint32_t,uint32_t *);
@@ -27,6 +29,14 @@ extern "C" char *__wrap_lv_strdup(const char *value)
 {
     if(fail_next_image_path_copy && value != nullptr && std::strncmp(value, "K:/active-", 10) == 0) {
         fail_next_image_path_copy = false;
+        fail_next_original_path_copy = fail_original_path_after_cache;
+        ++failed_image_path_copies;
+        return nullptr;
+    }
+    if(fail_next_original_path_copy && value != nullptr &&
+       std::strncmp(value, "K:/", 3) == 0 && std::strlen(value) >= 4 &&
+       std::strcmp(value + std::strlen(value) - 4, ".jpg") == 0) {
+        fail_next_original_path_copy = false;
         ++failed_image_path_copies;
         return nullptr;
     }
@@ -362,13 +372,35 @@ int main(int argc, char **argv)
                "real successful LVGL refresh failed");
         expect(std::strncmp(static_cast<const char *>(lv_image_get_src(image)), "K:/active-", 10) == 0,
                "source-copy regression needs a previously selected image");
-        // Fail only the source-string allocation while changing from image 0
-        // to image 1. LVGL's existing old source must not count as success.
+        // A cache-source copy failure may recover through the original JPEG.
+        // The displayed source must be the requested image, not the old one.
+        KatmedImageSelection next_image;
+        expect(katmed_images_select(1, ORIENTATION_0, &next_image) == KATMED_IMAGE_OK,
+               "cache-copy recovery fixture cannot select its original JPEG");
         fail_next_image_path_copy = true;
-        expect(katmed_images_present(image, fallback, 1, ORIENTATION_0) == KATMED_IMAGE_IO_ERROR,
-               "failed source-string allocation was reported as a successful image change");
+        expect(katmed_images_present(image, fallback, 1, ORIENTATION_0) == KATMED_IMAGE_OK,
+               "cache-source allocation failure did not recover through the original JPEG");
         expect(!fail_next_image_path_copy && failed_image_path_copies == 1,
                "source-string allocation fault was not injected exactly once");
+        expect(lv_image_get_src(image) != nullptr &&
+               std::strcmp(static_cast<const char *>(lv_image_get_src(image)), next_image.lvgl_path) == 0 &&
+               !lv_obj_is_hidden(image) && lv_obj_is_hidden(fallback) &&
+               katmed_images_last_error() == KATMED_IMAGE_OK,
+               "cache-source allocation failure retained the wrong image or fallback");
+        expect(katmed_images_open_file_count() == 0 &&
+               std::memcmp(&state, &before, sizeof(state)) == 0,
+               "cache-source recovery leaked a handle or changed the active alarm");
+        lv_refr_now(display);
+        // If both the cache and original source copies fail, an old LVGL
+        // source must still never count as a successful image change.
+        fail_original_path_after_cache = true;
+        fail_next_image_path_copy = true;
+        expect(katmed_images_present(image, fallback, 0, ORIENTATION_0) == KATMED_IMAGE_IO_ERROR,
+               "failed source-string allocations were reported as a successful image change");
+        fail_original_path_after_cache = false;
+        expect(!fail_next_image_path_copy && !fail_next_original_path_copy &&
+               failed_image_path_copies == 3,
+               "cache and original source-copy faults were not each injected once");
         expect(lv_image_get_src(image) == nullptr && lv_obj_is_hidden(image) &&
                !lv_obj_is_hidden(fallback) &&
                katmed_images_last_error() == KATMED_IMAGE_IO_ERROR,

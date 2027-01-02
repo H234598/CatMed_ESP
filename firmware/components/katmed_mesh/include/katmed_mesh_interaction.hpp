@@ -10,6 +10,8 @@ namespace katmed {
 struct Pulse {uint64_t id=0,rev=0;uint32_t duration=0,age=0;};
 struct InteractionMessage {
     uint64_t query=0,challenge=0,entry=0,contact=0,grant=0,closed=0;
+    // In a control request, owner/done carry the received relay grant/pulse.
+    // In a reply, ack carries the last completed pulse accepted by the coordinator.
     uint64_t owner=0,request=0,revision=0,impulse=0,done=0,ack=0;
     uint8_t op=0,flags=0,count=0;
     Pulse pulses[4]{};
@@ -36,19 +38,23 @@ inline bool interaction_decode(const uint8_t *b,unsigned n,InteractionMessage &m
 }
 class Interaction {
     struct Record {Pulse pulse{};uint64_t ended=0;};
-    struct Peer {uint64_t id=0,entry=0,query=0,challenge=0,issued=0,last=0,done=0,request=0;bool reply=false;};
+    struct Peer {
+        uint64_t id=0,entry=0,query=0,challenge=0,issued=0,last=0,done=0,relay_received=0;
+        bool reply=false;
+    };
     Peer peers[8]{};
     Record own[4]{},received[4]{},relay[4]{};
     uint8_t own_n=0,rx_n=0,relay_n=0;
     uint64_t local=0,authority=0,generation=0,clock=0,settle=0;
     bool is_root=false,online=false,alarm=false,menu=false,held=false,dirty=false,synced=false;
-    bool overflow=false,live=false,waiting=false,prompt=false,needs_ack=false,rx_baseline=true;
+    bool overflow=false,live=false,prompt=false,needs_ack=false,rx_baseline=true;
     uint64_t entry=0,contact=0,request=0,local_grant=0,closed=0;
     uint64_t own_impulse=0,own_revision=0,down_at=0,edge_time=0,last_up=0,prompt_at=0,prompt_serial=0;
     uint64_t qseq=0,pending=0,pending_at=0,last_tx=0,remote_challenge=0;
+    uint64_t last_authority_rx=0;
     uint64_t owner=0,grant=0,grant_seq=0,owner_entry=0,owner_request=0,lease_end=0;
     uint64_t root_revision=0,root_impulse=0,root_last_pulse=0,root_down_until=0;
-    uint64_t own_lease_end=0,seen_grant=0,consumed=0,live_seen=0,white_end=0;
+    uint64_t own_lease_end=0,seen_grant=0,consumed=0,live_seen=0,white_end=0,relay_received=0;
     uint64_t completion=0,completion_root=0,completion_serial=0,acknowledged=0,root_completion=0,local_done=0,root_last_up=0;
     uint8_t cursor=0;
     uint64_t loss_until=0,remote_loss_until=0;
@@ -57,7 +63,20 @@ class Interaction {
     static uint64_t add(uint64_t a,uint64_t b){return a>UINT64_MAX-b?UINT64_MAX:a+b;}
     static uint32_t age(uint64_t now,uint64_t then){return now>=then&&now-then<=UINT32_MAX?uint32_t(now-then):UINT32_MAX;}
     void append(Record *r,uint8_t &n,const Record &p){if(n==4){for(unsigned i=1;i<4;++i)r[i-1]=r[i];--n;lost();}r[n++]=p;}
-    void close_local(){closed=local_grant>closed?local_grant:closed;local_grant=0;held=false;request=0;waiting=false;prompt=false;own_n=0;dirty=true;}
+    static void prune_through(Record *records,uint8_t &count,uint64_t completed){
+        unsigned kept=0;
+        for(unsigned i=0;i<count;++i)if(records[i].pulse.id>completed)records[kept++]=records[i];
+        count=uint8_t(kept);
+    }
+    void prune_delivered_relays(uint64_t now){
+        uint64_t delivered=owner==local ? root_last_pulse : (seen_grant==grant ? relay_received : 0);
+        for(const auto &peer:peers){
+            if(!peer.id||peer.id==owner||age(now,peer.last)>1500)continue;
+            if(peer.relay_received<delivered)delivered=peer.relay_received;
+        }
+        prune_through(relay,relay_n,delivered);
+    }
+    void close_local(){closed=local_grant>closed?local_grant:closed;local_grant=0;held=false;request=0;prompt=false;own_n=0;dirty=true;}
     void close_root(bool finished=true){
         if(!owner)return;
         if(finished){
@@ -82,9 +101,19 @@ class Interaction {
             n=uint8_t(kept);
         };
         prune(own,own_n,1000);prune(relay,relay_n,2500);
-        if(live&&now>=white_end){live=false;consumed=live_seen>consumed?live_seen:consumed;rx_baseline=true;synced=false;waiting=false;pending=0;}
+        if(live&&now>=white_end){live=false;consumed=live_seen>consumed?live_seen:consumed;rx_baseline=true;synced=false;pending=0;}
         if(local_grant&&(!online||now>=own_lease_end))close_local();
         if(is_root&&owner&&now>=lease_end)close_root(false);
+        // Joining the mesh does not keep application-level authority current.
+        if (!is_root && (synced || owner || held) && age(now, last_authority_rx) >= 1500) {
+            close_local();
+            synced = false;
+            rx_baseline = true;
+            live = false;
+            rx_n = 0;
+            owner = 0;
+            grant = 0;
+        }
         if(local_grant&&!held){
             if(!prompt&&now-last_up>=10000){if(prompt_serial==UINT64_MAX){close_local();return;}++prompt_serial;prompt=true;prompt_at=now;}
             if(prompt&&now-prompt_at>=30000){close_local();if(is_root)close_root();}
@@ -96,23 +125,37 @@ class Interaction {
         InteractionMessage m;m.op=1;m.query=pending;m.challenge=remote_challenge;m.entry=menu?entry:0;m.contact=contact;m.request=request;
         m.grant=local_grant;m.closed=closed;m.flags=uint8_t((held?1:0)|(alarm?2:0)|(now<loss_until?4:0));
         m.revision=own_revision;m.impulse=held&&local_grant?own_impulse:0;m.ack=acknowledged;
+        m.owner=seen_grant;m.done=relay_received;
         for(unsigned i=0;i<own_n;++i)if(age(now,own[i].ended)<=1000){m.pulses[m.count]=own[i].pulse;m.pulses[m.count++].age=age(now,own[i].ended);}
         return m;
     }
     void apply(uint64_t device,Peer *p,const InteractionMessage &m,uint64_t now,uint32_t transport_age){
         if(p){if(p->entry!=m.entry)p->done=0;p->entry=m.entry;p->last=now;if(m.ack>=p->done)p->done=0;}
         else if(m.ack>=local_done)local_done=0;
-        if(owner==device&&(m.closed>=grant||!m.entry||(m.flags&2))){close_root(!(m.flags&2));return;}
+        if(p&&owner&&device!=owner&&m.owner==grant&&m.done<=root_last_pulse&&m.done>p->relay_received)
+            p->relay_received=m.done;
+        if (owner == device && (m.closed >= grant || !m.entry || (m.flags & 2))) {
+            // Only signal completion after the coordinator observed the sender.
+            close_root(root_revision != 0 && !(m.flags & 2));
+            return;
+        }
+        if (owner == device && root_revision == 0 && m.grant != grant &&
+            (!(m.flags & 1) || m.entry != owner_entry || m.request != owner_request)) {
+            // The request changed before the sender accepted the outstanding grant.
+            close_root(false);
+        }
         if(!owner&&m.entry&&m.request&&(m.flags&1)&&!(m.flags&2)&&now>=settle&&(!p||!p->done)){
             if(grant_seq==UINT64_MAX)return;
             owner=device;grant=++grant_seq;owner_entry=m.entry;owner_request=m.request;lease_end=add(now,2000);
             root_revision=0;root_impulse=0;root_last_pulse=0;relay_n=0;root_last_up=now;
+            for(auto &peer:peers)peer.relay_received=0;
         }
         if(owner!=device||m.entry!=owner_entry||m.grant!=grant)return;
         lease_end=add(now,2000);
         if(m.flags&4)remote_loss(now);
         if(m.revision>=root_revision){root_revision=m.revision;root_impulse=(m.flags&1)?m.impulse:0;
             root_down_until=root_impulse?add(now,750-transport_age):0;}
+        prune_delivered_relays(now);
         for(unsigned i=0;i<m.count;++i){auto pulse=m.pulses[i];
             const uint64_t total=uint64_t(pulse.age)+transport_age;
             if(pulse.id<=root_last_pulse||total>1000)continue;
@@ -129,14 +172,18 @@ class Interaction {
         if(p&&age(now,p->last)>1500){p->entry=0;p->done=0;}
         InteractionMessage m;m.op=2;m.query=query;m.owner=owner;m.grant=owner?grant:0;m.request=owner_request;m.contact=owner_entry;
         m.entry=p?p->entry:entry;m.done=p?p->done:local_done;m.revision=root_revision;m.impulse=root_impulse;
+        m.ack=root_last_pulse;
         m.flags=uint8_t((root_impulse&&now<root_down_until?1:0)|(overflow?4:0));
         if(p){if(p->challenge!=UINT64_MAX)++p->challenge;p->issued=now;m.challenge=p->challenge;}
         for(unsigned i=0;i<relay_n;++i){const uint32_t a=age(now,relay[i].ended);if(a>2500)continue;m.pulses[m.count]=relay[i].pulse;m.pulses[m.count++].age=a;}
         return m;
     }
     void accept(const InteractionMessage &m,uint64_t now,uint32_t transit){
-        synced=true;remote_challenge=m.challenge;
-        if(m.grant!=seen_grant){seen_grant=m.grant;consumed=0;live_seen=0;rx_n=0;live=false;}
+        synced = true;
+        remote_challenge = m.challenge;
+        last_authority_rx = now;
+        if(m.grant!=seen_grant){seen_grant=m.grant;consumed=0;live_seen=0;rx_n=0;live=false;relay_received=0;}
+        for(unsigned i=0;i<m.count;++i)if(m.pulses[i].id>relay_received)relay_received=m.pulses[i].id;
         if(rx_baseline){
             for(unsigned i=0;i<m.count;++i)if(m.pulses[i].id>consumed)consumed=m.pulses[i].id;
             if(m.impulse>consumed)consumed=m.impulse;
@@ -151,6 +198,7 @@ class Interaction {
             if(m.grant>closed&&menu&&!alarm&&m.contact==entry&&(local_grant==m.grant||(held&&m.request==request))){
                 own_lease_end=add(now,1500-transit);
                 if(local_grant!=m.grant){local_grant=m.grant;own_impulse=0;own_revision=0;own_n=0;last_up=now;begin_local(now);}
+                if(m.ack<=own_impulse)prune_through(own,own_n,m.ack);
             }
             live=false;rx_n=0;return;
         }
@@ -176,6 +224,11 @@ class Interaction {
         if(!is_root&&(m.flags&4))remote_loss(now);
     }
 public:
+    void forget_peer(uint64_t device){
+        if(!is_root)return;
+        if(owner==device)close_root(false);
+        for(auto &p:peers)if(p.id==device){p=Peer{};break;}
+    }
     void bind(uint64_t self,uint64_t root_id,uint64_t epoch,bool root_role,bool connected,uint64_t now){
         if(local!=self||authority!=root_id||generation!=epoch||is_root!=root_role||online!=connected){
             bool a=alarm,opened=menu;uint64_t e=entry,qs=qseq,gs=grant_seq,ps=prompt_serial,cs=completion_serial;*this=Interaction{};qseq=qs;grant_seq=gs;prompt_serial=ps;completion_serial=cs;local=self;authority=root_id;generation=epoch;is_root=root_role;online=connected;
@@ -192,7 +245,7 @@ public:
             if(captured>now||captured<edge_time)return false;
             if(in.kind==KATMED_INTERACTION_UP&&local_grant&&captured<down_at)return false;
         }
-        if(in.kind==KATMED_INTERACTION_ALARM){if(alarm==in.active)return true;alarm=in.active;rx_baseline=true;if(alarm){close_local();live=false;rx_n=0;if(is_root&&owner==local)close_root(false);}else {synced=false;waiting=false;pending=0;}return true;}
+        if(in.kind==KATMED_INTERACTION_ALARM){if(alarm==in.active)return true;alarm=in.active;rx_baseline=true;if(alarm){close_local();live=false;rx_n=0;if(is_root&&owner==local)close_root(false);}else {synced=false;pending=0;}return true;}
         if(in.kind==KATMED_INTERACTION_ENTER){if(!in.menu_entry||menu)return false;entry=in.menu_entry;menu=true;local_done=0;contact=0;needs_ack=false;completion=0;acknowledged=0;dirty=true;return true;}
         if(in.kind==KATMED_INTERACTION_CONSUME_IMPULSE){for(unsigned i=0;i<rx_n;++i)if(i==0&&in.grant_id==seen_grant&&in.impulse_id==received[i].pulse.id){consumed=in.impulse_id>consumed?in.impulse_id:consumed;for(unsigned j=i+1;j<rx_n;++j)received[j-1]=received[j];--rx_n;return true;}return false;}
         if(!menu||in.menu_entry!=entry)return false;
@@ -203,7 +256,7 @@ public:
         if(in.kind==KATMED_INTERACTION_CANCEL){if((in.grant_id&&in.grant_id!=local_grant)||(in.contact_id&&in.contact_id!=contact))return false;close_local();return true;}
         if(in.kind==KATMED_INTERACTION_DOWN){
             if(!online||!synced||alarm||needs_ack||held||!in.contact_id||in.contact_id<=contact||(owner&&owner!=local))return false;
-            edge_time=captured;contact=in.contact_id;request=contact;held=true;waiting=!local_grant;prompt=false;
+            edge_time=captured;contact=in.contact_id;request=contact;held=true;prompt=false;
             if(local_grant)begin_local(captured);
             dirty=true;return true;
         }
@@ -211,7 +264,7 @@ public:
             if(!held||in.contact_id!=contact)return false;
             if(local_grant){if(own_revision==UINT64_MAX){close_local();return false;}++own_revision;
                 Pulse p{own_impulse,own_revision,age(captured,down_at),0};append(own,own_n,Record{p,captured});}
-            edge_time=captured;held=false;last_up=now;waiting=false;if(!local_grant)request=0;dirty=true;
+            edge_time=captured;held=false;last_up=now;if(!local_grant)request=0;dirty=true;
             // A local coordinator has already reached the authority: consume its
             // completion immediately instead of retaining an outbound retry copy.
             if(is_root&&local_grant){auto m=control(now);apply(local,nullptr,m,now,0);own_n=0;}
@@ -228,7 +281,7 @@ public:
             return true;
         }
         if(m.op!=2||sender!=authority||!pending||m.query!=pending||age(now,pending_at)>750)return false;
-        uint32_t transit=age(now,pending_at);pending=0;waiting=false;accept(m,now,transit);return true;
+        uint32_t transit=age(now,pending_at);pending=0;accept(m,now,transit);return true;
     }
     bool transmit(uint64_t now,uint64_t &destination,InteractionMessage &m){
         expire(now);if(!online)return false;
@@ -243,9 +296,11 @@ public:
         out.authority_id=authority;out.authority_generation=generation;out.menu_entry=entry;out.sender_id=owner;out.grant_id=local_grant?local_grant:grant;
         out.owns_token=local_grant!=0;out.key_down=held&&local_grant;out.receive_white=live&&!alarm&&owner!=local;out.receive_until_ms=white_end;
         out.impulse_id=local_grant?own_impulse:live_seen;out.state_revision=local_grant?own_revision:root_revision;
-        out.can_request=online&&synced&&menu&&!alarm&&!needs_ack&&(!owner||owner==local);out.finish_prompt=prompt;out.prompt_id=prompt_serial;
+        // An authority reply without a grant does not end a held request.
+        const bool requesting = held && !local_grant;
+        out.can_request=online&&synced&&menu&&!alarm&&!needs_ack&&!requesting&&(!owner||owner==local);out.finish_prompt=prompt;out.prompt_id=prompt_serial;
         out.sender_finished=needs_ack;out.completion_id=completion;out.overflow=overflow;
-        out.mode=!online?KATMED_INTERACTION_OFFLINE:!synced?KATMED_INTERACTION_SYNCING:needs_ack?KATMED_INTERACTION_FINISHED:local_grant?KATMED_INTERACTION_OWNER:owner?KATMED_INTERACTION_REMOTE:waiting?KATMED_INTERACTION_REQUESTING:KATMED_INTERACTION_READY;
+        out.mode=!online?KATMED_INTERACTION_OFFLINE:!synced?KATMED_INTERACTION_SYNCING:needs_ack?KATMED_INTERACTION_FINISHED:local_grant?KATMED_INTERACTION_OWNER:owner?KATMED_INTERACTION_REMOTE:requesting?KATMED_INTERACTION_REQUESTING:KATMED_INTERACTION_READY;
         out.impulse_count=rx_n;for(unsigned i=0;i<rx_n;++i){const auto &p=received[i];out.impulses[i]={owner,seen_grant,p.pulse.id,p.pulse.rev,p.ended,p.pulse.duration};}
     }
 };

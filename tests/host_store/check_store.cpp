@@ -47,6 +47,7 @@ void remove_v9_names(Fake &f) {
 }
 void remove_v10_wifi_profiles(Fake &f);
 void remove_v12_mode(Fake &f) {
+    if(f.bytes[4]==16) {f.bytes[4]=15;repair_crc(f);}
     if(f.bytes[4]==15) {f.bytes[4]=14;repair_crc(f);}
     if(f.bytes[4]==14) {f.length-=28;f.bytes[4]=13;repair_crc(f);}
     if(f.bytes[4]==13) {--f.length;f.bytes[4]=12;repair_crc(f);}
@@ -164,6 +165,84 @@ void test_missing_and_local() {
     AppState boot=boot_state(reboot);
     assert(boot.alarm_active);
 }
+void test_full_record_reopens() {
+    Fake disk{};
+    Store *store=fresh_store();
+    const auto recovery=open(disk,store);
+    auto &record=store->record;
+    record.history=boot_state(recovery);
+    record.has_history=true;
+    record.history.recent_event_count=KATMED_RECENT_EVENTS;
+    for (unsigned i=0;i<KATMED_RECENT_EVENTS;++i)
+        record.history.recent_events[i]={200+i,1,i+1};
+
+    const StorePendingConfirm first={{kDevice,1,20},kDevice,{{kDevice,1,1},2},
+                                     {1,kDevice},clock(1,2000)};
+    record.pending_count=KATMED_STORE_PENDING_MAX;
+    for (unsigned i=0;i<record.pending_count;++i) {
+        record.pending[i]=first;
+        record.pending[i].id.sequence+=i;
+    }
+    record.conflict_count=KATMED_STORE_CONFLICT_MAX;
+    record.group_divergent=true;
+    for (unsigned i=0;i<record.conflict_count;++i) {
+        record.conflicts[i]=first;
+        record.conflicts[i].id.sequence+=100+i;
+    }
+    record.mesh_name_count=KATMED_MESH_NAME_MAX_ENTRIES;
+    record.mesh_name_next_index=record.mesh_name_count+1;
+    for (unsigned i=0;i<record.mesh_name_count;++i)
+        record.mesh_names[i]={kDevice+1+i,static_cast<uint16_t>(i+1)};
+
+    record.wifi_profile_count=KATMED_STORE_WIFI_PROFILE_MAX;
+    record.next_wifi_profile_id=record.wifi_profile_count+1;
+    for (unsigned i=0;i<record.wifi_profile_count;++i) {
+        auto &profile=record.wifi_profiles[i];
+        profile.id=i+1;
+        profile.priority=i+1;
+        profile.ssid_length=sizeof(profile.ssid);
+        profile.password_length=sizeof(profile.password);
+        profile.secured=true;
+        std::memset(profile.ssid,'A'+i,sizeof(profile.ssid));
+        std::memset(profile.password,'a'+i,sizeof(profile.password));
+    }
+
+    auto night=katmed_display_defaults();
+    night.night_enabled=true;
+    const EventId operation={kDevice,1,99};
+    assert(store_apply_night_copy(store,&night,operation)==STORE_OK);
+    assert(disk.length<=KATMED_STORE_BLOB_MAX && store_import_blob_valid(disk.bytes,disk.length));
+    const auto before=disk.writes;
+    Store *reopened=fresh_store();
+    open(disk,reopened);
+    const auto &saved=reopened->record;
+    assert(saved.history.recent_event_count==KATMED_RECENT_EVENTS);
+    for (unsigned i=0;i<saved.history.recent_event_count;++i)
+        assert(saved.history.recent_events[i].sequence==record.history.recent_events[i].sequence);
+    assert(saved.pending_count==KATMED_STORE_PENDING_MAX);
+    for (unsigned i=0;i<saved.pending_count;++i)
+        assert(saved.pending[i].id.sequence==record.pending[i].id.sequence);
+    assert(saved.conflict_count==KATMED_STORE_CONFLICT_MAX && saved.group_divergent);
+    for (unsigned i=0;i<saved.conflict_count;++i)
+        assert(saved.conflicts[i].id.sequence==record.conflicts[i].id.sequence);
+    assert(saved.mesh_name_count==KATMED_MESH_NAME_MAX_ENTRIES);
+    for (unsigned i=0;i<saved.mesh_name_count;++i)
+        assert(saved.mesh_names[i].device==record.mesh_names[i].device &&
+               saved.mesh_names[i].index==record.mesh_names[i].index);
+    assert(saved.wifi_profile_count==KATMED_STORE_WIFI_PROFILE_MAX);
+    for (unsigned i=0;i<saved.wifi_profile_count;++i) {
+        const auto &entry=saved.wifi_profiles[i];
+        const auto &expected=record.wifi_profiles[i];
+        assert(entry.ssid_length==sizeof(entry.ssid) && entry.password_length==sizeof(entry.password));
+        assert(std::memcmp(entry.ssid,expected.ssid,sizeof(entry.ssid))==0);
+        assert(std::memcmp(entry.password,expected.password,sizeof(entry.password))==0);
+    }
+    assert(saved.display.night_enabled);
+    assert(store_apply_night_copy(reopened,&night,operation)==STORE_DUPLICATE);
+    assert(disk.writes==before+1);
+    std::printf("Full Store record survives durable reopen (%zu of %u bytes)\n",
+                disk.length,KATMED_STORE_BLOB_MAX);
+}
 void test_v8_mesh_name_migration_past_999() {
     Fake fixture;
     Store initial{}; StoreRecovery recovery{};
@@ -178,7 +257,7 @@ void test_v8_mesh_name_migration_past_999() {
     assert(std::strcmp(store_mesh_name(&migrated),"KatmedESP-999")==0);
     assert(store_mesh_name_next_index(&migrated)==1000);
     assert(store_mesh_name_assign(&migrated,UINT64_C(0xAC276E46BC2D),1000)==STORE_OK);
-    assert(fixture.bytes[4]==15 && store_mesh_name_next_index(&migrated)==1001);
+    assert(fixture.bytes[4]==16 && store_mesh_name_next_index(&migrated)==1001);
 }
 void test_corrupt_legacy_future() {
     Fake original{}; Store *s=fresh_store(); StoreRecovery r=open(original,s);
@@ -463,6 +542,76 @@ void test_manual_intent_migration_and_clear() {
     Store *after=fresh_store(); recovery=open(f,after);
     assert(!recovery.manual_intent.pending);
 }
+
+void test_offline_manual_intent_codec() {
+    Fake disk{};
+    Store store{};
+    const StoreRecovery recovered=open(disk,&store);
+    const ClockSample now{1000,recovered.boot_identity.epoch,INT64_C(1792400400000),
+                          true,CLOCK_HOLDOVER};
+    AppState state=boot_state(recovered);
+    AppEffects effects{};
+    assert(app_dismiss_boot_alarm(&state,&now,&effects)==APP_OK);
+    ManualTimePreview preview{};
+    assert(app_preview_local_time(&now,14,30,&preview)==APP_OK);
+    AppEvent due{};
+    assert(store_next_event_id(&store,&due.id)==STORE_OK);
+    due.kind=EVENT_SET_NEXT_LOCAL_TIME; due.sender=due.id.device;
+    due.round=state.round; due.parent_revision=state.revision;
+    due.occurred_at=now; due.coordinator_accepted=true;
+    due.value.local_time={14,30,preview.regular_utc,preview.effective_utc};
+    AppResult core=APP_INVALID;
+    const unsigned before=disk.writes;
+    assert(store_apply_offline_manual_due(&store,&state,&due,&now,&effects,&core)==STORE_INVALID &&
+           disk.writes==before);
+    StoreProvision offline{};
+    offline.configured=true; offline.network_mode=STORE_NETWORK_OFFLINE;
+    assert(store_save_setup(&store,&offline)==STORE_OK);
+    assert(store_apply_offline_manual_due(&store,&state,&due,&now,&effects,&core)==STORE_OK && core==APP_OK);
+    assert(disk.bytes[4]==16 && store.record.manual_intent.offline_local);
+
+    /* No WLAN rows. v16 kept the existing v15 manual-intent byte address. */
+    constexpr size_t intent_tail=77+(1+17+2+1+KATMED_MESH_NAME_MAX_ENTRIES*10+4)+5+1+2+1+28;
+    assert(disk.length>intent_tail);
+    const size_t marker=disk.length-intent_tail;
+    assert(disk.bytes[marker]==2);
+    Fake unknown=disk;
+    unknown.bytes[marker]=1;
+    repair_crc(unknown);
+    Store reloaded{};
+    assert(!open(unknown,&reloaded).manual_intent.offline_local && reloaded.record.manual_intent.pending);
+    Fake legacy=unknown;
+    legacy.bytes[4]=15;
+    repair_crc(legacy);
+    assert(open(legacy,&reloaded).manual_intent.offline_local && legacy.bytes[4]==16 &&
+           legacy.bytes[marker]==2 && legacy.length==disk.length);
+    for (unsigned version : {15u,16u}) {
+        Fake invalid=disk;
+        invalid.bytes[4]=static_cast<uint8_t>(version);
+        invalid.bytes[marker]=version==15 ? 2u : 3u;
+        repair_crc(invalid);
+        StoreRecovery ignored{};
+        const unsigned unchanged=invalid.writes;
+        assert(store_open(&reloaded,backend(invalid),kDevice,catalog,75,&ignored)==STORE_CORRUPT &&
+               invalid.writes==unchanged);
+    }
+
+    Fake first_binding=disk;
+    assert(open(first_binding,&reloaded).manual_intent.offline_local);
+    StoreProvision mesh{};
+    mesh.configured=true; mesh.network_mode=STORE_NETWORK_MESH_ONLY;
+    mesh.group[0]=1; mesh.secret[0]=2;
+    assert(store_save_setup(&reloaded,&mesh)==STORE_OK &&
+           !open(first_binding,&reloaded).manual_intent.pending && reloaded.record.has_history);
+
+    char reply[KATMED_STORE_USB_REPLY_MAX]{};
+    const char reset_config[]="KM1 RESET CONFIG\n";
+    assert(store_usb_handle_line(&store,reset_config,sizeof(reset_config)-1,nullptr,reply,sizeof(reply))==STORE_OK);
+    assert(!open(disk,&reloaded).manual_intent.pending && !reloaded.record.provision.configured &&
+           reloaded.record.has_history && reloaded.record.history.deadline.effective_utc.ms==preview.effective_utc.ms &&
+           !reloaded.record.last_confirmation.valid);
+    puts("Offline manual intent codec: v16 local/unknown, strict old format, retained history on deprovision PASS");
+}
 void test_boundaries_and_no_tick_writes() {
     Fake f{}; Store *s=fresh_store(); StoreRecovery r=open(f,s);
     AppState state=boot_state(r); ClockSample now=clock(r.boot_identity.epoch,2000);
@@ -516,7 +665,7 @@ std::string hex(const uint8_t *data,size_t count) {
 }
 void test_usb() {
     Fake f{}; Store *s=fresh_store(); open(f,s);
-    StoreUsbStatusInfo info{"1.0.0","0123456789abcdef01234567",kDevice,CLOCK_UNAVAILABLE,{}};
+    StoreUsbStatusInfo info{"1.0.0","0123456789abcdef01234567",kDevice,CLOCK_UNAVAILABLE,{},false,0};
     char reply[256]{};
     const char status[]="KM1 STATUS\n";
     assert(store_usb_handle_line(s,status,sizeof(status)-1,&info,reply,sizeof(reply))==STORE_OK);
@@ -619,7 +768,7 @@ void test_orientation_override_migration() {
     Fake legacy=disk; legacy.length-=29; legacy.bytes[4]=12; repair_crc(legacy);
     Store migrated{};
     assert(store_open(&migrated,backend(legacy),kDevice,catalog,75,&recovery)==STORE_OK);
-    assert(legacy.bytes[4]==15 && !migrated.record.orientation_manual);
+    assert(legacy.bytes[4]==16 && !migrated.record.orientation_manual);
     assert(recovery.local.orientation==ORIENTATION_90 && recovery.local.clock_style==ANALOG);
     assert(migrated.record.shared.image_seconds==8u*3600u);
     assert(migrated.record.has_history==retry.record.has_history);
@@ -636,7 +785,7 @@ void test_language_reboot_and_factory_default() {
     assert(initial.language==KATMED_LANG_EN && first.record.language==KATMED_LANG_EN);
     for (uint8_t language=1; language<KATMED_LANGUAGE_COUNT; ++language) {
         assert(store_set_language(&first,language)==STORE_OK);
-        assert(disk.length>12 && disk.bytes[4]==15 && first.record.language==language);
+        assert(disk.length>12 && disk.bytes[4]==16 && first.record.language==language);
         assert(store_set_language(&first,language)==STORE_DUPLICATE);
         Store reboot{};
         StoreRecovery restored{};
@@ -713,7 +862,7 @@ void test_setup_exit_intent_codec() {
     Fake legacy=disk;legacy.bytes[4]=14;repair_crc(legacy);
     Store migrated{};
     assert(store_open(&migrated,backend(legacy),kDevice,catalog,75,&recovery)==STORE_OK);
-    assert(legacy.bytes[4]==15 && migrated.record.setup_requested &&
+    assert(legacy.bytes[4]==16 && migrated.record.setup_requested &&
            !migrated.record.setup_dismissed && legacy.length==disk.length);
     assert(store_exit_setup(&store)==STORE_OK && !store.record.setup_requested &&
            store.record.setup_dismissed);
@@ -741,6 +890,27 @@ void test_setup_exit_intent_codec() {
     assert(store_exit_setup(&store)==STORE_OK &&
            std::memcmp(&store.record.provision,&preserved,sizeof(preserved))==0 &&
            std::memcmp(&store.record.wifi_profiles[0],&profile,sizeof(profile))==0);
+
+    assert(store_wifi_profile_delete_atomic(&store,profile.id)==STORE_OK);
+    Store reopened{};
+    assert(store_open(&reopened,backend(disk),kDevice,catalog,75,&recovery)==STORE_OK);
+    const uint32_t next_id=reopened.record.next_wifi_profile_id;
+    assert(next_id>profile.id && reopened.record.wifi_profile_count==0);
+    online.ssid[0]='N';
+    assert(store_save_setup(&reopened,&online)==STORE_OK && reopened.record.wifi_profile_count==1);
+    assert(reopened.record.wifi_profiles[0].id==next_id &&
+           reopened.record.next_wifi_profile_id==next_id+1);
+
+    StoreWifiProfileUpdate stale{};
+    stale.id=profile.id;
+    stale.priority=1;
+    stale.ssid_length=profile.ssid_length;
+    std::memcpy(stale.ssid,profile.ssid,stale.ssid_length);
+    stale.credential_action=STORE_WIFI_CREDENTIAL_OPEN;
+    const unsigned writes=disk.writes;
+    assert(store_wifi_profiles_save_atomic(&reopened,&stale,1)==STORE_NOT_FOUND);
+    assert(disk.writes==writes && reopened.record.wifi_profiles[0].id==next_id);
+    std::puts("WLAN profile IDs survive deletion, restart and re-setup; stale edits make no write");
 }
 
 void test_night_policy_contacts() {
@@ -797,7 +967,7 @@ void test_display_local_copy_and_v13() {
     Store migrated{};
     assert(store_open(&migrated,backend(old),kDevice,catalog,75,&recovery)==STORE_OK);
     assert(migrated.record.display.brightness==100 && !migrated.record.display.night_enabled);
-    assert(migrated.record.shared.image_seconds==8*3600 && old.bytes[4]==15);
+    assert(migrated.record.shared.image_seconds==8*3600 && old.bytes[4]==16);
     disk.fault=BEFORE;
     settings.brightness=45;
     assert(store_set_display(&reboot,&settings)==STORE_IO);
@@ -805,13 +975,107 @@ void test_display_local_copy_and_v13() {
 }
 
 }
-int main() {
+void test_usb_c3_probe_status() {
+    Fake f{}; Store *s=fresh_store(); open(f,s);
+    StoreUsbStatusInfo info{"511293c-dirty","29e7836a3afc62aadfd6ecb7",kDevice,
+                            CLOCK_UNAVAILABLE,{},false,0};
+    char reply[KATMED_STORE_USB_REPLY_MAX]{};
+    const char request[]="KM1 STATUS\n";
+    assert(store_usb_handle_line(s,request,sizeof(request)-1,&info,reply,sizeof(reply))==STORE_OK);
+    const std::string legacy=reply;
+    const unsigned writes=f.writes;
+    const uint32_t valid[]={0u,0x00086710u,0x001a84d2u,0x001ac4d2u,0x003d09c4u,0x00134000u};
+    for (uint32_t word : valid) {
+        info.c3_probe_present=true; info.c3_probe_word=word;
+        assert(store_usb_handle_line(s,request,sizeof(request)-1,&info,reply,sizeof(reply))==STORE_OK);
+        char suffix[16]{};
+        std::snprintf(suffix,sizeof(suffix)," c3p1=%08x\n",static_cast<unsigned>(word));
+        assert(std::string(reply)==legacy.substr(0,legacy.size()-1)+suffix);
+        assert(std::strlen(reply)<=256 && f.writes==writes);
+    }
+    const uint32_t invalid[]={0x00400000u,0x00018000u,0x00060000u,0x00082711u,
+                              1u,0x00020000u,0x00100000u,0x00200000u,0x00004000u,0x00080000u};
+    for (uint32_t word : invalid) {
+        info.c3_probe_word=word;
+        assert(store_usb_handle_line(s,request,sizeof(request)-1,&info,reply,sizeof(reply))==STORE_INVALID);
+        assert(std::strcmp(reply,"KM1 ERR STATUS\n")==0 && f.writes==writes);
+    }
+    info.c3_probe_present=false; info.c3_probe_word=UINT32_MAX;
+    assert(store_usb_handle_line(s,request,sizeof(request)-1,&info,reply,sizeof(reply))==STORE_OK);
+    assert(std::string(reply)==legacy);
+    const std::string firmware(24,'f'), build(24,'b');
+    info.firmware_version=firmware.c_str(); info.build_id=build.c_str();
+    info.clock_quality=CLOCK_SYNCHRONIZED;
+    s->record.pending_count=255; s->last_error=STORE_COMMIT_UNKNOWN;
+    info.c3_probe_present=true; info.c3_probe_word=0x003d09c4u;
+    assert(store_usb_handle_line(s,request,sizeof(request)-1,&info,reply,sizeof(reply))==STORE_OK);
+    assert(std::strlen(reply)==250 && f.writes==writes);
+}
+
+void test_legacy_local_images_normalized_with_history() {
+    Fake disk{};
+    Store old{};
+    const StoreRecovery first = open(disk, &old); /* Previous format: 75 total. */
+    AppState active = due_state(first);
+    const ClockSample at = active.clock;
+    const AppEvent dose = confirmation(&old, active, at);
+    AppEffects effects{};
+    AppResult core = APP_INVALID;
+    assert(store_apply_event(&old, &active, &dose, &at, true, &effects, &core) == STORE_OK);
+    AppEvent photo{};
+    assert(store_next_event_id(&old, &photo.id) == STORE_OK);
+    photo.kind = EVENT_SET_IMAGE;
+    photo.sender = photo.id.device;
+    photo.round = active.round;
+    photo.parent_revision = active.revision;
+    photo.occurred_at = at;
+    photo.coordinator_accepted = true;
+    photo.value.image_id = 74;
+    assert(store_apply_event(&old, &active, &photo, &at, false, &effects, &core) == STORE_OK);
+    assert(old.record.image_count == 75 && old.record.history.image_id == 74);
+    Store reopened{};
+    StoreRecovery recovery{};
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(store_open(&reopened, backend(disk), kDevice, catalog,
+                          KATMED_STANDARD_IMAGE_COUNT, &recovery) == STORE_OK);
+        assert(!recovery.catalog_mismatch && recovery.pending_count == 1);
+        assert(recovery.has_last_confirmation && recovery.last_confirmation_id.sequence == dose.id.sequence);
+    }
+    assert(reopened.record.image_count == KATMED_STANDARD_IMAGE_COUNT);
+    AppState resumed = reopened.record.history;
+    assert(resumed.image_count == KATMED_STANDARD_IMAGE_COUNT && resumed.image_id == 0);
+    assert(resumed.settings.image_seconds == active.settings.image_seconds &&
+           resumed.settings.medication_seconds == active.settings.medication_seconds &&
+           resumed.settings.rotation == active.settings.rotation &&
+           resumed.revision.number == active.revision.number);
+    assert(store_next_event_id(&reopened, &photo.id) == STORE_OK);
+    photo.sender = photo.id.device;
+    photo.parent_revision = resumed.revision;
+    photo.value.image_id = 1;
+    assert(store_apply_event(&reopened, &resumed, &photo, &at, false, &effects, &core) == STORE_OK);
+    assert(reopened.record.history.image_count == reopened.record.image_count &&
+           reopened.record.history.image_id == 1 && reopened.record.pending_count == 1);
+    assert(reopened.record.last_confirmation.id.sequence == dose.id.sequence);
+    std::puts("Legacy local image count: two opens and a durable event preserve history and pending dose PASS");
+}
+
+int main(int argc, char **argv) {
     for (unsigned i=0;i<sizeof(catalog);++i) catalog[i]=static_cast<uint8_t>(i+1);
+    if (argc == 2 && !std::strcmp(argv[1], "legacy-local-images")) {
+        test_legacy_local_images_normalized_with_history();
+        return 0;
+    }
+    if (argc == 2 && !std::strcmp(argv[1], "offline-manual-codec")) {
+        test_offline_manual_intent_codec();
+        return 0;
+    }
+    assert(argc == 1);
     test_night_policy_contacts();
     test_display_local_copy_and_v13();
     test_explicit_network_modes();
     test_setup_exit_intent_codec();
     test_missing_and_local();
+    test_legacy_local_images_normalized_with_history();
     test_orientation_override_migration();
     test_language_reboot_and_factory_default();
     test_v8_mesh_name_migration_past_999();
@@ -819,7 +1083,10 @@ int main() {
     test_commit_matrix();
     test_history_survives_later_boot_state_commit();
     test_manual_intent_migration_and_clear();
+    test_offline_manual_intent_codec();
     test_boundaries_and_no_tick_writes();
+    test_full_record_reopens();
     test_usb();
+    test_usb_c3_probe_status();
     std::puts("store host matrix passed");
 }

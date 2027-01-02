@@ -11,7 +11,7 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     file(GLOB KATMED_CATALOG_JPEGS "${KATMED_ASSET_ROOT}/*/*.jpg")
     add_custom_command(
         OUTPUT "${KATMED_CATALOG_SOURCE}"
-        COMMAND /usr/bin/python3 "${CMAKE_CURRENT_LIST_DIR}/../../../tools/generate_firmware_catalog.py"
+        COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/../../../tools/generate_firmware_catalog.py"
                 --target "${KATMED_CATALOG_TARGET}"
                 --manifest "${KATMED_ASSET_ROOT}/manifest.json"
                 --output "${KATMED_CATALOG_SOURCE}"

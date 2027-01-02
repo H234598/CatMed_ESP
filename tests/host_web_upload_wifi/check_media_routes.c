@@ -17,7 +17,7 @@ typedef struct {
 
 typedef struct {
     KatmedUserImageInfo info;
-    char bytes[64];
+    char bytes[1025];
 } FakeImage;
 
 static struct {
@@ -36,7 +36,12 @@ static struct {
     unsigned abort_count;
     unsigned import_count;
     bool import_fail;
-    bool read_fail;
+    bool open_unavailable;
+    KatmedImageStatus read_failure;
+    unsigned reads_until_failure, close_read_count;
+    size_t read_position;
+    bool list_fail;
+    bool remove_unavailable;
 } store;
 
 static void response_append(httpd_req_t *req, const char *data, ssize_t length)
@@ -140,6 +145,7 @@ KatmedImageStatus katmed_image_store_stats(KatmedImageStoreStats *out)
     out->used_bytes = store.image_count * 32u;
     out->free_bytes = out->total_bytes - out->used_bytes;
     out->image_count = store.image_count;
+    out->generation = 7u;
     return KATMED_IMAGE_OK;
 }
 uint32_t katmed_images_builtin_count(void) { return 72; }
@@ -151,11 +157,17 @@ KatmedImageStatus katmed_images_builtin_variant_info(uint32_t index, uint32_t pr
     *out = (KatmedImageVariantInfo){.bytes = 42, .width = 240, .height = 240};
     return KATMED_IMAGE_OK;
 }
-KatmedImageStatus katmed_image_store_list(uint32_t index, KatmedUserImageInfo *out)
+KatmedImageStatus katmed_image_store_page(uint32_t offset, KatmedUserImageInfo *items,
+                                         size_t capacity, size_t *count,
+                                         KatmedImageStoreStats *stats)
 {
-    if (index >= store.image_count) return KATMED_IMAGE_NOT_FOUND;
-    *out = store.images[index].info;
-    return KATMED_IMAGE_OK;
+    if (store.list_fail) return KATMED_IMAGE_IO_ERROR;
+    *count = 0;
+    while (*count < capacity && offset < store.image_count) {
+        items[*count] = store.images[offset++].info;
+        ++*count;
+    }
+    return katmed_image_store_stats(stats);
 }
 KatmedImageStatus katmed_image_store_upload_begin(uint32_t expected,
                                                    KatmedImageUpload *out)
@@ -186,9 +198,10 @@ KatmedImageStatus katmed_image_store_upload_commit(KatmedImageUpload upload,
 {
     (void)upload;
     store.commit_count++;
-    if (!store.pending || store.pending_size != store.expected ||
-        store.pending_size < 2 || memcmp(store.pending_bytes, "OK", 2) != 0)
+    if (!store.pending || store.pending_size != store.expected)
         return KATMED_IMAGE_BAD_RANGE;
+    if (store.pending_size < 2 || memcmp(store.pending_bytes, "OK", 2) != 0)
+        return KATMED_IMAGE_BAD_CATALOG;
     if (store.image_count >= IMAGE_CAPACITY) return KATMED_IMAGE_NO_SPACE;
     FakeImage *image = &store.images[store.image_count++];
     image->info = (KatmedUserImageInfo){.id = ++store.next_id,
@@ -208,6 +221,7 @@ KatmedImageStatus katmed_image_store_upload_abort(KatmedImageUpload upload)
 }
 KatmedImageStatus katmed_image_store_remove(uint32_t id)
 {
+    if (store.remove_unavailable) return KATMED_IMAGE_UNAVAILABLE;
     for (uint32_t i = 0; i < store.image_count; ++i) {
         if (store.images[i].info.id == id) {
             memmove(&store.images[i], &store.images[i + 1],
@@ -235,9 +249,11 @@ KatmedImageStatus katmed_image_store_import_catalog(uint32_t index, uint32_t pro
 KatmedImageStatus katmed_image_store_open_read(uint32_t id, KatmedImageReader *out,
                                                 KatmedUserImageInfo *info)
 {
+    if (store.open_unavailable) return KATMED_IMAGE_UNAVAILABLE;
     for (uint32_t i = 0; i < store.image_count; ++i) {
         if (store.images[i].info.id == id) {
             out->token = id;
+            store.read_position = 0;
             *info = store.images[i].info;
             return KATMED_IMAGE_OK;
         }
@@ -247,12 +263,15 @@ KatmedImageStatus katmed_image_store_open_read(uint32_t id, KatmedImageReader *o
 KatmedImageStatus katmed_image_store_read(KatmedImageReader reader, uint8_t *buffer,
                                            size_t wanted, size_t *actual)
 {
-    if (store.read_fail) return KATMED_IMAGE_IO_ERROR;
+    if (store.reads_until_failure && --store.reads_until_failure == 0)
+        return store.read_failure;
     for (uint32_t i = 0; i < store.image_count; ++i) {
         FakeImage *image = &store.images[i];
         if (image->info.id == reader.token) {
-            size_t take = wanted < image->info.bytes ? wanted : image->info.bytes;
-            memcpy(buffer, image->bytes, take);
+            size_t available = image->info.bytes - store.read_position;
+            size_t take = wanted < available ? wanted : available;
+            memcpy(buffer, image->bytes + store.read_position, take);
+            store.read_position += take;
             *actual = take;
             return KATMED_IMAGE_OK;
         }
@@ -260,7 +279,7 @@ KatmedImageStatus katmed_image_store_read(KatmedImageReader reader, uint8_t *buf
     return KATMED_IMAGE_NOT_FOUND;
 }
 KatmedImageStatus katmed_image_store_close_read(KatmedImageReader reader)
-{ (void)reader; return KATMED_IMAGE_OK; }
+{ (void)reader; ++store.close_read_count; return KATMED_IMAGE_OK; }
 
 static bool authorize(httpd_req_t *req, bool mutate, void *context)
 {
@@ -308,6 +327,7 @@ static void assert_old_image_preserved(FakeServer *server)
     httpd_req_t req = request(HTTP_GET, NULL, NULL, NULL, SIZE_MAX);
     assert(route(server, "/api/images", HTTP_GET)(&req) == ESP_OK);
     assert(strstr(req.response, "\"image_count\":1") != NULL);
+    assert(strstr(req.response, "\"generation\":7") != NULL);
     assert(strstr(req.response, "\"id\":1") != NULL);
     assert(store.image_count == 1 && strcmp(store.images[0].bytes, "OLD") == 0);
 }
@@ -324,7 +344,19 @@ int main(void)
     assert(katmed_web_media_register(&server, &services));
     assert(server.count == 5);
 
-    httpd_req_t req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
+    store.list_fail = true;
+    httpd_req_t req = request(HTTP_GET, NULL, "offset=0", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_error") != NULL);
+    assert(strstr(req.response, "\"images\":[") == NULL);
+    store.list_fail = false;
+
+    req = request(HTTP_GET, NULL, "offset=4294967295", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strstr(req.response, "\"offset\":1,\"images\":[],\"next_offset\":false") != NULL);
+
+    req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
     req.authenticated = false;
     assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "401 Unauthorized") == 0);
@@ -336,18 +368,19 @@ int main(void)
     assert(store.begin_count == 0);
 
     req = request(HTTP_POST, "application/octet-stream", NULL, "OK-new", SIZE_MAX);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "415 Unsupported Media Type") == 0);
     assert(req.connection_close && store.begin_count == 0);
     req = request(HTTP_POST, "image/jpeg", NULL, "x", SIZE_MAX);
     req.content_len = 131073;
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "413 Content Too Large") == 0);
     assert(req.connection_close && store.begin_count == 0);
 
     req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", 2);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "400 Bad Request") == 0);
+    assert(req.connection_close && req.body_offset == 2);
     assert(store.abort_count == 1);
     assert_old_image_preserved(&server);
 
@@ -360,7 +393,7 @@ int main(void)
     req.body_size = sizeof(large_body) - 1u;
     req.content_len = (int)(sizeof(large_body) - 1u);
     store.write_fail = true;
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
     assert(req.connection_close && req.body_offset < req.body_size);
     assert(store.abort_count == 2);
@@ -370,12 +403,13 @@ int main(void)
     req = request(HTTP_POST, "image/jpeg", NULL, "NO-new", SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "422 Unprocessable Content") == 0);
+    assert(strstr(req.response, "\"error\":\"invalid_image\""));
     assert(store.abort_count == 3);
     assert_old_image_preserved(&server);
 
     store.full = true;
     req = request(HTTP_POST, "image/jpeg", NULL, "OK-new", SIZE_MAX);
-    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_OK);
+    assert(route(&server, "/api/images", HTTP_POST)(&req) == ESP_FAIL);
     assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
     assert(req.connection_close);
     assert_old_image_preserved(&server);
@@ -394,10 +428,45 @@ int main(void)
     assert(req.response_size == 3 && memcmp(req.response, "OLD", 3) == 0);
     assert(req.response_complete);
 
+    store.open_unavailable = true;
     req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
-    store.read_fail = true;
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_unavailable") != NULL);
+    assert(store.image_count == 2);
+    store.open_unavailable = false;
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_type, "image/jpeg") == 0);
+    assert(req.response_size == 3 && memcmp(req.response, "OLD", 3) == 0);
+    assert(req.response_complete);
+
+    const unsigned closed_before_read_errors = store.close_read_count;
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    store.read_failure = KATMED_IMAGE_IO_ERROR;
+    store.reads_until_failure = 1;
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strcmp(req.response_type, "application/json; charset=utf-8") == 0);
+    assert(strstr(req.response, "storage_error") != NULL);
+    assert(req.response_complete && store.close_read_count == closed_before_read_errors + 1);
+
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    store.read_failure = KATMED_IMAGE_UNAVAILABLE;
+    store.reads_until_failure = 1;
+    assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_unavailable") != NULL);
+    assert(req.response_complete && store.close_read_count == closed_before_read_errors + 2);
+
+    req = request(HTTP_GET, NULL, "id=1", NULL, SIZE_MAX);
+    store.images[0].info.bytes = sizeof(store.images[0].bytes);
+    store.reads_until_failure = 2;
     assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_FAIL);
-    store.read_fail = false;
+    assert(strcmp(req.response_type, "image/jpeg") == 0);
+    assert(req.response_size == 1024 && memcmp(req.response, "OLD", 3) == 0);
+    assert(!req.response_complete && store.close_read_count == closed_before_read_errors + 3);
+    store.images[0].info.bytes = 3;
 
     req = request(HTTP_GET, NULL, "id=../secret", NULL, SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_GET)(&req) == ESP_OK);
@@ -442,6 +511,14 @@ int main(void)
     req = request(HTTP_DELETE, NULL, "id=../secret", NULL, SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "400 Bad Request") == 0);
+    store.remove_unavailable = true;
+    req = request(HTTP_DELETE, NULL, "id=2", NULL, SIZE_MAX);
+    assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
+    assert(strcmp(req.response_status, "507 Insufficient Storage") == 0);
+    assert(strstr(req.response, "storage_unavailable") != NULL);
+    assert(store.image_count == 2 && strcmp(store.images[1].bytes, "OK-new") == 0);
+    store.remove_unavailable = false;
+
     req = request(HTTP_DELETE, NULL, "id=2", NULL, SIZE_MAX);
     assert(route(&server, "/api/images", HTTP_DELETE)(&req) == ESP_OK);
     assert(strcmp(req.response_status, "200 OK") == 0);
@@ -450,5 +527,6 @@ int main(void)
     FakeServer after_restart = {0};
     assert(katmed_web_media_register(&after_restart, &services));
     assert_old_image_preserved(&after_restart);
+    puts("Upload closes incomplete sessions, preserves prior images and accepts the next valid upload");
     return 0;
 }

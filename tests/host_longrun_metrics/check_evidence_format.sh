@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-out="$(mktemp -d -p /tmp katmed-evidence-format-XXXXXX)"
+out="$(mktemp -d "${TMPDIR:-/tmp}/katmed-evidence-format-XXXXXX")"
 trap 'rm -rf -- "$out"' EXIT
 cc -std=c11 -Wall -Wextra -Werror -pedantic \
     "-I${repo_root}/tests/host_runtime_metrics/stubs" \

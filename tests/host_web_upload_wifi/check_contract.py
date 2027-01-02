@@ -38,7 +38,7 @@ class RouteContractTests(unittest.TestCase):
         source = MEDIA_C.read_text(encoding="utf-8")
         self.assertIn("authorize(req, false)", source)
         self.assertIn("authorize(req, true)", source)
-        self.assertIn("katmed_image_store_list", source)
+        self.assertIn("katmed_image_store_page", source)
         self.assertIn("katmed_image_store_remove(id)", source)
         self.assertIn("katmed_image_store_open_read", source)
         self.assertIn("katmed_image_store_read", source)
@@ -62,7 +62,15 @@ class RouteContractTests(unittest.TestCase):
         self.assertIn("reevaluate_priority", source)
         self.assertIn("legacy", header.lower())
         self.assertNotIn("httpd_resp_send(req, password", source)
-        self.assertNotIn("ESP_LOG", source)
+        approved_warnings = (
+            'ESP_LOGW("katmed_wifi", "get_failed stage=%u", failed_stage);',
+            'ESP_LOGW("katmed_wifi", "get_failed stage=%u", 4u);',
+        )
+        lines = [line.strip() for line in source.splitlines()]
+        for warning in approved_warnings:
+            self.assertEqual(lines.count(warning), 1)
+        other_lines = [line for line in lines if line not in approved_warnings]
+        self.assertNotIn("ESP_LOG", "\n".join(other_lines))
         # Credentials are parsed only for the atomic save callback, never copied
         # into the metadata GET representation.
         get_source = source[source.index("static esp_err_t wifi_get"):source.index("static bool read_body")]
@@ -108,10 +116,10 @@ class RouteContractTests(unittest.TestCase):
     def test_ui_wires_upload_wifi_and_csrf(self):
         source = APP_JS.read_text(encoding="utf-8")
         self.assertIn('api("/api/images", "POST", file)', source)
-        self.assertIn('"/api/catalog/images?offset="', source)
+        self.assertIn('api(`/api/catalog/images?offset=${offset}`)', source)
         self.assertIn('api("/api/images/import" + query, "POST")', source)
         self.assertIn('"/api/images?id=" + encodeURIComponent(image.id)', source)
-        self.assertIn('api("/api/wifi/profiles", "PUT", {profiles})', source)
+        self.assertIn('writeWifi("/api/wifi/profiles", "PUT", {profiles, revision: state.wifiRevision},', source)
         self.assertIn('"/api/wifi/reconnect", "POST"', source)
         self.assertIn('api("/api/factory-reset/prepare", "POST", {})', source)
         self.assertIn('api("/api/factory-reset/cancel", "POST", {})', source)

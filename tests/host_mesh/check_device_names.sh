@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-out=$(mktemp -d -p /tmp katmed-device-names-XXXXXX)
+temp_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+out=$(mktemp -d "$temp_root/katmed-device-names-XXXXXX")
 cleanup() {
-    python3 - "$out" <<'PY'
+    python3 - "$out" "$temp_root" <<'PY'
 import pathlib
 import shutil
 import sys
 p = pathlib.Path(sys.argv[1])
-if p.parent != pathlib.Path('/tmp') or not p.name.startswith('katmed-device-names-') or p.is_symlink():
+if p.parent != pathlib.Path(sys.argv[2]) or not p.name.startswith('katmed-device-names-') or p.is_symlink():
     raise SystemExit('unsafe temporary test directory')
 shutil.rmtree(p)
 PY

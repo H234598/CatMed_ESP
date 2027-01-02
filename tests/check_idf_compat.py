@@ -8,7 +8,11 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-SDK = (Path.home() / '.local/share/katmed-tools/esp-idf-v5.5.5')
+# Query the repository's fixed SDK locator without sourcing the SDK.
+TOOLS = Path(subprocess.check_output(  # nosec B603
+    ["/bin/bash", REPO / "tools/idf_env.sh", "--tools-dir"], text=True,
+).removesuffix("\n"))
+SDK = TOOLS / "esp-idf-v5.5.5"
 spec = importlib.util.spec_from_file_location('compat', REPO / 'tools/prepare_idf_compat.py')
 compat = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compat)
@@ -16,7 +20,7 @@ spec.loader.exec_module(compat)
 
 class CompatTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=REPO / 'build-host')
+        self.temp = tempfile.TemporaryDirectory(prefix="katmed-idf-compat-")
         self.sdk = Path(self.temp.name)
         self.lwip = self.sdk / 'components/lwip/lwip'
         self.source = self.lwip / 'src/core/ipv4/dhcp.c'
@@ -67,5 +71,4 @@ class CompatTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    (REPO / 'build-host').mkdir(exist_ok=True)
     unittest.main()

@@ -52,6 +52,7 @@ static void io_end(unsigned width,unsigned height) {
 
 static bool fail_decoder_read;
 static uint64_t pack_reads, cache_bytes, hash_starts;
+static uint64_t unavailable_from_hash;
 bool __real_katmed_images_hash_start(KatmedImageHash *);
 bool __wrap_katmed_images_hash_start(KatmedImageHash *hash) {
     ++hash_starts; return __real_katmed_images_hash_start(hash);
@@ -147,6 +148,40 @@ static bool alarm_pack_read(void *ctx,uint32_t off,uint8_t *out,size_t want,size
     if(fail_decoder_read) return false;
     if(fseek(f,off,SEEK_SET)) return false;
     *got=fread(out,1,want,f);return *got==want;
+}
+
+static bool alarm_pack_read_detailed(void *context, uint32_t offset, uint8_t *buffer,
+                                     size_t wanted, size_t *actual, KatmedImageIoFailure *failure)
+{
+    if(unavailable_from_hash && hash_starts >= unavailable_from_hash) {
+        *actual=0;
+        *failure=(KatmedImageIoFailure){KATMED_IMAGE_IO_VALIDATION_LOCK,KATMED_IMAGE_UNAVAILABLE};
+        return false;
+    }
+    return alarm_pack_read(context,offset,buffer,wanted,actual);
+}
+
+static void check_validation_outage(void)
+{
+    lv_obj_t *screen=lv_screen_active();
+    lv_obj_t *image=lv_image_create(screen);
+    lv_obj_t *fallback=lv_label_create(screen);
+    unavailable_from_hash=hash_starts+1;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_UNAVAILABLE);
+    KatmedImageTimingSample variant=katmed_images_variant_hash_timing();
+    assert(variant.status==KATMED_IMAGE_UNAVAILABLE &&
+           variant.io_stage==KATMED_IMAGE_IO_VALIDATION_LOCK);
+    unavailable_from_hash=hash_starts+2;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_UNAVAILABLE);
+    assert(katmed_images_jpeg_decode_timing().decode_stage==KATMED_JPEG_OPEN_FAILED);
+    assert(lv_obj_is_hidden(image) && !lv_obj_is_hidden(fallback));
+    unavailable_from_hash=0;
+    assert(katmed_images_present(image,fallback,0,ORIENTATION_0)==KATMED_IMAGE_OK);
+    assert(!lv_obj_is_hidden(image) && lv_obj_is_hidden(fallback));
+    lv_obj_delete(image);
+    lv_obj_delete(fallback);
+    assert(katmed_images_open_file_count()==0);
+    puts("validation_lock_outage_keeps_retryable_status=1 decoder_open=1 recovered=1");
 }
 
 /* The real TJpgD callback must finish once the requested partial-refresh rows
@@ -258,28 +293,33 @@ int main(int argc, char **argv)
     assert(argc == 4 || argc == 5);
     Host host = {.width = atoi(argv[1]), .height = atoi(argv[2]),
                  .result = UI_SUBMIT_COMMITTED};
+    const bool single80 = argc == 5 && strcmp(argv[4], "single80") == 0;
+    assert(!single80 || (host.width == 240 && host.height == 240));
+    const size_t buffer_pixels = (size_t)host.width * (single80 ? 80u : 16u);
     size_t count = (size_t)host.width * host.height;
     host.frame = calloc(count, sizeof(*host.frame));
-    uint16_t *buffer = calloc((size_t)host.width * 16, sizeof(*buffer));
+    uint16_t *buffer = calloc(buffer_pixels, sizeof(*buffer));
     uint16_t *baseline = calloc(count, sizeof(*baseline));
     uint16_t *incremental = calloc(count, sizeof(*incremental));
     assert(host.frame && buffer && baseline && incremental);
     lv_init();
     lv_display_t *display = lv_display_create(host.width, host.height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(display, buffer, NULL, (uint32_t)host.width * 32,
+    lv_display_set_buffers(display, buffer, NULL, buffer_pixels * sizeof(*buffer),
                            LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     lv_display_set_user_data(display, &host);
     katmed_images_register_lvgl_fs();
     FILE *pack=fopen(argv[3],"rb");assert(pack);source_file=pack;
-    KatmedStorage storage={pack,katmed_generated_catalog.pack_bytes,alarm_pack_read,NULL};
+    KatmedStorage storage={pack,katmed_generated_catalog.pack_bytes,alarm_pack_read,
+                           alarm_pack_read_detailed};
     assert(katmed_images_mount_storage(storage)==KATMED_IMAGE_OK);
-    if(argc==5) {
+    if(argc==5 && !single80) {
         check_jpeg_diagnostics(host.width>host.height?ORIENTATION_90:ORIENTATION_0);
         lv_display_delete(display);katmed_images_unmount();fclose(pack);lv_deinit();
         free(incremental);free(baseline);free(buffer);free(host.frame);return 0;
     }
+    check_validation_outage();
     check_decoder_clip(host.width, host.height);
     lv_image_decoder_t *dec=NULL;
     while((dec=lv_image_decoder_get_next(dec))) if(dec->name && strcmp(dec->name,"TJPGD")==0) {
@@ -303,19 +343,28 @@ int main(int argc, char **argv)
     memcpy(baseline, host.frame, count * sizeof(*baseline));
     const int top = host.height == 240 ? 30 : host.height == 320 ? 40 : 22;
     const int end = host.height == 240 ? 210 : host.height == 320 ? 280 : 151;
-    /* Hand-selected full/partial/full/erase/full phases. Yellow's rational
-     * 1.5x clock and red's 2Hz ramp endpoint yield full pixel coverage at
-     * the stated samples (4998/5001 and4992 respectively). */
+    /* Blue/yellow coalesce an owed clear before frame 2. Red starts just
+     * below the half-cycle: its wrap owes full then clear, so frame 2 must
+     * present full and frame 4 clear. Other layouts keep direct geometry. */
     const uint64_t ages[][5] = {
         {1300,2750,3900,4450,6500},
         {1803800,1804800,1805533,1805967,1807267},
         {7200365,7200665,7200865,7200990,7201365}
     };
     const uint32_t colors[] = {0x1565c0,0xffc107,0xd50000};
+    const uint16_t phases[][5] = {
+        {5000,576,5000,7115,5000},
+        {5000,769,4998,7501,5001},
+        {4992,992,4992,7492,4992}
+    };
+    const unsigned clear_frames[] = {2,2,4};
     int result=0;
     for(unsigned stage=0;stage<3;++stage) {
         for(unsigned frame=0;frame<5;++frame) {
             clock.monotonic_ms=1000+ages[stage][frame];
+            AlarmAnimation animation;
+            assert(app_alarm_animation(&state,&clock,&animation)==APP_OK);
+            assert(animation.phase_permyriad==phases[stage][frame]);
             ui_render(&state,&local,ALARM,&clock);
             /* Native setters queue layout. Multiple legitimate model
              * updates may be coalesced before the next renderer runs. */
@@ -327,14 +376,16 @@ int main(int argc, char **argv)
             assert(pack_reads==0); /* A refresh must not reopen/redecode the JPEG per DMA slice. */
             lv_obj_t *bar=find_alarm_bar(lv_screen_active());assert(bar);
             assert(lv_color_eq(lv_obj_get_style_bg_color(bar,0),lv_color_hex(colors[stage])));
+            const bool clear_endpoint = host.width == 240 && host.height == 240 &&
+                                        frame == clear_frames[stage];
             unsigned holes=0,leaked=0;
             for(int y=0;y<host.height;++y) {
                 bool changed=host.frame[y*host.width+5]!=baseline[y*host.width+5];
-                if(y>=top && y<end && !changed) ++holes;
+                if(y>=top && y<end && changed == clear_endpoint) ++holes;
                 if((y<top || y>=end) && changed) ++leaked;
             }
-            printf("stage=%u frame=%u full_height=%d missing_rows=%u outside_rows=%u\n",
-                   stage,frame,end-top,holes,leaked);
+            printf("stage=%u frame=%u expected_height=%d mismatched_rows=%u outside_rows=%u\n",
+                   stage,frame,clear_endpoint ? 0 : end-top,holes,leaked);
             if(holes||leaked) result=1;
             /* The normal partial output must equal a fresh rasterization;
              * force-invalidation is a test oracle, never a production fix. */
@@ -364,6 +415,25 @@ int main(int argc, char **argv)
         if(lv_obj_check_type(obj,&lv_label_class) && lv_obj_get_width(obj)==host.width) {fallback=obj;break;}
     }
     assert(fallback);
+    /* A failed active cache can recover without a new slideshow selection. */
+    corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
+    assert(!corrupt_cache_read && lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));
+    ui_render(&state,&local,ALARM,&clock);
+    clock.monotonic_ms+=999;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(lv_obj_is_hidden(bg));
+    ++clock.monotonic_ms;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(!lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    puts("late_cache_failure_same_image_recovered=1");
+    corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
+    assert(!corrupt_cache_read && lv_obj_is_hidden(bg));
+    ui_render(&state,&local,ALARM,&clock);
+    clock.monotonic_ms+=2000;
+    ui_render(&state,&local,ALARM,&clock);draw();
+    assert(lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));
+    puts("late_cache_failure_retry_bounded=1");
     /* Orientation changes rebuild the one scene; compare to original JPEG. */
     assert(katmed_images_present(bg,fallback,0,ORIENTATION_90)==KATMED_IMAGE_OK);draw();
 #ifdef KATMED_ALARM_C6_EDGE_TEST
@@ -394,8 +464,23 @@ int main(int argc, char **argv)
     fail_cache_write=false;
     assert(strncmp(lv_image_get_src(bg),"K:/active-",10)!=0);
     draw();assert(katmed_images_last_error()==KATMED_IMAGE_OK);
+    /* A rejected BIN on the first open must leave the verified JPEG visible. */
+    corrupt_cache_read=true;
+    assert(katmed_images_present(bg,fallback,0,local.orientation)==KATMED_IMAGE_OK);
+    assert(!corrupt_cache_read && !lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strcmp(lv_fs_get_ext(lv_image_get_src(bg)), "jpg")==0);
+    draw();assert(katmed_images_last_error()==KATMED_IMAGE_OK);
+    puts("cache_first_open_failure_original_JPEG=1");
     assert(katmed_images_present(bg,fallback,0,local.orientation)==KATMED_IMAGE_OK);
     assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    /* Catalog validation can fail independently of the visible image. */
+    fail_decoder_read=true;
+    assert(katmed_images_validate_variant(1,0)==KATMED_IMAGE_IO_ERROR);
+    fail_decoder_read=false;
+    lv_obj_invalidate(lv_screen_active());draw();
+    assert(!lv_obj_is_hidden(bg) && lv_obj_is_hidden(fallback));
+    assert(strncmp(lv_image_get_src(bg),"K:/active-",10)==0);
+    puts("catalog_read_error_keeps_visible_background=1");
     /* A damaged derived file is rejected, not trusted via the old success flag. */
     corrupt_cache_read=true;lv_obj_invalidate(lv_screen_active());draw();
     assert(!corrupt_cache_read && lv_obj_is_hidden(bg) && !lv_obj_is_hidden(fallback));

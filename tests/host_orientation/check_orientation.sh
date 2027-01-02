@@ -2,7 +2,7 @@
 set -euo pipefail
 ulimit -c 0
 repo="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
-out="$(mktemp -d /tmp/katmed-orientation-XXXXXX)"
+out="$(mktemp -d "${TMPDIR:-/tmp}/katmed-orientation-XXXXXX")"
 trap 'rm -f "$out/check_orientation"; rmdir "$out"' EXIT
 cc -std=c11 -Wall -Wextra -Werror \
   -I"$repo/firmware/components/board/include" \

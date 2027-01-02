@@ -92,6 +92,5 @@ bool katmed_image_store_cleanup_orphan_uploads(const char *directory_path)
     PosixContext context = {.directory = directory, .path = directory_path};
     bool ok = katmed_image_store_cleanup_entries(&context, posix_next,
                                                   posix_remove);
-    closedir(directory);
-    return ok;
+    return closedir(directory) == 0 && ok;
 }

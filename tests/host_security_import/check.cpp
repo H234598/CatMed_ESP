@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
     if (mode == "success") {
         ok = katmed_import_apply(&in, &b) &&
             m.values.count("katmed/state") == 1 &&
-            m.values.at("katmed/state")[4] == 15 &&
+            m.values.at("katmed/state")[4] == 16 &&
             m.values.at("katmed/state").at(m.values.at("katmed/state").size() - 32) == 1 &&
             m.values.at("katmed/state").back() == 0 &&
             m.values.count("katmed_imp/journal") == 0 &&
@@ -351,7 +351,7 @@ int main(int argc, char **argv) {
             m.final_files.size() == 2 && m.staged_files.empty() &&
             m.values.count("katmed/state") == 1 &&
             m.values.at("katmed/state").size() == 4096 &&
-            m.values.at("katmed/state")[4] == 15 &&
+            m.values.at("katmed/state")[4] == 16 &&
             m.values.at("katmed/state").at(m.values.at("katmed/state").size() - 32) == 1 &&
             m.values.at("katmed/state").back() == 0 &&
             m.values.count("katmed_web/identity") == 1 &&
@@ -613,6 +613,82 @@ int main(int argc, char **argv) {
                 m.values.count("katmed_imp/stage") == 1 &&
                 m.writes == writes && m.erases == erases;
         }
+    } else if (mode == "offline_legacy_resume") {
+        if (argc != 4) return 2;
+        const bool stages_files = std::strcmp(argv[3], "KMS3") == 0;
+        if (stages_files) m.fail_publish_at = 0;
+        else m.fail_live_once = true;
+        ok = !katmed_import_apply(&in, &b) &&
+            m.values.count("katmed_imp/journal") == 1 &&
+            m.values.count("katmed_imp/stage") == 1 &&
+            std::memcmp(m.values.at("katmed_imp/stage").data(), argv[3], 4) == 0 &&
+            m.values.count("katmed/state") == 0 && m.final_files.empty();
+        m.values["katmed/offline_state"] = {3};
+        const auto before = m.values;
+        const unsigned writes = m.writes, erases = m.erases;
+        ok = ok && !katmed_import_resume(&b, 1) && m.values == before &&
+            m.writes == writes && m.erases == erases && m.final_files.empty();
+        m.values.erase("katmed/offline_state");
+        ok = ok && katmed_import_resume(&b, 1) &&
+            m.values.count("katmed/state") == 1 &&
+            m.values.count("katmed/offline_state") == 0 &&
+            m.values.count("katmed_imp/stage") == 0;
+    } else if (mode == "offline_legacy_cleanup") {
+        m.fail_stage_erase_once = true;
+        ok = !katmed_import_apply(&in, &b) &&
+            m.values.count("katmed_imp/journal") == 0 &&
+            m.values.count("katmed_imp/stage") == 1;
+        m.values["katmed/offline_state"] = {4};
+        const auto before = m.values;
+        const unsigned writes = m.writes, erases = m.erases;
+        ok = ok && !katmed_import_resume(&b, 1) && m.values == before &&
+            m.writes == writes && m.erases == erases;
+        m.values.erase("katmed/offline_state");
+        ok = ok && katmed_import_resume(&b, 1) &&
+            m.values.count("katmed_imp/stage") == 0;
+    } else if (mode == "offline_replay") {
+        if (argc != 4) return 2;
+        std::ifstream sidecar(argv[3], std::ios::binary);
+        const std::vector<uint8_t> expected((std::istreambuf_iterator<char>(sidecar)),
+                                            std::istreambuf_iterator<char>());
+        m.fail_publish_at = 0;
+        ok = expected.size() == 205 && !katmed_import_apply(&in, &b) &&
+            m.values.count("katmed_imp/journal") == 1 &&
+            m.values.count("katmed_imp/stage") == 1 &&
+            std::memcmp(m.values.at("katmed_imp/stage").data(), "KMS5", 4) == 0 &&
+            m.values.count("katmed/state") == 0 && m.final_files.empty();
+        m.values["katmed/offline_state"] = {5};
+        m.u8_keys.insert("katmed/offline_state");
+        const auto before = m.values;
+        const unsigned writes = m.writes, erases = m.erases;
+        ok = ok && !katmed_import_resume(&b, 1) && m.values == before &&
+            m.writes == writes && m.erases == erases && m.final_files.empty();
+        m.u8_keys.clear();
+        ok = ok && !katmed_import_resume(&b, 1) && m.values == before &&
+            m.writes == writes && m.erases == erases && m.final_files.empty();
+        m.values.erase("katmed/offline_state");
+        m.fail_erase_once = true;  // After all live commits, before journal removal.
+        ok = ok && !katmed_import_resume(&b, 1) &&
+            m.values.count("katmed_imp/journal") == 1 &&
+            m.values.count("katmed/offline_state") == 1 &&
+            m.values.at("katmed/offline_state") == expected;
+        const unsigned committed = m.writes;
+        ok = ok && katmed_import_resume(&b, 1) && m.writes == committed &&
+            m.values.at("katmed/offline_state") == expected &&
+            m.values.count("katmed_imp/stage") == 0 &&
+            m.values.count("katmed_imp/journal") == 0;
+    } else if (mode == "offline_capacity") {
+        if (argc != 4) return 2;
+        m.available_entries = std::stoul(argv[3]) - 1;
+        ok = !katmed_import_apply(&in, &b) && m.writes == 0 &&
+            m.erases == 0 && m.staged_files.empty() && m.final_files.empty();
+        ++m.available_entries;
+        ok = ok && katmed_import_apply(&in, &b) &&
+            m.final_files.size() == 118 &&
+            m.values.at("katmed/offline_state").size() == 205 &&
+            m.u8_keys.size() == 2 &&
+            m.values.count("katmed_imp/stage") == 0 &&
+            m.values.count("katmed_imp/journal") == 0;
     } else if (mode == "space") {
         m.available_entries = 1;
         ok = !katmed_import_apply(&in, &b) && m.writes == 0;

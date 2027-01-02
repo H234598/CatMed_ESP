@@ -106,9 +106,10 @@ class ProfileValidationBeforePublication(unittest.TestCase):
                 output.chmod(0o600)
                 ui.chmod(0o600)
                 before = output.read_bytes(), ui.read_bytes()
+                error = "alarm text" if field == "medication_alarm_text" else "documentation text"
                 with mock.patch.object(profile, "_private_regular_file", return_value=json.dumps(cfg).encode()):
-                    with self.assertRaises(profile.ConfigError):
-                        profile.generate(Path("synthetic-unopened-input"), output, ui)
+                    with self.assertRaisesRegex(profile.ConfigError, error):
+                        profile.generate(Path(directory) / "synthetic-unopened-input", output, ui)
                 self.assertEqual((output.read_bytes(), ui.read_bytes()), before)
 
     def test_valid_pair_and_neutral_pair_stay_protected(self):
@@ -116,8 +117,9 @@ class ProfileValidationBeforePublication(unittest.TestCase):
             with self.subTest(neutral=cfg is None), tempfile.TemporaryDirectory(prefix="synthetic-profile-contract-") as directory:
                 output = Path(directory) / "generated" / "wifi.h"
                 ui = output.with_name("ui.h")
+                config = None if cfg is None else Path(directory) / "synthetic-unopened-input"
                 with mock.patch.object(profile, "_private_regular_file", return_value=json.dumps(cfg).encode()) as reader:
-                    profile.generate(None if cfg is None else Path("synthetic-unopened-input"), output, ui)
+                    profile.generate(config, output, ui)
                 self.assertEqual(reader.call_count, int(cfg is not None))
                 self.assertIn(b"KATMED_WIFI_DEFAULT_SSID", output.read_bytes())
                 self.assertIn(b"KATMED_PRIVATE_UI_PROFILE_H", ui.read_bytes())
@@ -130,7 +132,7 @@ class ProfileValidationBeforePublication(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="synthetic-profile-contract-") as directory:
             output = Path(directory) / "generated" / "wifi.h"
             with mock.patch.object(profile, "_private_regular_file", return_value=json.dumps(cfg).encode()):
-                profile.generate(Path("synthetic-unopened-input"), output)
+                profile.generate(Path(directory) / "synthetic-unopened-input", output)
             self.assertTrue(output.is_file())
 
 

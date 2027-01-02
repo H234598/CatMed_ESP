@@ -14,6 +14,7 @@ def require(condition: bool, message: str) -> None:
 
 
 root_cmake = (ROOT / "CMakeLists.txt").read_text()
+host_sdk_cmake = (ROOT / "tools/host_sdk.cmake").read_text()
 image_host_cmake = (
     ROOT / "firmware/components/katmed_images/host/CMakeLists.txt"
 ).read_text()
@@ -27,14 +28,24 @@ host_lv_conf = (
     ROOT / "firmware/components/katmed_images/host/lv_conf.h"
 ).read_text()
 
-for name, content in (
+host_configurations = (
     ("main host CMake", root_cmake),
     ("image host CMake", image_host_cmake),
-):
+    ("UI host CMake", ui_host_cmake),
+)
+require(
+    'NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/include/mbedtls/ssl.h"' in host_sdk_cmake
+    and 'NOT EXISTS "${KATMED_MBEDTLS_SOURCE}/tf-psa-crypto/include/mbedtls/md.h"'
+    in host_sdk_cmake,
+    "shared host SDK CMake must validate both pinned mbedTLS 4 headers",
+)
+for name, content in host_configurations:
     require(
-        "tf-psa-crypto/include/mbedtls/md.h" in content,
-        f"{name} must validate the pinned mbedTLS 4 md.h source",
+        any(line.strip().startswith('include("${') and line.strip().endswith('/tools/host_sdk.cmake")')
+            for line in content.splitlines()),
+        f"{name} must load the shared host SDK validation",
     )
+for name, content in host_configurations[:2]:
     require(
         '"${KATMED_MBEDTLS_SOURCE}/include"' in content
         and '"${KATMED_MBEDTLS_SOURCE}/tf-psa-crypto/include"' in content,
@@ -61,11 +72,7 @@ require(
     and "mbedcrypto" not in root_cmake + image_host_cmake + ui_host_cmake,
     "host image checks must link the mbedTLS 4 TF-PSA crypto target, not the removed 3.x name",
 )
-for name, content in (
-    ("main host CMake", root_cmake),
-    ("image host CMake", image_host_cmake),
-    ("UI host CMake", ui_host_cmake),
-):
+for name, content in host_configurations:
     require(
         'target_include_directories(tfpsacrypto PUBLIC "${KATMED_MBEDTLS_SOURCE}/../port/include")'
         in content,
@@ -73,14 +80,28 @@ for name, content in (
     )
     require(
         '"${KATMED_MBEDTLS_SOURCE}/../port/include"' in content
-        and "build-c3/config" in content,
+        and '"${KATMED_HOST_CONFIG_DIR}"' in content
+        and "set(KATMED_HOST_CONFIG_DIR" in content,
         f"{name} must expose ESP-IDF port headers and generated sdkconfig to dependencies",
     )
-for name, content in (
-    ("main host CMake", root_cmake),
-    ("image host CMake", image_host_cmake),
-    ("UI host CMake", ui_host_cmake),
-):
+ci = (ROOT / "tools/ci.sh").read_text()
+require('export KATMED_HOST_CONFIG_DIR="${repo}/firmware/build-c3/config"' in ci
+        and 'export KATMED_HOST_LVGL_SOURCE="${repo}/firmware/build-c3/katmed-overrides/lvgl__lvgl"' in ci
+        and 'export KATMED_HOST_LVGL_INCLUDE="$KATMED_HOST_LVGL_SOURCE"' in ci,
+        "CI must bind the prepared LVGL and generated config paths")
+require("bash tests/host_board_cache_review/check_c3_touch_health.sh" in ci,
+        "CI host checks must execute the C3 touch health test")
+_, root_host_command, root_host_body = ci.partition('cmake -S . -B "$host_build" -G Ninja')
+root_host_configure = root_host_body.partition('cmake --build "$host_build"')[0]
+require(
+    bool(root_host_command)
+    and '-DKATMED_HOST_LVGL_SOURCE="$KATMED_HOST_LVGL_SOURCE"' in root_host_configure
+    and '-DKATMED_HOST_CONFIG_DIR="$KATMED_HOST_CONFIG_DIR"' in root_host_configure,
+    "CI must pass both prepared paths to root CMake cache variables",
+)
+
+
+for name, content in host_configurations:
     require(
         'set(MBEDTLS_FRAMEWORK_DIR "${KATMED_MBEDTLS_SOURCE}/framework")' in content,
         f"{name} must bind the runner framework symlink for mbedTLS generators",

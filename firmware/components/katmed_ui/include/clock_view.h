@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 lv_obj_t *clock_view_create(lv_obj_t *parent);
-void clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *clock);
+bool clock_view_update(lv_obj_t *view, ClockStyle style, const ClockSample *clock);
 
 #ifdef __cplusplus
 }

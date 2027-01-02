@@ -892,6 +892,32 @@ void bounds_tests() {
     CHECK(std::memcmp(&saved,&s,sizeof(s)) == 0);
     group("Ungültige Enums/Identitäten/Snapshots/Zeitdomänen und Revision-/Rundenüberlauf atomar");
 }
+void legacy_catalog_snapshot_test() {
+    ClockSample now = known(utc(2026, 1, 15, 10));
+    const auto settings = app_default_settings();
+    AppState old{};
+    OK(app_init(&old, &settings, &now, {10, 1, 1}, KATMED_STANDARD_IMAGE_COUNT + 1, catalog));
+    old.image_id = KATMED_STANDARD_IMAGE_COUNT;
+    StateSnapshot healthy{};
+    OK(app_make_snapshot(&old, &now, &healthy));
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        StateSnapshot snapshot = healthy;
+        if (scenario == 1) {
+            snapshot.catalog_id[0] ^= 1;
+            snapshot.state.catalog_id[0] ^= 1;
+        }
+        if (scenario == 2) snapshot.state.catalog_mismatch = true;
+        AppState receiver{};
+        OK(app_init(&receiver, &settings, &now, {20, 1, 1}, KATMED_STANDARD_IMAGE_COUNT, catalog));
+        AppEvent incoming = event(receiver, EVENT_ADOPT_SNAPSHOT, now);
+        incoming.value.snapshot = &snapshot;
+        OK(app_apply_event(&receiver, &incoming, &now, nullptr));
+        CHECK(receiver.image_count == KATMED_STANDARD_IMAGE_COUNT && receiver.image_id == 0);
+        CHECK(receiver.catalog_mismatch == (scenario != 0));
+        CHECK(receiver.alarm_active && !receiver.has_last_confirmation);
+    }
+    group("Same standard hash normalizes a healthy legacy snapshot; foreign and marked mismatch remain");
+}
 } // namespace
 
 int main() {
@@ -903,6 +929,7 @@ int main() {
     sync_tests();
     image_tests();
     snapshot_tests();
+    legacy_catalog_snapshot_test();
     restored_due_tests();
     delayed_event_tests();
     bounds_tests();

@@ -3,12 +3,13 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 lvgl_source="${repo}/firmware/managed_components/lvgl__lvgl"
 test -f "$lvgl_source/lvgl.h"
-out="$(mktemp -d -p /tmp katmed-km1-phases-XXXXXX)"
+temp_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+out="$(mktemp -d "$temp_root/katmed-km1-phases-XXXXXX")"
 cleanup() {
-  python3 - "$out" <<'PY'
+  python3 - "$out" "$temp_root" <<'PY'
 import pathlib, shutil, sys
 p = pathlib.Path(sys.argv[1])
-if p.parent != pathlib.Path('/tmp') or not p.name.startswith('katmed-km1-phases-') or p.is_symlink():
+if p.parent != pathlib.Path(sys.argv[2]) or not p.name.startswith('katmed-km1-phases-') or p.is_symlink():
     raise SystemExit('unsafe temporary directory')
 shutil.rmtree(p)
 PY

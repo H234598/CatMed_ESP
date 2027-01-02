@@ -26,9 +26,16 @@ bool katmed_time_accept_utc(KatmedTime *time, uint64_t observed_monotonic_ms,
     return true;
 }
 
+void katmed_time_mark_holdover(KatmedTime *time)
+{
+    if (time && time->utc_known) time->source_quality = CLOCK_HOLDOVER;
+}
+
 void katmed_time_set_link(KatmedTime *time, bool linked)
 {
-    if (time) time->linked = linked;
+    if (!time) return;
+    if (time->linked && !linked) katmed_time_mark_holdover(time);
+    time->linked = linked;
 }
 
 ClockSample katmed_time_sample(const KatmedTime *time, uint64_t monotonic_ms)

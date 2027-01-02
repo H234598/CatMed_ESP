@@ -1,6 +1,8 @@
-"""Execute the C6 script handlers with their generated payloads and HTTP stubs."""
+"""Execute script handlers with generated payloads and HTTP stubs."""
 
+import gzip
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -33,6 +35,9 @@ PREFIX = r'''
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define TINFL_LZ_DICT_SIZE 32768
+#define TINFL_FLAG_PARSE_ZLIB_HEADER 1
+#define TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF 4
+#define POST_LARGEST_INTERNAL (12u * 1024u)
 #define TINFL_STATUS_DONE 0
 #define TINFL_STATUS_HAS_MORE_OUTPUT 2
 typedef int tinfl_status;
@@ -41,14 +46,16 @@ static bool fail_inflate;
 static int live_streams;
 static void host_tinfl_init(tinfl_decompressor *r) {
     memset(r, 0, sizeof(*r));
-    if (inflateInit2(&r->stream, -15) != Z_OK) abort();
-    r->live = true; ++live_streams;
 }
 #define tinfl_init host_tinfl_init
 static int tinfl_decompress(tinfl_decompressor *r, const unsigned char *in,
     size_t *insize, unsigned char *base, unsigned char *out,
     size_t *outsize, unsigned flags) {
-    (void)base; (void)flags;
+    (void)base;
+    if (!r->live) {
+        if (inflateInit2(&r->stream, flags & TINFL_FLAG_PARSE_ZLIB_HEADER ? 15 : -15) != Z_OK) abort();
+        r->live = true; ++live_streams;
+    }
     r->stream.next_in = (void *)in; r->stream.avail_in = *insize;
     r->stream.next_out = out; r->stream.avail_out = *outsize;
     int rc = fail_inflate ? Z_DATA_ERROR : inflate(&r->stream, Z_NO_FLUSH);
@@ -154,7 +161,11 @@ static int check(bool language, const char *accept, const char *host,
         return 0;
     }
     CHECK(req.status[0] == 0 || !strcmp(req.status, "200 OK"));
+#ifdef KATMED_WEB_JS_BLOCKS
+    CHECK(req.vary[0] == 0);
+#else
     CHECK(!strcmp(req.vary, "Accept-Encoding"));
+#endif
     CHECK(!strcmp(req.cache, "no-store"));
     CHECK(!strcmp(req.nosniff, "nosniff"));
     CHECK(!strcmp(req.referrer, "no-referrer"));
@@ -169,7 +180,42 @@ static int check(bool language, const char *accept, const char *host,
     }
     return 0;
 }
+static int check_boundary(size_t limit, bool over) {
+    size_t raw_size = limit + (over ? 1 : 0);
+    unsigned char *raw = test_buffer_malloc(raw_size);
+    unsigned char *encoded = test_buffer_malloc(raw_size + 1024);
+    CHECK(raw && encoded);
+    memset(raw, 'x', raw_size);
+    z_stream z = {0};
+    CHECK(deflateInit2(&z, 9, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+    z.next_in = raw; z.avail_in = raw_size;
+    z.next_out = encoded; z.avail_out = raw_size + 1024;
+    CHECK(deflate(&z, Z_FINISH) == Z_STREAM_END);
+    size_t encoded_size = z.total_out;
+    CHECK(deflateEnd(&z) == Z_OK);
+    httpd_req_t req = {.accept="identity", .host="192.0.2.10"};
+    CHECK(asset_reply(&req, encoded, encoded + encoded_size,
+                      "application/javascript; charset=utf-8", true, limit) == ESP_OK);
+    httpd_req_t gzip_req = {.accept="gzip", .host="192.0.2.10"};
+    CHECK(asset_reply(&gzip_req, encoded, encoded + encoded_size,
+                      "application/javascript; charset=utf-8", true, limit) == ESP_OK);
+    if (over) {
+        CHECK(atoi(req.status) == 500 && req.finished == 0);
+        CHECK(atoi(gzip_req.status) == 500 && gzip_req.coding[0] == 0);
+    } else {
+        CHECK(req.finished == 1 && req.bytes == raw_size && !memcmp(req.body, raw, raw_size));
+        CHECK(!strcmp(gzip_req.coding, "gzip") && gzip_req.bytes == encoded_size &&
+              !memcmp(gzip_req.body, encoded, encoded_size));
+    }
+    CHECK(allocations == 0 && live_streams == 0);
+    test_buffer_free(encoded); test_buffer_free(raw);
+    return 0;
+}
 int main(void) {
+    CHECK(check_boundary(128u*1024u, false) == 0);
+    CHECK(check_boundary(128u*1024u, true) == 0);
+    CHECK(check_boundary(143u*1024u, false) == 0);
+    CHECK(check_boundary(143u*1024u, true) == 0);
     struct {const char *value; int coding;} cases[] = {
         {NULL,1}, {"",1}, {"identity",1}, {"br",1}, {"gzip;q=0",1},
         {"gzip;q=0, br;q=1",1}, {"gzip;q=0, *;q=1",1},
@@ -204,7 +250,9 @@ int main(void) {
         CHECK(check(language,"gzip","192.0.2.10",false,1,2)==0);
         CHECK(check(language,"identity","192.0.2.10",false,1,1)==0);
         CHECK(check(language,"identity","192.0.2.10",false,2,1)==0);
-        int chunks = language ? 4 : 2;
+        size_t raw_length = language ? (size_t)(raw_i18n_end - raw_i18n_start) :
+                                       (size_t)(raw_app_end - raw_app_start);
+        int chunks = (int)((raw_length + TINFL_LZ_DICT_SIZE - 1) / TINFL_LZ_DICT_SIZE);
         CHECK(check(language,"identity","192.0.2.10",false,chunks+1,1)==0);
         fail_alloc=true;
         CHECK(check(language,"identity","192.0.2.10",false,0,503)==0);
@@ -217,11 +265,12 @@ int main(void) {
         CHECK(n>=8);
         unsigned char *bad=test_buffer_malloc(n); CHECK(bad); memcpy(bad,data,n);
         ScriptInflate *work=malloc(sizeof(*work)); CHECK(work);
-        CHECK(script_inflate(work,bad,10,NULL)==ESP_FAIL);
-        bad[0]=0; CHECK(script_inflate(work,bad,n,NULL)==ESP_FAIL); bad[0]=data[0];
-        bad[n-8]^=1; CHECK(script_inflate(work,bad,n,NULL)==ESP_FAIL); bad[n-8]^=1;
-        bad[n-4]^=1; CHECK(script_inflate(work,bad,n,NULL)==ESP_FAIL); bad[n-4]^=1;
-        bad[n-1]=0xff; CHECK(script_inflate(work,bad,n,NULL)==ESP_FAIL);
+        size_t limit = language ? 143u*1024u : 128u*1024u;
+        CHECK(script_inflate(work,bad,10,limit,NULL)==ESP_FAIL);
+        bad[0]=0; CHECK(script_inflate(work,bad,n,limit,NULL)==ESP_FAIL); bad[0]=data[0];
+        bad[n-8]^=1; CHECK(script_inflate(work,bad,n,limit,NULL)==ESP_FAIL); bad[n-8]^=1;
+        bad[n-4]^=1; CHECK(script_inflate(work,bad,n,limit,NULL)==ESP_FAIL); bad[n-4]^=1;
+        bad[n-1]=0xff; CHECK(script_inflate(work,bad,n,limit,NULL)==ESP_FAIL);
         free(work); test_buffer_free(bad); CHECK(allocations==0 && live_streams==0);
     }
     printf("both production handlers: full gzip/raw bytes, negotiation, headers and failure cleanup PASS (host workspace %zu)\n",peak_allocation);
@@ -230,16 +279,116 @@ int main(void) {
 '''
 
 
+def write_asset_assembly(directory, suffix):
+    assembly = [".section .rodata"]
+    for index, name in enumerate(ASSETS):
+        encoded_symbol = "_binary_" + name.replace(".", "_")
+        raw_symbol = "raw_app" if index == 0 else "raw_i18n"
+        for symbol, filename in ((encoded_symbol, name + suffix), (raw_symbol, name)):
+            assembly.extend((f".globl {symbol}_start", f"{symbol}_start:",
+                             f'.incbin "{filename}"',
+                             f".globl {symbol}_end", f"{symbol}_end:"))
+    (directory / "assets.S").write_text("\n".join(assembly) + "\n")
+
+
+def write_boundary_assets(directory, route, raw_size):
+    for index, name in enumerate(ASSETS):
+        raw = b"x" * (raw_size if index == route else 1)
+        (directory / name).write_bytes(raw)
+        (directory / (name + ".gz")).write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
+    write_asset_assembly(directory, ".gz")
+
+
+def production_handlers():
+    source = SOURCE.read_text()
+    reply = source[source.index("static esp_err_t reply("):source.index("static esp_err_t json_reply(")]
+    endian = source.index("static uint32_t script_le32(")
+    assets = source[source.rfind("#if defined(", 0, endian):source.index("static esp_err_t page_get(")]
+    scripts = source[source.index("static esp_err_t script_get("):source.index("static const char *const language_codes")]
+    return reply + assets + scripts
+
+
 class SecurityScriptHandlers(unittest.TestCase):
-    def test_real_c_handler_selection(self):
-        source = SOURCE.read_text()
-        reply = source[source.index("static esp_err_t reply("):source.index("static esp_err_t json_reply(")]
-        parser = source.index("static int gzip_quality(")
-        assets = source[source.rfind("#ifdef KATMED_WEB_SECURITY_JS_GZIP", 0, parser):
-                        source.index("static esp_err_t page_get(")]
-        scripts = source[source.index("static esp_err_t script_get("):source.index("static const char *const language_codes")]
+    def compile_and_run(self, directory, extra_flags=(), *, blocks=False):
+        compiler = Path("/usr/bin/cc").resolve(strict=True)
+        info = compiler.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or not os.access(compiler, os.X_OK)):
+            raise RuntimeError("The host fixture requires a root-owned system compiler")
+        program = directory / "handlers"
+        profile = "KATMED_WEB_JS_BLOCKS" if blocks else "KATMED_WEB_SECURITY_JS_GZIP"
+        command = [str(compiler), "-std=c11", "-Wall", "-Wextra", "-Werror", *extra_flags,
+                   f"-D{profile}=1", "handlers.c", "assets.S",
+                   "-lz", "-o", str(program)]
+        env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(directory)}
+        compiled = subprocess.run(command, cwd=directory, env=env,  # nosec B603 - System compiler, fixed inputs in private scratch.
+                                  capture_output=True, text=True)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        # Both callers supply a fresh private TemporaryDirectory containing the compiler output.
+        result = subprocess.run([str(program)], cwd=directory, env=env,  # nosec B603 - Runs the fixture built above.
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_c3_block_handlers(self):
+        main = r'''int main(void) {
+    for (int language = 0; language < 2; language++) {
+        CHECK(check(language, NULL, "192.0.2.10", false, 0, 1) == 0);
+        CHECK(check(language, "gzip", "192.0.2.10", false, 0, 1) == 0);
+        CHECK(check(language, NULL, "bad.invalid", false, 0, 403) == 0);
+        CHECK(check(language, NULL, "192.0.2.10", false, 1, 1) == 0);
+        fail_alloc = true;
+        CHECK(check(language, NULL, "192.0.2.10", false, 0, 503) == 0);
+        fail_alloc = false;
+        fail_inflate = true;
+        CHECK(check(language, NULL, "192.0.2.10", false, 0, 500) == 0);
+        fail_inflate = false;
+
+        const unsigned char *data = language ? _binary_i18n_js_start : _binary_app_js_start;
+        const unsigned char *end = language ? _binary_i18n_js_end : _binary_app_js_end;
+        size_t length = end - data;
+        size_t limit = language ? 143u * 1024u : 128u * 1024u;
+        unsigned char *bad = test_buffer_malloc(length + 1);
+        CHECK(bad);
+        memcpy(bad, data, length);
+        ScriptInflate *work = malloc(sizeof(*work));
+        CHECK(work);
+        size_t raw_size = language ? (size_t)(raw_i18n_end - raw_i18n_start) :
+                                     (size_t)(raw_app_end - raw_app_start);
+        CHECK(script_inflate(work, data, length, raw_size, NULL) == ESP_OK);
+        CHECK(script_inflate(work, data, length, raw_size - 1, NULL) == ESP_FAIL);
+        CHECK(script_inflate(work, bad, length - 1, limit, NULL) == ESP_FAIL);
+        CHECK(script_inflate(work, bad, length + 1, limit, NULL) == ESP_FAIL);
+        bad[length - 1] ^= 1;
+        CHECK(script_inflate(work, bad, length, limit, NULL) == ESP_FAIL);
+        // Corruption in the final block is detected before any script is sent.
+        httpd_req_t req = {.host="192.0.2.10"};
+        CHECK(asset_reply(&req, bad, bad + length, "application/javascript", true, limit) == ESP_OK);
+        CHECK(atoi(req.status) == 500 && req.finished == 0 && req.sends == 1);
+        free(work);
+        test_buffer_free(bad);
+        CHECK(allocations == 0 && live_streams == 0);
+    }
+    return 0;
+}
+'''
         with tempfile.TemporaryDirectory() as directory:
-            temporary = Path(directory)
+            tmp = Path(directory).resolve(strict=True)
+            build(UI, tmp, blocks=True)
+            saved = 0
+            for name in ASSETS:
+                source = (UI / name).read_bytes()
+                (tmp / name).write_bytes(source)
+                saved += len(source) - (tmp / (name + ".blocks")).stat().st_size
+            self.assertGreaterEqual(saved, 90_000)
+            write_asset_assembly(tmp, ".blocks")
+            checks = SUFFIX.split("static int check_boundary(")[0]
+            (tmp / "handlers.c").write_text(PREFIX + production_handlers() + checks + main)
+            self.compile_and_run(tmp, ("-Wno-unused-function",), blocks=True)
+
+    def test_real_c_handler_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory).resolve(strict=True)
             build(UI, temporary)
             elf_path = os.environ.get("KATMED_WEB_TEST_ELF")
             if elf_path:
@@ -259,29 +408,26 @@ class SecurityScriptHandlers(unittest.TestCase):
                         data = section.data()[offset:offset + end["st_value"] - start["st_value"]]
                         self.assertEqual(data, (temporary / (name + ".gz")).read_bytes())
                         (temporary / (name + ".gz")).write_bytes(data)
-            assembly = [".section .rodata"]
             for name in ASSETS:
-                stem = name.replace(".", "_")
-                assembly.extend((f".globl _binary_{stem}_start", f"_binary_{stem}_start:",
-                                 f'.incbin "{temporary / (name + ".gz")}"',
-                                 f".globl _binary_{stem}_end", f"_binary_{stem}_end:"))
-            for name in ASSETS:
-                stem = "raw_app" if name == "app.js" else "raw_i18n"
-                assembly.extend((f".globl {stem}_start", f"{stem}_start:",
-                                 f'.incbin "{UI / name}"',
-                                 f".globl {stem}_end", f"{stem}_end:"))
-            asm = temporary / "assets.S"
-            asm.write_text("\n".join(assembly) + "\n")
+                (temporary / name).write_bytes((UI / name).read_bytes())
+            write_asset_assembly(temporary, ".gz")
             harness = temporary / "handlers.c"
-            harness.write_text(PREFIX + reply + assets + scripts + SUFFIX)
-            program = temporary / "handlers"
-            compiled = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                                       "-DKATMED_WEB_SECURITY_JS_GZIP=1", str(harness), str(asm),
-                                       "-lz", "-o", str(program)], capture_output=True, text=True)
-            self.assertEqual(compiled.returncode, 0, compiled.stderr)
-            result = subprocess.run([str(program)], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            harness.write_text(PREFIX + production_handlers() + SUFFIX)
+            result = self.compile_and_run(temporary)
             self.assertIn("PASS", result.stdout)
+
+    def test_routed_asset_limits(self):
+        for language, limit in ((0, 128 * 1024), (1, 143 * 1024)):
+            for over in (False, True):
+                with self.subTest(language=language, over=over), tempfile.TemporaryDirectory() as directory:
+                    tmp = Path(directory).resolve(strict=True)
+                    write_boundary_assets(tmp, language, limit + int(over))
+                    expected_identity, expected_gzip = (500, 500) if over else (1, 2)
+                    main = (f'int main(void) {{ CHECK(check({language},"identity","192.0.2.10",false,0,{expected_identity})==0); '
+                            f'CHECK(check({language},"gzip","192.0.2.10",false,0,{expected_gzip})==0); return 0; }}\n')
+                    harness = tmp / "handlers.c"
+                    harness.write_text(PREFIX + production_handlers() + SUFFIX.split("int main(void)")[0] + main)
+                    self.compile_and_run(tmp, ("-Wno-unused-function",))
 
 
 if __name__ == "__main__":

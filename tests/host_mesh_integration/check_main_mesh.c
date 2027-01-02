@@ -35,9 +35,9 @@ void katmed_usb_console_reply(const char *reply) {
 }
 void katmed_mesh_stop(void) { ++mesh_stops; }
 void esp_restart(void) { ++restarts; }
-esp_err_t katmed_time_idf_set_root(KatmedTime *time,bool is_root,bool has_ip,
+esp_err_t katmed_time_idf_set_root(KatmedTime *time,bool is_root,uint32_t ip_generation,
                                     const uint8_t *server,size_t length) {
-    (void)time;(void)is_root;(void)has_ip;(void)server;(void)length;
+    (void)time;(void)is_root;(void)ip_generation;(void)server;(void)length;
     return ESP_OK;
 }
 

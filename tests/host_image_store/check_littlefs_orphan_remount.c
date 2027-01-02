@@ -2,6 +2,7 @@
 #include "lfs.h"
 
 #include <assert.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,13 @@
 #define CACHE_SIZE 256u
 
 static uint8_t flash[BLOCK_SIZE * BLOCK_COUNT];
+static jmp_buf power_cut;
+static unsigned writes_until_cut;
+
+static bool cut_this_write(void)
+{
+    return writes_until_cut != 0u && --writes_until_cut == 0u;
+}
 
 static int bd_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off,
                    void *buffer, lfs_size_t size)
@@ -29,10 +37,13 @@ static int bd_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off,
     if (block >= BLOCK_COUNT || off + size > BLOCK_SIZE) return LFS_ERR_IO;
     const uint8_t *input = buffer;
     uint8_t *output = &flash[block * BLOCK_SIZE + off];
-    for (lfs_size_t i = 0; i < size; ++i) {
+    bool interrupted = cut_this_write();
+    lfs_size_t written = interrupted ? size / 2u : size;
+    for (lfs_size_t i = 0; i < written; ++i) {
         if ((output[i] & input[i]) != input[i]) return LFS_ERR_IO;
         output[i] &= input[i];
     }
+    if (interrupted) longjmp(power_cut, 1);
     return 0;
 }
 
@@ -40,7 +51,10 @@ static int bd_erase(const struct lfs_config *c, lfs_block_t block)
 {
     (void)c;
     if (block >= BLOCK_COUNT) return LFS_ERR_IO;
-    memset(&flash[block * BLOCK_SIZE], 0xff, BLOCK_SIZE);
+    bool interrupted = cut_this_write();
+    memset(&flash[block * BLOCK_SIZE], 0xff,
+           interrupted ? BLOCK_SIZE / 2u : BLOCK_SIZE);
+    if (interrupted) longjmp(power_cut, 1);
     return 0;
 }
 
@@ -116,7 +130,9 @@ static void assert_bytes(lfs_t *fs, const char *path, const char *expected)
 static bool exists(lfs_t *fs, const char *path)
 {
     struct lfs_info info;
-    return lfs_stat(fs, path, &info) == 0;
+    int result = lfs_stat(fs, path, &info);
+    assert(result == 0 || result == LFS_ERR_NOENT);
+    return result == 0;
 }
 
 static void recover(lfs_t *fs)
@@ -127,6 +143,53 @@ static void recover(lfs_t *fs)
     assert(katmed_image_store_cleanup_entries(&context, littlefs_next,
                                                littlefs_remove));
     assert(lfs_dir_close(fs, &context.dir) == 0);
+}
+
+static bool interrupted_publish(lfs_t *fs, unsigned write_number)
+{
+    if (setjmp(power_cut) != 0) return true;
+    writes_until_cut = write_number;
+    assert(lfs_rename(fs, "/user-images/.upload-12345678.tmp",
+                      "/user-images/img-00000002.jpg") == 0);
+    writes_until_cut = 0u;
+    return false;
+}
+
+static void check_interrupted_publish(const struct lfs_config *config)
+{
+    static uint8_t before_publish[sizeof(flash)];
+    static const char original[] = "/user-images/img-00000001.jpg";
+    static const char temporary[] = "/user-images/.upload-12345678.tmp";
+    static const char published[] = "/user-images/img-00000002.jpg";
+    lfs_t fs;
+    assert(lfs_mount(&fs, config) == 0);
+    create_bytes(&fs, temporary, "complete upload");
+    assert(lfs_unmount(&fs) == 0);
+    memcpy(before_publish, flash, sizeof(flash));
+
+    unsigned cuts = 0u;
+    for (unsigned write = 1u;; ++write) {
+        memcpy(flash, before_publish, sizeof(flash));
+        assert(lfs_mount(&fs, config) == 0);
+        bool interrupted = interrupted_publish(&fs, write);
+        if (interrupted) {
+            ++cuts;
+            /* The interrupted filesystem instance is discarded without unmount. */
+            memset(&fs, 0, sizeof(fs));
+            assert(lfs_mount(&fs, config) == 0);
+        }
+        bool visible = exists(&fs, published);
+        assert(visible || interrupted);
+        if (visible) assert_bytes(&fs, published, "complete upload");
+        recover(&fs);
+        assert_bytes(&fs, original, "replacement");
+        assert(!exists(&fs, temporary));
+        assert(exists(&fs, published) == visible);
+        assert(lfs_unmount(&fs) == 0);
+        if (!interrupted) break;
+    }
+    assert(cuts > 0u);
+    printf("LittleFS publication interruption points checked: %u\n", cuts);
 }
 
 int main(void)
@@ -153,7 +216,7 @@ int main(void)
                       "/user-images/img-00000001.jpg") == 0);
     assert_bytes(&fs, "/user-images/img-00000001.jpg", "replacement");
     create_file(&fs, "/user-images/readme.txt");
-    assert(lfs_unmount(&fs) == 0); /* Simulated abrupt power loss. */
+    assert(lfs_unmount(&fs) == 0);
 
     assert(lfs_mount(&fs, &config) == 0);
     recover(&fs);
@@ -163,6 +226,8 @@ int main(void)
     recover(&fs); /* Idempotent recovery after the remount. */
     assert(exists(&fs, "/user-images/img-00000001.jpg"));
     assert(lfs_unmount(&fs) == 0);
+
+    check_interrupted_publish(&config);
 
     assert(lfs_mount(&fs, &config) == 0);
     create_file(&fs, "/user-images/.upload-abcdef12.tmp");

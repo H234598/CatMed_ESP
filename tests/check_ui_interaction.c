@@ -45,11 +45,13 @@ int main(int argc, char **argv)
     assert(argc == 3);
     Host host = {.width = atoi(argv[1]), .height = atoi(argv[2]), .result = UI_SUBMIT_COMMITTED};
     host.frame = calloc((size_t)host.width*host.height, 2);
-    uint16_t *buffer = calloc((size_t)host.width*16, 2);
+    size_t buffer_pixels = (size_t)(host.width == 172 ? 320 : host.width)*16u;
+    uint16_t *buffer = calloc(buffer_pixels, sizeof(*buffer));
     lv_init();
     lv_display_t *display = lv_display_create(host.width, host.height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(display, buffer, NULL, host.width*16u*2u, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_buffers(display, buffer, NULL, buffer_pixels*sizeof(*buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     lv_display_set_user_data(display, &host);
     UiServices services = {.context = &host, .submit = submit,
@@ -150,6 +152,7 @@ int main(int argc, char **argv)
     interaction.greeting_visible = false;
     /* Four completed impulses survive a single 0/500ms projection gap. */
     ui_render(&state, &local, BACKGROUND, &clock);
+    interaction.grant_id = 4;
     interaction.impulse_count = 4;
     for (unsigned n = 0; n < 4; ++n)
         interaction.impulses[n] = (KatmedInteractionImpulse){.grant_id = 4,
@@ -164,12 +167,90 @@ int main(int argc, char **argv)
     assert(consumed == 4);
     assert(ui_current_view() == BACKGROUND);
     interaction.impulse_count = 1;
+    interaction.grant_id = 5;
     interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 5,
         .impulse_id = 99, .duration_ms = 180, .valid_until_ms = 10000};
     project(&state, &local, &clock, 4400);
     assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
     ++interaction.authority_generation;
     project(&state, &local, &clock, 4450);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* Losing synchronization without disconnecting must end local replay. */
+    interaction.impulse_count = 1;
+    interaction.grant_id = 6;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 6,
+        .impulse_id = 100, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4460);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    const unsigned consumed_before_loss = consumed;
+    interaction.synchronized = false;
+    project(&state, &local, &clock, 4500);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    interaction.impulse_count = 1;
+    interaction.impulses[0].impulse_id = 101;
+    project(&state, &local, &clock, 4510);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    assert(consumed == consumed_before_loss);
+    interaction.impulse_count = 0;
+    interaction.synchronized = true;
+    project(&state, &local, &clock, 4520);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* The coordinator's grant change invalidates replay, even while synchronized. */
+    interaction.grant_id = 7;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 7,
+        .impulse_id = 1, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4530);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.grant_id = 0;
+    project(&state, &local, &clock, 4550);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+
+    interaction.grant_id = 8;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 8,
+        .impulse_id = 1, .duration_ms = 2300, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4560);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    const unsigned consumed_before_grant_change = consumed;
+    interaction.grant_id = 9;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 9,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4600);
+    assert(consumed == consumed_before_grant_change + 1);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    project(&state, &local, &clock, 4780);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* A gap separates impulses of one grant, but must not delay a new sender. */
+    const unsigned consumed_before_gap = consumed;
+    interaction.impulse_count = 1;
+    interaction.impulses[0].impulse_id = 2;
+    project(&state, &local, &clock, 4790);
+    assert(consumed == consumed_before_gap);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    interaction.grant_id = 10;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 10,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4800);
+    assert(consumed == consumed_before_gap + 1);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    project(&state, &local, &clock, 4980);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
+    /* A newer live pulse may arrive before a delayed replay has finished. */
+    interaction.grant_id = 11;
+    interaction.impulse_count = 1;
+    interaction.impulses[0] = (KatmedInteractionImpulse){.grant_id = 11,
+        .impulse_id = 1, .duration_ms = 180, .valid_until_ms = 7200};
+    project(&state, &local, &clock, 4981);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.impulse_id = 2;
+    interaction.receive_white = true;
+    interaction.receive_until_ms = 5740;
+    project(&state, &local, &clock, 4990);
+    assert(host.frame[host.width*(host.height/2)+host.width/2] == 0xffff);
+    interaction.receive_white = false;
+    project(&state, &local, &clock, 4995);
     assert(host.frame[host.width*(host.height/2)+host.width/2] != 0xffff);
     /* Reception is visible on every other normal page, preserves its view. */
     UiView views[] = {CLOCK, SETTINGS, UI_VIEW_STATUS, UI_VIEW_PLACEHOLDER};
@@ -181,6 +262,23 @@ int main(int argc, char **argv)
         interaction.receive_white = false;
         project(&state, &local, &clock, 5000+n*100);
     }
+    interaction.receive_white = true;
+    ui_render(&state, &local, BACKGROUND, &clock); draw();
+    const size_t top_pixel = host.width*5 + host.width/2;
+    assert(host.frame[top_pixel] == 0xffff);
+    interaction.greeting_visible = true;
+    interaction.greeting_id = 10;
+    interaction.greeting_until_ms = 7000;
+    project(&state, &local, &clock, 5350);
+    assert(host.frame[top_pixel] != 0xffff);
+    const unsigned overlapping_flushes = host.flush_calls;
+    project(&state, &local, &clock, 5380);
+    assert(host.flush_calls == overlapping_flushes &&
+           "steady reception behind a greeting must not cause another transfer");
+    tap(host.width/2, host.height/2, 5390);
+    project(&state, &local, &clock, 5500);
+    assert(!interaction.greeting_visible && host.frame[top_pixel] == 0xffff);
+    interaction.receive_white = false;
     ui_render(&state, &local, SETTINGS, &clock);
     click_label(lv_screen_active(), "Morsecode");
     project(&state, &local, &clock, 5600);
@@ -287,6 +385,60 @@ int main(int argc, char **argv)
     project(&state, &local, &clock, 11300);
     assert(ui_current_view() == UI_VIEW_PLACEHOLDER);
     assert(host.frame[12*host.width+host.width/2] != blue); /* exit */
+    if (host.width == 172 && host.height == 320) {
+        /* A C6 rebuild must cancel the old sender once and consume its held touch. */
+        interaction.mode = KATMED_INTERACTION_OWNER;
+        interaction.connected = interaction.synchronized = true;
+        interaction.can_request = interaction.owns_token = interaction.key_down = true;
+        interaction.grant_id = 388;
+        ui_render(&state, &local, SETTINGS, &clock);
+        click_label(lv_screen_active(), "Morsecode");
+        project(&state, &local, &clock, 11700);
+        assert(ui_current_view() == UI_VIEW_INTERACTION);
+        ui_touch_sample(false, 0, 0, true, 11710); /* consume menu opening release */
+        send = lv_obj_get_parent(find_label(lv_screen_active(), "Senden"));
+        int old_x = lv_obj_get_x(send) + lv_obj_get_width(send)/2;
+        int old_y = lv_obj_get_y(send) + lv_obj_get_height(send)/2;
+        assert(old_x > 0 && old_x < host.width && old_y > 0 && old_y < host.height);
+        before = input_count;
+        ui_touch_sample(true, old_x, old_y, true, 11800);
+        assert(input_count == before+1);
+        assert(inputs[before].kind == KATMED_INTERACTION_DOWN);
+        assert(inputs[before].contact_id != 0 && inputs[before].grant_id == 388);
+        assert(inputs[before].menu_entry == interaction.menu_entry);
+
+        /* Follow Main's C6 preparation, Board rotation and visible render path. */
+        assert(ui_prepare_display_rebuild());
+        lv_display_set_rotation(display, LV_DISPLAY_ROTATION_90);
+        local.orientation = ORIENTATION_90;
+        host.width = lv_display_get_horizontal_resolution(display);
+        host.height = lv_display_get_vertical_resolution(display);
+        assert(host.width == 320 && host.height == 172);
+        project(&state, &local, &clock, 12810);
+        assert(ui_current_view() == UI_VIEW_INTERACTION);
+        assert(input_count == before+2);
+        assert(inputs[before+1].kind == KATMED_INTERACTION_CANCEL);
+        assert(inputs[before+1].contact_id == inputs[before].contact_id);
+        assert(inputs[before+1].grant_id == inputs[before].grant_id);
+
+        send = lv_obj_get_parent(find_label(lv_screen_active(), "Senden"));
+        assert(send && !lv_obj_is_hidden(send));
+        int new_x = lv_obj_get_x(send) + lv_obj_get_width(send)/2;
+        int new_y = lv_obj_get_y(send) + lv_obj_get_height(send)/2;
+        assert(new_x > 0 && new_x < host.width && new_y > 0 && new_y < host.height);
+        ui_touch_sample(true, new_x, new_y, true, 12820);
+        ui_touch_sample(true, new_x+1, new_y+1, true, 12830);
+        assert(input_count == before+2);
+        ui_touch_sample(false, 0, 0, true, 12840);
+        assert(input_count == before+2);
+        tap(new_x, new_y, 12900);
+        assert(input_count == before+4);
+        assert(inputs[before+2].kind == KATMED_INTERACTION_DOWN);
+        assert(inputs[before+3].kind == KATMED_INTERACTION_UP);
+        assert(inputs[before+2].contact_id != inputs[before].contact_id);
+        assert(inputs[before+3].contact_id == inputs[before+2].contact_id);
+        assert(inputs[before+2].grant_id == 388 && inputs[before+3].grant_id == 388);
+    }
     lv_display_delete(display); lv_deinit(); free(buffer); free(host.frame);
     return 0;
 }

@@ -13,12 +13,14 @@ inline constexpr char kHostWifiEvent[]="WIFI_EVENT";
 constexpr int32_t IP_EVENT_STA_GOT_IP=1;
 constexpr int32_t IP_EVENT_STA_LOST_IP=2;
 constexpr int32_t WIFI_EVENT_STA_DISCONNECTED=3;
+constexpr int32_t WIFI_EVENT_STA_CONNECTED=4;
 using esp_event_handler_t=void (*)(void *,esp_event_base_t,int32_t,void *);
 esp_err_t esp_event_loop_create_default();
 esp_err_t esp_event_handler_register(esp_event_base_t,int32_t,esp_event_handler_t,void *);
 esp_err_t esp_netif_init();
 struct esp_netif_t { char hostname[32]{}; };
 struct esp_netif_ip_info_t { struct { uint32_t addr; } ip; };
+struct ip_event_got_ip_t { esp_netif_t *esp_netif; esp_netif_ip_info_t ip_info; bool ip_changed; };
 enum esp_netif_dhcp_status_t { ESP_NETIF_DHCP_INIT, ESP_NETIF_DHCP_STARTED, ESP_NETIF_DHCP_STOPPED };
 inline esp_netif_t host_station;
 inline esp_netif_t host_replacement,host_ap;
@@ -84,7 +86,7 @@ struct esp_mesh_lite_msg_config_t {
 constexpr int ESP_MESH_LITE_RAW_MSG=1;
 void esp_mesh_lite_init(esp_mesh_lite_config_t *);
 void esp_mesh_lite_start();
-esp_err_t esp_mesh_lite_connect();
+void esp_mesh_lite_connect();
 uint8_t esp_mesh_lite_get_level();
 esp_err_t esp_mesh_lite_disconnect();
 esp_err_t esp_mesh_lite_set_argot(uint32_t);
@@ -101,3 +103,8 @@ QueueHandle_t xQueueCreate(unsigned,size_t);
 int xQueueSend(QueueHandle_t,const void *,unsigned);
 int xQueueReceive(QueueHandle_t,void *,unsigned);
 int xQueueReset(QueueHandle_t);
+
+/* Thin existing-engine diagnostic test surface; real SDK connect is void. */
+struct wifi_event_sta_disconnected_t { uint8_t reason; };
+int64_t esp_timer_get_time();
+void host_event_log(const char *,const char *,...) __attribute__((format(printf,2,3)));

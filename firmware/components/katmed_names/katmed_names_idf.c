@@ -50,6 +50,27 @@ static StoreResult file_size(void *arg,unsigned bank,uint32_t *size)
     *size=(uint32_t)st.st_size;
     return STORE_OK;
 }
+StoreResult names_idf_group_state(void *context)
+{
+    NamesIdf *b=context;
+    if(!b||!b->nvs||!b->nvs->opened)return STORE_UNAVAILABLE;
+    const NamesKey keys[]={NAMES_CTL,NAMES_VIEW};
+    for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);++i){
+        size_t length=0;
+        const esp_err_t result=nvs_get_blob(b->nvs->handle,key(keys[i]),NULL,&length);
+        if(result==ESP_OK)return STORE_OK;
+        if(result!=ESP_ERR_NVS_NOT_FOUND)return STORE_IO;
+    }
+    size_t total=0,used=0;
+    if(esp_littlefs_info(KATMED_USER_IMAGE_PARTITION_LABEL,&total,&used)!=ESP_OK)
+        return STORE_IO;
+    for(unsigned bank=0;bank<2;++bank){
+        uint32_t length=0;
+        const StoreResult result=file_size(b,bank,&length);
+        if(result!=STORE_NOT_FOUND)return result;
+    }
+    return STORE_NOT_FOUND;
+}
 static int handle(NamesIdf *b,unsigned bank,bool create)
 {
     if(bank>1)return -1;

@@ -111,6 +111,36 @@ static void press_morse(lv_obj_t *screen, uint64_t when_ms,
     assert(ui_current_view() == MORSE);
 }
 
+static ClockSample core_clock(uint64_t when_ms)
+{
+    return (ClockSample){.monotonic_ms = when_ms, .domain = 1};
+}
+
+/* Set up a medication countdown through the reducer, including its boot
+ * dismissal and settings restart. No confirmation fields are fabricated. */
+static AppState medication_countdown(void)
+{
+    SharedSettings settings = app_default_settings();
+    settings.medication_seconds = 3;
+    const uint8_t catalog[KATMED_CATALOG_BYTES] = {0x42};
+    ClockSample initial = core_clock(1000);
+    AppState state = {0};
+    assert(app_init(&state, &settings, &initial,
+                    (EventId){.device = 7, .epoch = 1, .sequence = 1},
+                    1, catalog) == APP_OK);
+    AppEffects effects = {0};
+    assert(app_dismiss_boot_alarm(&state, &initial, &effects) == APP_OK);
+    AppEvent restart = {.kind = EVENT_SET_MEDICATION_INTERVAL,
+                        .id = {.device = 7, .epoch = 1, .sequence = 2},
+                        .sender = 7, .round = state.round,
+                        .parent_revision = state.revision,
+                        .occurred_at = initial, .coordinator_accepted = true};
+    restart.value.interval_seconds = 3;
+    assert(app_apply_event(&state, &restart, &initial, &effects) == APP_OK);
+    assert(!state.alarm_active && state.start_reason == START_SETTINGS);
+    return state;
+}
+
 int main(void)
 {
     Host host = {.width = 240, .height = 240, .result = UI_SUBMIT_COMMITTED};
@@ -217,6 +247,79 @@ int main(void)
     ui_touch_sample(false, 0, 0, true, resumed_pause_end + 70u);
     assert(ui_current_view() == BACKGROUND);
     render_current(&state, &local, &clock, resumed_pause_end + 80u);
+    assert(host.submit_calls == 3 && host.store_calls == 3);
+
+    /* A regular confirmation delivered by Mesh must resume the exact white
+     * Morse half-phase already in progress when that round interrupted it. */
+    const uint64_t remote_start = 3910;
+    const uint64_t remote_first_end = morse_first_transition(remote_start);
+    const uint64_t remote_alarm_at = remote_start +
+        (remote_first_end - remote_start) / 2u;
+    assert(remote_alarm_at == 4000);
+    AppState remote = medication_countdown();
+    AppEffects effects = {0};
+    /* The UI first sees the inactive state, then the reducer's due alarm. */
+    ClockSample before_due = core_clock(remote_start);
+    assert(app_tick(&remote, &before_due, &effects) == APP_OK);
+    assert(!remote.alarm_active);
+    render_current(&remote, &local, &clock, remote_start);
+    swipe(150, 60, remote_start);
+    render_current(&remote, &local, &clock, remote_start);
+    assert(ui_current_view() == SETTINGS);
+    press_morse(lv_screen_active(), remote_start + 10u, true, remote_start + 20u);
+    render_at(&remote, &local, &clock, &host, remote_alarm_at - 1u, 0xffff);
+    ClockSample due = core_clock(remote_alarm_at);
+    assert(app_tick(&remote, &due, &effects) == APP_OK);
+    assert(effects.alarm_started && remote.alarm_active);
+    render_current(&remote, &local, &clock, remote_alarm_at);
+    assert(ui_current_view() == ALARM);
+    const AlarmRoundId interrupted_round = remote.round;
+    AppState leaf = remote;
+    const uint64_t confirmed_at = remote_alarm_at + 1000u;
+    ClockSample confirmed_clock = core_clock(confirmed_at);
+    AppEvent mesh_confirm = {.kind = EVENT_CONFIRM,
+                             .id = {.device = 8, .epoch = 1, .sequence = 1},
+                             .sender = 8, .round = remote.round,
+                             .parent_revision = remote.revision,
+                             .occurred_at = confirmed_clock,
+                             .coordinator_accepted = true};
+    assert(app_apply_event(&remote, &mesh_confirm, &confirmed_clock, &effects) == APP_OK);
+    assert(effects.alarm_ended && remote.has_last_confirmation &&
+           !remote.alarm_active &&
+           remote.last_confirmed_round.ordinal == interrupted_round.ordinal);
+    StateSnapshot confirmed_snapshot = {0};
+    assert(app_make_snapshot(&remote, &confirmed_clock, &confirmed_snapshot) == APP_OK);
+    AppEvent adopt = {.kind = EVENT_ADOPT_SNAPSHOT,
+                      .id = {.device = 8, .epoch = 1, .sequence = 2},
+                      .sender = 8, .round = leaf.round,
+                      .parent_revision = leaf.revision,
+                      .occurred_at = confirmed_clock,
+                      .coordinator_accepted = true};
+    adopt.value.snapshot = &confirmed_snapshot;
+    assert(app_apply_event(&leaf, &adopt, &confirmed_clock, &effects) == APP_OK);
+    assert(effects.alarm_ended && !leaf.alarm_active && leaf.has_last_confirmation);
+    remote = leaf;
+    render_current(&remote, &local, &clock, confirmed_at);
+    assert(ui_current_view() == MORSE);
+    assert(host.submit_calls == 3 && host.store_calls == 3);
+    render_at(&remote, &local, &clock, &host,
+              confirmed_at + remote_first_end - remote_alarm_at - 1u, 0xffff);
+    render_at(&remote, &local, &clock, &host,
+              confirmed_at + remote_first_end - remote_alarm_at, 0x0000);
+
+    /* The previous confirmation remains in a valid older model. When the
+     * next due round interrupts Morse, that stale confirmation cannot resume
+     * it if an old inactive model is rendered. */
+    AppState stale_confirmed_model = remote;
+    ClockSample next_due = core_clock(confirmed_at + 3000u);
+    assert(app_tick(&remote, &next_due, &effects) == APP_OK);
+    assert(effects.alarm_started && remote.alarm_active &&
+           remote.round.ordinal == interrupted_round.ordinal + 1u);
+    render_current(&remote, &local, &clock, next_due.monotonic_ms);
+    assert(ui_current_view() == ALARM);
+    render_current(&stale_confirmed_model, &local, &clock,
+                   next_due.monotonic_ms + 100u);
+    assert(ui_current_view() == BACKGROUND);
     assert(host.submit_calls == 3 && host.store_calls == 3);
     lv_indev_delete(indev);
     lv_display_delete(display);
