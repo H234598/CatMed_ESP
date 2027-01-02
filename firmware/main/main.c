@@ -745,6 +745,34 @@ static bool apply_time_sample(Runtime *rt, const ClockSample *sample)
                              &effects, &core_result) == STORE_OK;
 }
 
+static void poll_root_time(Runtime *rt, uint32_t root_ip_generation)
+{
+    if (!rt->store_ready || !rt->store.record.provision.configured || rt->reboot_required)
+        return;
+    const StoreProvision *provision = &rt->store.record.provision;
+    if (katmed_time_idf_set_root(&rt->time,
+        rt->mesh_started && katmed_mesh_is_coordinator(), root_ip_generation,
+        provision->time_source, provision->time_source_length) != ESP_OK)
+        return;
+
+    const KatmedTime previous = rt->time;
+    ClockSample new_sync;
+    uint32_t server_ipv4;
+    if (!katmed_time_idf_poll(&rt->time, &new_sync, &server_ipv4)) return;
+    if (katmed_mesh_root_ip_generation() != root_ip_generation) {
+        rt->time = previous;
+        katmed_time_mark_holdover(&rt->time);
+        return;
+    }
+    if (!apply_time_sample(rt, &new_sync)) {
+        rt->time = previous;
+        return;
+    }
+    rt->utc_source=1;
+    manual_clock_marker=0;
+    katmed_time_idf_commit_sync_source(server_ipv4);
+}
+
 static bool time_shareable(void *context) {
     const Runtime *rt=context;return rt && (rt->utc_source==1 || rt->utc_source==2);
 }
@@ -3337,27 +3365,7 @@ void app_main(void)
         katmed_time_set_link(&runtime.time, root_ip ||
                              (runtime.mesh_started && katmed_mesh_peer_recent() &&
                               !katmed_mesh_is_coordinator()));
-        if (runtime.store_ready && runtime.store.record.provision.configured &&
-            !runtime.reboot_required) {
-            const StoreProvision *provision = &runtime.store.record.provision;
-            const esp_err_t time_result = katmed_time_idf_set_root(&runtime.time,
-                runtime.mesh_started && katmed_mesh_is_coordinator(), root_ip_generation,
-                provision->time_source, provision->time_source_length);
-            if (time_result == ESP_OK) {
-                const KatmedTime previous = runtime.time;
-                ClockSample new_sync;
-                uint32_t server_ipv4;
-                if (katmed_time_idf_poll(&runtime.time, &new_sync, &server_ipv4)) {
-                    if (!apply_time_sample(&runtime, &new_sync))
-                        runtime.time = previous;
-                    else {
-                        runtime.utc_source=1;
-                        manual_clock_marker=0;
-                        katmed_time_idf_commit_sync_source(server_ipv4);
-                    }
-                }
-            }
-        }
+        poll_root_time(&runtime, root_ip_generation);
         now = clock_sample(runtime.boot_domain);
         tick_runtime(&runtime, &now);
         display_policy_step(&runtime,&now);

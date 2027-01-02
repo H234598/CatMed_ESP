@@ -339,6 +339,26 @@ void katmed_mesh_device_name(char *out,size_t capacity,bool *assigned,bool *unce
 bool katmed_mesh_radio_channel(uint8_t *channel) {*channel=0;return false;}
 void katmed_mesh_counts(KatmedMeshCounts *out) {*out=(KatmedMeshCounts){0};}
 uint32_t katmed_mesh_sta_ip_generation(void) {return 0;}
+static uint32_t fake_root_generation;
+static unsigned published_sync_sources;
+uint32_t katmed_mesh_root_ip_generation(void) {return fake_root_generation;}
+esp_err_t katmed_time_idf_set_root(KatmedTime *time, bool is_root, uint32_t generation,
+                                   const uint8_t *server, size_t length) {
+    (void)time;(void)generation;(void)server;(void)length;
+    return is_root ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+bool katmed_time_idf_poll(KatmedTime *time, ClockSample *sample, uint32_t *server_ipv4) {
+    const uint64_t now = (uint64_t)fake_microseconds / 1000;
+    assert(katmed_time_accept_utc(time,now,1768464000000LL,CLOCK_SYNCHRONIZED));
+    *sample=katmed_time_sample(time,now);
+    *server_ipv4=1;
+    return true;
+}
+void katmed_time_idf_commit_sync_source(uint32_t server_ipv4) {
+    assert(server_ipv4==1);
+    ++published_sync_sources;
+}
+
 uint32_t katmed_time_idf_sync_server_ipv4(uint32_t generation) {(void)generation;return 0;}
 void katmed_mesh_notify_local_commit(void) { ++fake_mesh_notifications; }
 KatmedMeshResult katmed_mesh_submit_shared(const AppEvent *event,
@@ -401,6 +421,31 @@ static UiSubmitResult submit_due_confirm(void)
     }
     const UiRequest confirm = {.kind=UI_REQUEST_CONFIRM};
     return submit_ui(&runtime,&confirm);
+}
+
+static void test_wifi_generation_change_during_sntp(void) {
+    committed_length=0;fake_microseconds=5000000;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    const StoreProvision provision={.configured=true,.network_mode=STORE_NETWORK_ONLINE,
+        .group={1},.secret={1},.ssid_length=1,.ssid={'a'},.password_length=8,
+        .password={'1','2','3','4','5','6','7','8'},.time_source_length=1,.time_source={'a'}};
+    assert(store_save_setup(&runtime.store,&provision)==STORE_OK);
+    assert(katmed_time_accept_utc(&runtime.time,4000,1768463997000LL,CLOCK_SYNCHRONIZED));
+    katmed_time_set_link(&runtime.time,true);
+    runtime.mesh_started=true;
+    fake_mesh_coordinator=true;
+    fake_root_generation=3;
+    runtime.utc_source=2;
+    const unsigned before=writes;
+    poll_root_time(&runtime,1);
+    const ClockSample old=katmed_time_sample(&runtime.time,5000);
+    assert(old.utc_ms==1768463998000LL && old.quality==CLOCK_HOLDOVER);
+    assert(published_sync_sources==0 && runtime.utc_source==2 && writes==before);
+    fake_microseconds=6000000;
+    poll_root_time(&runtime,3);
+    assert(katmed_time_sample(&runtime.time,6000).quality==CLOCK_SYNCHRONIZED);
+    assert(published_sync_sources==1 && runtime.utc_source==1);
+    puts("SNTP observation from a superseded WLAN generation leaves the previous clock in holdover");
 }
 
 static void test_runtime_setup_and_emergency(void) {
@@ -2639,6 +2684,9 @@ static void test_reset_display_close_retry(void)
 
 int main(int argc, char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"sntp_generation")) {
+        test_wifi_generation_change_during_sntp();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"reset_display_retry")) {
         test_reset_display_close_retry();return 0;
     }
