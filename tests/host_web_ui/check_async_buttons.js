@@ -570,6 +570,57 @@ async function checkWifiWriteRefresh() {
   console.log("Wi-Fi save and delete handle failed refresh and expired login without repeating the write: OK");
 }
 
+async function checkWifiCompletionAfterSessionChange() {
+  const cases = [
+    {action: "save", method: "PUT", status: 200},
+    {action: "delete", method: "DELETE", status: 200},
+    {action: "reconnect", method: "POST", status: 200},
+    {action: "reconnect", method: "POST", status: 401},
+    {action: "save", method: "PUT", status: 503, duringRefresh: true},
+    {action: "delete", method: "DELETE", status: 401, duringRefresh: true},
+    {action: "reload", method: "GET", status: 401}
+  ];
+  for (const {action, method, status, duringRefresh} of cases) {
+    await loadWifiEdit();
+    window.__testShow("private-view");
+    const before = calls.length;
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    if (duringRefresh) replies.push({status: 200, body: {saved: true}});
+    replies.push({status, hold, body: status === 401 ? {error: "expired"} : {}});
+    const actions = {
+      save: () => submit("wifi-profile-form"),
+      delete: () => wifiListAction("delete", {profileDelete: "2"}),
+      reconnect: () => invoke("wifi-reconnect"),
+      reload: () => invoke("wifi-reload")
+    };
+    const pending = actions[action]();
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = duringRefresh ? [method, "GET"] : [method];
+    assert.deepEqual(calls.slice(before).map(call => call.options.method), expected);
+    const current = {authenticated: true, csrf_token: "fixture-new-session"};
+    const profileList = [keptWifi];
+    window.__testState.bootstrap = current;
+    window.__testState.wifiProfiles = profileList;
+    element("wifi-profile-form").dataset.editId = "2";
+    element("wifi-priority").value = "4";
+    element("wifi-state").textContent = "Current profile list";
+    element("notice").textContent = "Current session feedback";
+    release();
+    await pending;
+    assert.deepEqual(calls.slice(before).map(call => call.options.method), expected,
+      "the old action must not refresh or reauthenticate the new session");
+    assert.equal(window.__testState.bootstrap, current);
+    assert.equal(window.__testState.wifiProfiles, profileList);
+    assert.equal(element("wifi-profile-form").dataset.editId, "2");
+    assert.equal(element("wifi-priority").value, "4");
+    assert.equal(element("wifi-state").textContent, "Current profile list");
+    assert.equal(element("notice").textContent, "Current session feedback");
+    assert.equal(replies.length, 0);
+  }
+  console.log("Wi-Fi responses from a previous session leave the current session untouched: OK");
+}
+
 async function checkWifiReconnectCanBeRequestedAgain() {
   await loadWifiEdit();
   window.__testShow("private-view");
@@ -796,6 +847,10 @@ async function checkRuntimeSetupActions(first) {
   }
   if (process.argv[2] === "runtime_setup_save" || process.argv[2] === "runtime_setup_exit") {
     await checkRuntimeSetupActions(process.argv[2] === "runtime_setup_save" ? "save" : "exit");
+    return;
+  }
+  if (process.argv[2] === "wifi_session_completion") {
+    await checkWifiCompletionAfterSessionChange();
     return;
   }
   if (process.argv[2] === "wifi_valid_edit") {
@@ -1702,6 +1757,7 @@ async function checkRuntimeSetupActions(first) {
   await checkWifiStaleEdit();
   await checkWifiEditorPending();
   await checkWifiWriteRefresh();
+  await checkWifiCompletionAfterSessionChange();
   await checkWifiReconnectCanBeRequestedAgain();
   await checkRuntimeSetupActions("save");
   await checkRuntimeSetupActions("exit");
