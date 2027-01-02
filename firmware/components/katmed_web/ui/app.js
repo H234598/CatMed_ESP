@@ -61,7 +61,7 @@
     document.title = tr(originalTitle);
     const select = $("language-select");
     if (!select.value || select.value === previous) select.value = language;
-    if (setupRevision !== null) renderSetupState();
+    if (setup) renderSetupState();
     if (serverIdentityKey !== null)
       $("server-identity-state").textContent = tr(serverIdentityKey);
     if (localeChanged) resetPreview();
@@ -280,17 +280,18 @@
     for (const [input, value] of drafts) input.value = value;
   }
 
-  let setupRevision = null, setupConfigured = false, setupPending = false;
+  let setup = null, setupPending = false;
   function setRuntimeSetupBusy(busy) {
     setupPending = busy;
-    const unavailable = busy || !setupRevision;
+    const unavailable = busy || !setup;
     setBusy($("runtime-setup-form"), unavailable, "button,input,select");
     $("runtime-setup-exit").disabled = unavailable;
     $("runtime-setup-refresh").disabled = busy;
+    updateWifiActions();
   }
 
   function renderSetupState() {
-    $("runtime-setup-state").textContent = setupConfigured ?
+    $("runtime-setup-state").textContent = setup.configured ?
       tr("Eingerichtet; Änderungen erfordern ausdrückliches Speichern.") :
       tr("Ersteinrichtung; Gruppe wählen oder Einrichtung offline verlassen. Ohne sichere Gruppe bleibt Mesh aus.");
   }
@@ -302,8 +303,7 @@
     if (!value || typeof value.configured !== "boolean" || typeof value.setup_open !== "boolean" ||
         ![0,1,2].includes(value.mode) || typeof value.revision !== "string" || !value.revision ||
         typeof value.time_source !== "string" || value.time_source.length > 63) throw new Error("Invalid setup state");
-    setupRevision = value.revision;
-    setupConfigured = value.configured;
+    setup = value;
     $("network-mode").value = String(value.mode);
     $("runtime-time-source").value = value.time_source;
     $("group-action").value = value.configured ? "0" : "1";
@@ -319,7 +319,7 @@
       notice(errorText(error), true);
       return;
     }
-    setupRevision = null;
+    setup = null;
     $("runtime-setup-refresh").hidden = false;
     if (error.status === 401) await handleFailure(error);
     else notice(tr(message), true);
@@ -331,7 +331,7 @@
     setRuntimeSetupBusy(true);
     try {
       await loadRuntimeEinrichtung();
-      if (state.bootstrap === bootstrap && setupRevision) notice(tr("Aktuelle Werte geladen."));
+      if (state.bootstrap === bootstrap && setup) notice(tr("Aktuelle Werte geladen."));
     } catch (error) {
       if (state.bootstrap === bootstrap) await handleFailure(error);
     } finally { setRuntimeSetupBusy(false); }
@@ -475,7 +475,8 @@
     const save = $("wifi-profile-save");
     setBusy(form, wifiWriting, "input");
     $("wifi-password").disabled = wifiWriting || $("wifi-open").checked;
-    $("wifi-reconnect").disabled = wifiWriting || !state.wifiProfiles.length;
+    $("wifi-reconnect").disabled = wifiWriting || !state.wifiProfiles.length || setupPending ||
+      !setup?.configured || setup.mode !== 0;
     save.textContent = form.dataset.editId ? tr("Profiländerung speichern") : tr("Profil zur Liste hinzufügen");
     save.disabled = wifiWriting || state.wifiLimit === null ||
       (state.wifiProfiles.length >= state.wifiLimit && !form.dataset.editId);
@@ -703,7 +704,7 @@
       throw new Error("Invalid bootstrap response");
     state.bootstrap = bootstrap;
     state.config = null;
-    setupRevision = null;
+    setup = null;
     $("runtime-setup-refresh").hidden = !bootstrap.authenticated;
     setRuntimeSetupBusy(setupPending);
     resetPreview();
@@ -1116,11 +1117,11 @@
 
   $("runtime-setup-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!setupRevision || setupPending) return;
+    if (!setup || setupPending) return;
     const mode = Number($("network-mode").value);
     const group_action = Number($("group-action").value);
     if (![0,1,2].includes(mode) || ![0,1,2].includes(group_action)) return;
-    const body = {mode, group_action, revision: setupRevision,
+    const body = {mode, group_action, revision: setup.revision,
       group: $("setup-group").value, secret: $("setup-secret").value,
       ssid: mode === 0 ? $("runtime-ssid").value : "",
       password: mode === 0 ? $("runtime-password").value : "",
@@ -1136,7 +1137,7 @@
       if (state.bootstrap !== bootstrap) return;
       if (result?.saved !== true || result.connection_will_close !== true)
         throw new Error("Invalid setup save confirmation");
-      setupRevision = null;
+      setup = null;
       $("runtime-setup-state").textContent = tr("Gespeichert. Das Gerät startet neu; die Einrichtungsverbindung endet.");
     } catch (error) {
       if (state.bootstrap === bootstrap) await handleRuntimeSetupFailure(error,
@@ -1152,17 +1153,17 @@
   });
 
   $("runtime-setup-exit").addEventListener("click", async () => {
-    if (!setupRevision || setupPending) return;
+    if (!setup || setupPending) return;
     const bootstrap = state.bootstrap;
     setRuntimeSetupBusy(true);
     try {
-      const result = await api("/api/runtime-setup/exit", "POST", {revision: setupRevision});
+      const result = await api("/api/runtime-setup/exit", "POST", {revision: setup.revision});
       if (state.bootstrap !== bootstrap) return;
       if (result?.connection_will_close !== true) throw new Error("Invalid setup exit confirmation");
-      setupRevision = null;
-      $("runtime-setup-state").textContent = setupConfigured ?
+      $("runtime-setup-state").textContent = setup.configured ?
         tr("Einrichtung verlassen. Das Gerät startet mit den gespeicherten Profilen neu.") :
         tr("Einrichtung verlassen. Das Gerät startet offline; Mesh benötigt eine sichere Gruppe. Fehlende Uhrzeit lokal einstellen.");
+      setup = null;
     } catch (error) {
       if (state.bootstrap === bootstrap) await handleRuntimeSetupFailure(error, "Status unbekannt.");
     } finally { setRuntimeSetupBusy(false); }
@@ -1252,7 +1253,7 @@
   });
 
   $("wifi-reconnect").addEventListener("click", async () => {
-    if (wifiWriting || !state.wifiProfiles.length) return;
+    if ($("wifi-reconnect").disabled) return;
     return writeWifi("/api/wifi/reconnect", "POST", {},
       "Prioritäten werden bei der bewussten Neuverbindung neu bewertet. Die Geräteadresse kann sich ändern.");
   });

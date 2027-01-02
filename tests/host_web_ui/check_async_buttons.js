@@ -424,7 +424,9 @@ async function wifiListAction(action, dataset) {
 
 async function loadWifiEdit() {
   window.__testState.bootstrap = {csrf_token: "synthetic-csrf"};
-  replies.push(wifiReply([keptWifi, editedWifi]));
+  replies.push({status: 200, body: {configured: true, mode: 0, setup_open: false, revision: "online", time_source: ""}},
+    wifiReply([keptWifi, editedWifi]));
+  await window.__loadRuntimeSetup();
   await window.__loadWifi();
   await wifiListAction("edit", {profileEdit: "1"});
   assert.equal(element("wifi-profile-form").dataset.editId, "2");
@@ -656,6 +658,38 @@ async function checkWifiReconnectCanBeRequestedAgain() {
   await loadWifiEdit();
   window.__testShow("private-view");
   const button = element("wifi-reconnect");
+  const setup = {configured: true, mode: 1, setup_open: false, revision: "mesh-only", time_source: ""};
+  replies.push({status: 200, body: setup});
+  await window.__loadRuntimeSetup();
+  assert.equal(button.disabled, true, "stored mesh-only mode must disable the reconnect button");
+  element("network-mode").value = "0";
+  const beforeDisabledClick = calls.length;
+  await invoke(button.id);
+  assert.equal(calls.length, beforeDisabledClick, "an unsaved online selection cannot issue a reconnect");
+  assert.equal(element("wifi-profile-save").disabled, false, "saved profiles remain editable in mesh-only mode");
+  replies.push({status: 200, body: {...setup, mode: 2}});
+  await window.__loadRuntimeSetup();
+  assert.equal(button.disabled, true, "stored offline mode must disable the reconnect button");
+  replies.push({status: 200, body: {...setup, mode: 0, configured: false}});
+  await window.__loadRuntimeSetup();
+  assert.equal(button.disabled, true, "an unconfigured device cannot schedule a reconnect");
+  replies.push({status: 200, body: {...setup, mode: 0}});
+  await window.__loadRuntimeSetup();
+  assert.equal(button.disabled, false);
+
+  let finishModeRead;
+  const modeRead = new Promise(resolve => { finishModeRead = resolve; });
+  replies.push({status: 200, body: {...setup, mode: 0}, hold: modeRead});
+  const beforeModeRead = calls.length;
+  const pendingMode = invoke("runtime-setup-refresh");
+  assert.equal(button.disabled, true, "reconnect stays disabled while the stored mode is being checked");
+  await invoke(button.id);
+  finishModeRead();
+  await pendingMode;
+  assert.deepEqual(calls.slice(beforeModeRead).map(call => call.url), ["/api/runtime-setup"]);
+  assert.equal(button.disabled, false);
+  console.log("WLAN reconnect respects saved online, mesh-only and offline modes: OK");
+
   const before = calls.length;
   const accepted = {status: 202, body: {scheduled: true, reevaluate_priority: true, address_may_change: true}};
   replies.push(accepted);
@@ -1680,9 +1714,10 @@ async function checkRuntimeSetupActions(first) {
 
   let finishQueueHead;
   const queueHead = new Promise(resolve => { finishQueueHead = resolve; });
+  replies.push(wifiReply([keptWifi]));
+  await window.__loadWifi();
   const queuedStart = calls.length;
   const savedNotice = element("notice").textContent;
-  window.__testState.wifiProfiles = [{id:1,ssid:"Synthetic",priority:1,secured:true}];
   replies.push({status:200,body:{},hold:queueHead}, {status:200,body:{}});
   window.__testState.bootstrap = olderBootstrap;
   const headRequest = window.__testApi("/api/probe-before-session-change");
