@@ -1026,6 +1026,8 @@ void ip_event(void *,esp_event_base_t base,int32_t id,void *data){
 void wifi_event(void *,esp_event_base_t,int32_t id,void *data) {
     if (!ctx.started) return;
     if (id==WIFI_EVENT_STA_CONNECTED) {
+        /* Mesh-Lite already recovered the link. Let DHCP finish on this connection. */
+        ctx.wifi_retry_pending.store(false,std::memory_order_release);
         ctx.wifi_switch_disconnect.store(false,std::memory_order_release);
         return;
     }

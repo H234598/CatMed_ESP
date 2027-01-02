@@ -482,6 +482,8 @@ int test_network_events(char **argv){
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,&event);
     emit_event(WIFI_EVENT,WIFI_EVENT_STA_CONNECTED);
     assert(katmed_mesh_root_ip_generation()==0);
+    katmed_mesh_poll(&now);
+    assert(network_calls.empty()&&last_router_ssid_first=='B');
     emit_event(IP_EVENT,IP_EVENT_STA_GOT_IP);
     const uint32_t next_ip_generation=katmed_mesh_root_ip_generation();
     assert(next_ip_generation && next_ip_generation!=renewed_ip_generation);
