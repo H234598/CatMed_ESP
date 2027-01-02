@@ -87,10 +87,12 @@ void refinement_wifi_snapshot_contract(void)
     assert(web_wifi_render_snapshot(&runtime,&view) && view.count==1 &&
            !strcmp(view.profiles[0].ssid,"synthetic-network"));
     const uint32_t id=view.profiles[0].id;
+    KatmedConfigRequest rename={.operation=KATMED_CONFIG_WIFI_SAVE};
+    strcpy(rename.revision,view.revision);
+    assert(strlen(rename.revision)==KATMED_WEB_WIFI_REVISION_SIZE-1);
     finish_render_owner();
     assert(!web_wifi_render_snapshot(&runtime,&view));
 
-    KatmedConfigRequest rename={.operation=KATMED_CONFIG_WIFI_SAVE};
     rename.wifi.count=1;
     rename.wifi.profiles[0].id=id;
     rename.wifi.profiles[0].priority=1;
@@ -102,7 +104,7 @@ void refinement_wifi_snapshot_contract(void)
     publish_render_owner(&runtime);
     assert(web_wifi_render_snapshot(&runtime,&view) && view.count==1 &&
            !strcmp(view.profiles[0].ssid,"synthetic-renamed") &&
-           strcmp(view.profiles[0].ssid,"synthetic-network"));
+           strcmp(view.revision,rename.revision));
     finish_render_owner();
 
     const KatmedConfigRequest remove={.operation=KATMED_CONFIG_WIFI_DELETE,.wifi.id=id};
@@ -111,6 +113,7 @@ void refinement_wifi_snapshot_contract(void)
     assert(response.status==KATMED_CONFIG_OK);
     publish_render_owner(&runtime);
     assert(web_wifi_render_snapshot(&runtime,&view) && view.count==0);
+    strcpy(rename.revision,view.revision);
     finish_render_owner();
 
     runtime.store.record.wifi_profile_count=KATMED_STORE_WIFI_PROFILE_MAX+1;
