@@ -106,7 +106,7 @@ static void dispatch(bool down, int x, bool valid, uint64_t ms,
     const unsigned lock_end = render_trace_end[KATMED_RENDER_INNER_LVGL_LOCK];
     const unsigned ui_begin = render_trace_begin[KATMED_RENDER_INNER_UI_RENDER];
     assert(render_ui(&test_state, &test_local, &clock, &touch,
-                     valid, render_due) == !fail);
+                     valid, render_due, NULL) == !fail);
     assert(render_trace_begin[KATMED_RENDER_INNER_LVGL_LOCK] == lock_begin + 1);
     assert(render_trace_end[KATMED_RENDER_INNER_LVGL_LOCK] == lock_end + 1);
     assert(!render_trace_open[KATMED_RENDER_INNER_LVGL_LOCK] &&
@@ -543,7 +543,7 @@ int main(int argc, char **argv) {
             test_state.round.ordinal = 3;
             clock.monotonic_ms = 350;
             const unsigned before = render_trace_begin[KATMED_RENDER_INNER_UI_RENDER];
-            assert(render_ui(&test_state, &test_local, &clock, NULL, false, true));
+            assert(render_ui(&test_state, &test_local, &clock, NULL, false, true, NULL));
             const unsigned renders = render_trace_begin[KATMED_RENDER_INNER_UI_RENDER] - before;
             printf("scheduled alarm projection without touch: %u render(s)\n", renders);
             fflush(stdout);

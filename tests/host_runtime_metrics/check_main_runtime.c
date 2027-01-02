@@ -2,6 +2,7 @@
 
 /* Reuse the same typed SDK, AP and Store fixture as the other Main host tests.
  * The old selectors remain linked only when their own runner calls them. */
+#define KATMED_TEST_REAL_PAIRING_UI
 #define main main_submit_selectors
 #include "../host_store/check_main_submit.c"
 #undef main
@@ -74,6 +75,7 @@ int main(void)
     assert(fake_mesh_start_calls == 0 && !runtime.mesh_started &&
            !runtime.store.record.provision.configured);
     main_runtime_check_boundaries(801);
+    assert(display_short_lock_attempts==0);
     check_display_dispatch();
     assert(runtime.store.external_group_state == names_idf_group_state);
     assert(runtime.store.external_group_state_context == &runtime.names_nvs &&

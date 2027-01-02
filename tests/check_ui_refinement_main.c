@@ -71,7 +71,7 @@ void refinement_render_owner(void)
     publish_ui_owner(&runtime);
 #endif
     katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_RENDER_CALL);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,true));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,true, NULL));
     katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
 #ifdef KATMED_WEB_WIFI_RENDER_SNAPSHOT
     finish_render_owner();

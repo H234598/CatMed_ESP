@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "board_boot_gate.h"
 #include "esp_app_desc.h"
@@ -22,6 +23,7 @@
 
 static unsigned board_starts, touch_starts, image_mounts, reset_reads, names_binds;
 static unsigned web_starts, web_polls, pairing_polls;
+static unsigned applied_pairing_poll;
 static BoardTouchFilter touch_filter;
 static BoardBootGate boot_gate;
 static UiServices installed;
@@ -194,7 +196,24 @@ void katmed_web_poll(uint64_t ms)
 bool katmed_web_pairing_code(char out[7])
 {
     assert(out && web_starts == 1 && ++pairing_polls == web_polls);
+    if(pairing_polls==2){
+        memcpy(out,"314159",7);
+        return true;
+    }
     return false;
+}
+void __real_ui_set_pairing_code(const char code[7]);
+void __real_ui_clear_pairing_code(void);
+void __wrap_ui_set_pairing_code(const char code[7])
+{
+    assert(pairing_polls==2 && !strcmp(code,"314159"));
+    assert(++applied_pairing_poll==pairing_polls);
+    __real_ui_set_pairing_code(code);
+}
+void __wrap_ui_clear_pairing_code(void)
+{
+    assert(pairing_polls!=2 && ++applied_pairing_poll==pairing_polls);
+    __real_ui_clear_pairing_code();
 }
 bool katmed_web_bootstrap_snapshot(KatmedWebBootstrapSnapshot *out)
 {
@@ -256,5 +275,5 @@ void main_runtime_check_boundaries(unsigned iterations)
 {
     assert(board_starts == 1 && touch_starts == 1 && reset_reads == 1 && names_binds == 1);
     assert(image_mounts == 1 && web_starts == 1 && web_polls == iterations &&
-           pairing_polls == iterations);
+           pairing_polls == iterations && applied_pairing_poll == iterations);
 }

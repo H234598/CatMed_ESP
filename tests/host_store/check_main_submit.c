@@ -106,9 +106,10 @@ BoardResult board_set_backlight(bool awake){
 }
 static bool fail_ui_lock, block_reset_lock_during_display, display_holds_reset_lock;
 static unsigned reset_display_closes;
+static unsigned display_short_lock_attempts;
 bool lvgl_port_lock(uint32_t timeout)
 {
-    (void)timeout;
+    if(timeout==10)++display_short_lock_attempts;
     if (fail_ui_lock) return false;
     if (block_reset_lock_during_display) {
         assert(xSemaphoreTake(reset_mutex,0)==pdTRUE);
@@ -130,6 +131,10 @@ static bool veto_display_rebuild;
 __attribute__((weak)) bool ui_prepare_display_rebuild(void){return !veto_display_rebuild;}
 static bool ui_display_awake;
 __attribute__((weak)) void ui_set_display_awake(bool awake){ui_display_awake=awake;}
+#ifndef KATMED_TEST_REAL_PAIRING_UI
+__attribute__((weak)) void ui_set_pairing_code(const char code[7]){(void)code;}
+__attribute__((weak)) void ui_clear_pairing_code(void){}
+#endif
 static unsigned deferred_calls,final_shared_calls,ui_completion_order;
 __attribute__((weak)) void ui_deferred_result(const UiRequest *request,UiSubmitResult result){
     assert(request->kind==UI_REQUEST_SET_ROTATION_MODE && result==UI_SUBMIT_PENDING_SHARED);
@@ -834,7 +839,7 @@ static void test_night_due_backlight(void)
     fail_backlight=true;
     display_policy_step(&runtime,&now);
     assert(!backlight_enabled && !runtime.backlight_applied && !ui_display_awake);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
     assert(!ui_rendered_alarm);
     const unsigned presses=ui_touch_presses;
     BoardTouch touch={.down=true,.x=120,.y=120,.monotonic_ms=now.monotonic_ms};
@@ -846,7 +851,7 @@ static void test_night_due_backlight(void)
     now=clock_sample(runtime.boot_domain);
     display_policy_step(&runtime,&now);
     assert(backlight_enabled && ui_display_awake && backlight_calls==before+2 && applied_brightness==37);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
     assert(ui_rendered_alarm && "alarm must reach the UI on the first lit tick between scheduled redraws");
     touch.monotonic_ms+=10;
     display_touch_sample(&runtime.state,&touch,true);
@@ -2091,9 +2096,9 @@ static void test_owner_domain_completion(void)
     assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);
     assert(runtime.shared_pending);mesh_shared_result(&runtime,runtime.shared_id,MESH_SHARED_REJECTED);
     ClockSample now=clock_sample(runtime.boot_domain);fail_ui_lock=true;
-    assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==-1 && deferred_calls==0 && final_shared_calls==0);
+    assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL) && runtime.shared_feedback==-1 && deferred_calls==0 && final_shared_calls==0);
     fail_ui_lock=false;publish_ui_owner(&runtime);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false) && runtime.shared_feedback==0 && deferred_calls==1 && final_shared_calls==1 && ui_completion_order==2);
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL) && runtime.shared_feedback==0 && deferred_calls==1 && final_shared_calls==1 && ui_completion_order==2);
     UiRequest done;UiSubmitResult result;assert(!display_mb_result(&display_mailbox,&done,&result));
     assert(submit_ui_dispatch(&runtime,&rotation)==UI_SUBMIT_QUEUED);display_ui_poll(&runtime);(void)take_owner_result(&done);
     puts("Real queued confirm/domain/uncertain Store result and render lock miss -> deferred pending before final Mesh result -> no stuck slot PASS");
@@ -2161,7 +2166,7 @@ extern unsigned host_emergency_ordinary_feedback(void);
 static void render_emergency_results(void)
 {
     publish_ui_owner(&runtime);ClockSample now=clock_sample(runtime.boot_domain);
-    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+    assert(render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
 }
 static void test_emergency_owner(void)
 {
@@ -2195,7 +2200,7 @@ static void test_emergency_owner(void)
         unsigned feedbacks=host_emergency_feedback_calls();
         if(phase==3){
             fail_ui_lock=true;ClockSample now=clock_sample(runtime.boot_domain);
-            assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false));
+            assert(!render_ui(&runtime.state,&runtime.local,&now,NULL,false,false, NULL));
             assert(display_mailbox.state==3 && display_mailbox.emergency_observed==3 && host_emergency_feedback_calls()==feedbacks);
             fail_ui_lock=false;
         }

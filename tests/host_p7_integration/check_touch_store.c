@@ -84,7 +84,7 @@ static void sample(uint64_t at, bool down, BoardResult result)
     board_touch_buffer_push(&samples, touch, result);
     microseconds = (int64_t)at * 1000;
     ClockSample now = clock_sample(runtime.boot_domain);
-    assert(render_ui(&runtime.state, &runtime.local, &now, NULL, false, true));
+    assert(render_ui(&runtime.state, &runtime.local, &now, NULL, false, true, NULL));
     display_ui_poll(&runtime);
 }
 

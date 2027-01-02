@@ -204,7 +204,7 @@ static void render_touch(const BoardTouch *sample, bool valid, bool fail_main_lo
     ClockSample clock = {.monotonic_ms = fake_ms, .domain = 1,
         .utc_ms = 1791973800000LL, .utc_valid = true,
         .quality = CLOCK_SYNCHRONIZED};
-    assert(render_ui(&state, &local, &clock, sample, valid, false) == !fail_main_lock);
+    assert(render_ui(&state, &local, &clock, sample, valid, false, NULL) == !fail_main_lock);
     assert(render_trace_begin[KATMED_RENDER_INNER_LVGL_LOCK] == lock_begin + 1);
     assert(render_trace_end[KATMED_RENDER_INNER_LVGL_LOCK] == lock_end + 1);
     assert(!render_trace_open[KATMED_RENDER_INNER_LVGL_LOCK] &&

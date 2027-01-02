@@ -2799,7 +2799,7 @@ static void render_trace_observer(void *context, KatmedRenderInnerPhase phase,
 
 static bool render_ui(const AppState *state, const LocalSettings *local,
                       const ClockSample *clock, const BoardTouch *touch,
-                      bool touch_valid, bool render_due)
+                      bool touch_valid, bool render_due, const char *pairing_code)
 {
     /* A missed sample can hide either an I/O error or a swipe excursion.
      * The next successful lock must cancel the whole contact before it may
@@ -2820,6 +2820,10 @@ static bool render_ui(const AppState *state, const LocalSettings *local,
         contact_interrupted = true;
 #endif
         return false;
+    }
+    if (pairing_code) {
+        if (pairing_code[0]) ui_set_pairing_code(pairing_code);
+        else ui_clear_pairing_code();
     }
 #ifdef ESP_PLATFORM
     if (runtime.mesh_started)
@@ -3008,7 +3012,7 @@ static void appmaint_main(void)
             }
         }
         now = clock_sample(runtime.boot_domain);
-        (void)render_ui(&runtime.state, &runtime.local, &now, NULL, false, false);
+        (void)render_ui(&runtime.state, &runtime.local, &now, NULL, false, false, NULL);
     }
 }
 #endif
@@ -3386,22 +3390,17 @@ void app_main(void)
         katmed_web_poll(now.monotonic_ms);
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_OTHER);
         reset_display_step(&runtime,now.monotonic_ms);
-        char pairing_code[7] = {0};
-        bool pairing_visible = katmed_web_pairing_code(pairing_code);
-        if (lvgl_port_lock(10)) {
-            if (pairing_visible) ui_set_pairing_code(pairing_code);
-            else ui_clear_pairing_code();
-            lvgl_port_unlock();
-        }
-        memset(pairing_code, 0, sizeof(pairing_code));
         if (runtime.mesh_started && !runtime.reboot_required)
             interaction_drain(now.monotonic_ms);
         const bool render_due = now.monotonic_ms - last_render_ms >= 50;
         publish_certificate_status(&runtime);
         publish_render_owner(&runtime);
+        char pairing_code[7] = {0};
+        if (!katmed_web_pairing_code(pairing_code)) pairing_code[0] = '\0';
         katmed_config_owner_phase(KATMED_CONFIG_OWNER_PHASE_RENDER_CALL);
         const bool rendered=render_ui(&runtime.state, &runtime.local, &now, NULL,
-                                      false, render_due);
+                                      false, render_due, pairing_code);
+        memset(pairing_code, 0, sizeof(pairing_code));
 #if KATMED_C3_ALARM_DIAG && CONFIG_IDF_TARGET_ESP32C3
         static bool c3_alarm_probe_reported;
         lvgl_c3_alarm_probe_result_t c3_alarm_probe;

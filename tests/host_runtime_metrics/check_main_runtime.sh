@@ -82,5 +82,6 @@ done
 
 c++ -Wl,--gc-sections -Wl,--wrap=katmed_runtime_metrics_collect \
     -Wl,--wrap=ui_set_services -Wl,--wrap=katmed_source_snapshot_boot \
+    -Wl,--wrap=ui_set_pairing_code -Wl,--wrap=ui_clear_pairing_code \
     "${objects[@]}" "$lvgl_library" -pthread -lm -lz -o "$out/check_main_runtime"
 timeout 20s "$out/check_main_runtime"
