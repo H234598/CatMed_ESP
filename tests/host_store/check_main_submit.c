@@ -339,6 +339,7 @@ void katmed_mesh_device_name(char *out,size_t capacity,bool *assigned,bool *unce
 bool katmed_mesh_radio_channel(uint8_t *channel) {*channel=0;return false;}
 void katmed_mesh_counts(KatmedMeshCounts *out) {*out=(KatmedMeshCounts){0};}
 uint32_t katmed_mesh_sta_ip_generation(void) {return 0;}
+#ifdef KATMED_TEST_SNTP_GENERATION
 static uint32_t fake_root_generation;
 static unsigned published_sync_sources;
 uint32_t katmed_mesh_root_ip_generation(void) {return fake_root_generation;}
@@ -358,6 +359,7 @@ void katmed_time_idf_commit_sync_source(uint32_t server_ipv4) {
     assert(server_ipv4==1);
     ++published_sync_sources;
 }
+#endif
 
 uint32_t katmed_time_idf_sync_server_ipv4(uint32_t generation) {(void)generation;return 0;}
 void katmed_mesh_notify_local_commit(void) { ++fake_mesh_notifications; }
@@ -423,6 +425,7 @@ static UiSubmitResult submit_due_confirm(void)
     return submit_ui(&runtime,&confirm);
 }
 
+#ifdef KATMED_TEST_SNTP_GENERATION
 static void test_wifi_generation_change_during_sntp(void) {
     committed_length=0;fake_microseconds=5000000;
     initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
@@ -447,6 +450,7 @@ static void test_wifi_generation_change_during_sntp(void) {
     assert(published_sync_sources==1 && runtime.utc_source==1);
     puts("SNTP observation from a superseded WLAN generation leaves the previous clock in holdover");
 }
+#endif
 
 static void test_runtime_setup_and_emergency(void) {
     committed_length=0;fake_microseconds=1000000;fake_wall_sets=0;
@@ -2684,9 +2688,12 @@ static void test_reset_display_close_retry(void)
 
 int main(int argc, char **argv)
 {
+#ifdef KATMED_TEST_SNTP_GENERATION
     if(argc==2 && !strcmp(argv[1],"sntp_generation")) {
         test_wifi_generation_change_during_sntp();return 0;
     }
+#endif
+
     if(argc==2 && !strcmp(argv[1],"reset_display_retry")) {
         test_reset_display_close_retry();return 0;
     }

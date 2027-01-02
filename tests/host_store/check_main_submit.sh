@@ -57,7 +57,7 @@ if [[ -n "${KATMED_TEST_EMERGENCY_UI_SOURCE:-}" ]]; then
     cc "${flags[@]}" -c "$KATMED_TEST_EMERGENCY_UI_SOURCE" -o "$out/emergency_ui.o"
     extra_objects+=("$out/emergency_ui.o")
 fi
-cc "${flags[@]}" -c "$repo_root/tests/host_store/check_main_submit.c" -o "$out/main.o"
+cc -DKATMED_TEST_SNTP_GENERATION "${flags[@]}" -c "$repo_root/tests/host_store/check_main_submit.c" -o "$out/main.o"
 cc "${flags[@]}" -c "$repo_root/firmware/components/katmed_ui/navigation.c" -o "$out/navigation.o"
 cc "${flags[@]}" -c "$repo_root/firmware/components/katmed_ui/i18n_catalog.c" -o "$out/i18n_catalog.o"
 cc "${flags[@]}" -c "$repo_root/firmware/components/katmed_reset/katmed_reset_journal.c" -o "$out/reset_journal.o"
