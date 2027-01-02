@@ -236,8 +236,17 @@ class ActualCoreCompatibility(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(hass.data['katmed_esp'][entry.entry_id][0].client.base,
                                      'https://192.0.2.2')
                     _, current_session = hass.data['katmed_esp'][entry.entry_id]
-                    self.assertTrue(await hass.config_entries.async_unload(entry.entry_id))
+                    original_close = aiohttp.ClientSession.close
+
+                    async def close_with_transport_error(session):
+                        await original_close(session)
+                        if session is current_session:
+                            raise OSError('synthetic transport error after close')
+
+                    with patch.object(aiohttp.ClientSession, 'close', close_with_transport_error):
+                        self.assertTrue(await hass.config_entries.async_unload(entry.entry_id))
                     await hass.async_block_till_done()
+                    self.assertIs(entry.state, config_entries.ConfigEntryState.NOT_LOADED)
                     self.assertTrue(current_session.closed)
                     self.assertNotIn(entry.entry_id, hass.data['katmed_esp'])
                     self.assertFalse(any(s.state != 'unavailable' for s in hass.states.async_all()))

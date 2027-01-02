@@ -37,6 +37,14 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    coordinator, session = hass.data[DOMAIN].pop(entry.entry_id)
-    await close_session(coordinator.client, session)
+    entries = hass.data[DOMAIN]
+    coordinator, session = entries[entry.entry_id]
+    try:
+        await close_session(coordinator.client, session)
+    except OSError:
+        if not session.closed:
+            raise
+    finally:
+        if session.closed:
+            entries.pop(entry.entry_id, None)
     return True

@@ -390,7 +390,12 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         }))
         self.integration = load("__init__")
         self.session = Session([Response(LOGIN, cookie='a'*64), Response(sample())])
-        self.session.close = AsyncMock()
+        self.session.closed = False
+
+        async def close():
+            self.session.closed = True
+
+        self.session.close = AsyncMock(side_effect=close)
         self.session_factory = self.enterContext(
             patch.object(self.integration.aiohttp, "ClientSession", return_value=self.session))
         self.hass = types.SimpleNamespace(
@@ -444,6 +449,26 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.session.close.assert_awaited_once()
         self.assertNotIn(self.entry.entry_id, entries)
 
+    async def test_unload_succeeds_when_closed_connector_reports_transport_error(self):
+        async def close():
+            self.session.closed = True
+            raise OSError("synthetic transport error after close")
+
+        self.session.close.side_effect = close
+        self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
+        self.assertTrue(await self.integration.async_unload_entry(self.hass, self.entry))
+        self.session.close.assert_awaited_once()
+        self.assertNotIn(self.entry.entry_id, self.hass.data[self.integration.DOMAIN])
+
+    async def test_unload_retains_transport_when_close_did_not_finish(self):
+        self.session.close.side_effect = OSError("synthetic connection still open")
+        self.assertTrue(await self.integration.async_setup_entry(self.hass, self.entry))
+        entries = self.hass.data[self.integration.DOMAIN]
+        with self.assertRaises(OSError):
+            await self.integration.async_unload_entry(self.hass, self.entry)
+        self.session.close.assert_awaited_once()
+        self.assertIs(entries[self.entry.entry_id][1], self.session)
+
     async def test_cancelled_unload_waits_for_http_session_close(self):
         self.session.responses = iter([Response(LOGIN_WITH_CSRF, cookie='a'*64),
                                        Response(sample()), Response({'authenticated': False})])
@@ -454,6 +479,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         async def close():
             closing.set()
             await allow_close.wait()
+            self.session.closed = True
             closed.set()
 
         self.session.close.side_effect = close
