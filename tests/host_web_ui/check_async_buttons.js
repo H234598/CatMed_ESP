@@ -872,6 +872,16 @@ async function checkRuntimeSetupActions(first) {
     await window.__saveField(form);
     assert.equal(element("save-status").textContent, "Speichern nicht bestätigt.");
     assert.equal(input.value, "2026-03-29T02:30");
+    input.value = "2026-11-01T14:00";
+    const beforeUnknown = calls.length;
+    replies.push({status: 503, body: {error: "commit_unknown"}});
+    await window.__saveField(form);
+    assert.equal(element("save-status").textContent, "Speichern nicht bestätigt.");
+    assert.equal(element("notice").textContent, "Status unbekannt.");
+    assert.equal(input.value, "2026-11-01T14:00");
+    assert.equal(window.__testState.config.revision, config.revision);
+    assert.equal(calls.length, beforeUnknown + 1, "an uncertain save sends no automatic retry");
+    assert.equal(button.disabled, false);
     assert.ok(calls.slice(before).every(call => call.url === "/api/config"), "no setup/network/reset endpoint");
     console.log("independent system datetime: real saveField PUT/current readback passed");
     return;

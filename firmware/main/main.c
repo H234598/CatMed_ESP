@@ -781,7 +781,8 @@ static void mesh_shared_result(void *context, EventId id, KatmedMeshSharedOutcom
     }
 }
 
-static bool accept_manual_clock(Runtime *rt, const char *text);
+static KatmedConfigStatus accept_manual_clock(Runtime *rt, const char *text,
+                                               struct timeval *previous_wall, bool publish_trust);
 static bool same_alarm_round(AlarmRoundId a, AlarmRoundId b);
 
 static bool orientation_auto_supported(void)
@@ -1111,8 +1112,11 @@ static UiSubmitResult submit_ui_with_id(void *context, const UiRequest *request,
         }
         return UI_SUBMIT_COMMITTED;
     }
-    if (request->kind==UI_REQUEST_SET_SYSTEM_TIME)
-        return accept_manual_clock(rt,request->value.local_datetime) ? UI_SUBMIT_COMMITTED : UI_SUBMIT_REJECTED;
+    if (request->kind==UI_REQUEST_SET_SYSTEM_TIME) {
+        const KatmedConfigStatus status=accept_manual_clock(rt,request->value.local_datetime,NULL,true);
+        return status==KATMED_CONFIG_OK ? UI_SUBMIT_COMMITTED :
+               status==KATMED_CONFIG_INVALID ? UI_SUBMIT_REJECTED : UI_SUBMIT_UNAVAILABLE;
+    }
     if (request->kind==UI_REQUEST_OPEN_SETUP) {
         if (store_request_setup(&rt->store)!=STORE_OK) return UI_SUBMIT_UNAVAILABLE;
         rt->reboot_required=true;rt->reboot_due_ms=monotonic_ms()+1000u;
@@ -1398,36 +1402,39 @@ static void config_preview_token(const char *revision,
     (void)snprintf(out,KATMED_CONFIG_PREVIEW_TOKEN_MAX,"%016" PRIx64,hash);
 }
 
-static bool accept_manual_clock_capture(Runtime *rt, const char *text,
-                                        struct timeval *previous_wall, bool *restore_failed,
-                                        bool publish_trust) {
-    if (restore_failed) *restore_failed=false;
+static KatmedConfigStatus accept_manual_clock(Runtime *rt, const char *text,
+                                               struct timeval *previous_wall, bool publish_trust)
+{
     int64_t utc;
-    if (!rt || !text || app_parse_local_datetime(text,&utc)!=APP_OK) return false;
-    KatmedTime previous=rt->time;
-    if (!katmed_time_accept_utc(&rt->time,monotonic_ms(),utc,CLOCK_HOLDOVER)) return false;
-    ClockSample sample=katmed_time_sample(&rt->time,monotonic_ms());
+    if (!rt || !text || app_parse_local_datetime(text,&utc)!=APP_OK)
+        return KATMED_CONFIG_INVALID;
+    const KatmedTime previous=rt->time;
+    if (!katmed_time_accept_utc(&rt->time,monotonic_ms(),utc,CLOCK_HOLDOVER))
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
+    const ClockSample sample=katmed_time_sample(&rt->time,monotonic_ms());
     struct timeval old_wall;
-    if(gettimeofday(&old_wall,NULL)!=0) {rt->time=previous;return false;}
+    if (gettimeofday(&old_wall,NULL)!=0) {
+        rt->time=previous;
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
+    }
     if (previous_wall) *previous_wall=old_wall;
     struct timeval wall={.tv_sec=utc/1000,.tv_usec=(utc%1000)*1000};
     const uint32_t old_marker=manual_clock_marker;
     manual_clock_marker=0;
     if (settimeofday(&wall,NULL)!=0) {
-        manual_clock_marker=old_marker;rt->time=previous;return false;
+        manual_clock_marker=old_marker;
+        rt->time=previous;
+        return KATMED_CONFIG_TIME_UNAVAILABLE;
     }
     if (!apply_time_sample(rt,&sample)) {
         const bool restored=settimeofday(&old_wall,NULL)==0;
         if (restored) manual_clock_marker=old_marker;
-        else if (restore_failed) *restore_failed=true;
-        rt->time=previous;return false;
+        rt->time=previous;
+        return !restored || rt->store.uncertain ? KATMED_CONFIG_COMMIT_UNKNOWN :
+               KATMED_CONFIG_TIME_UNAVAILABLE;
     }
     if (publish_trust) {manual_clock_marker=MANUAL_CLOCK_MARKER;rt->utc_source=3;}
-    return true;
-}
-
-static bool accept_manual_clock(Runtime *rt, const char *text) {
-    return accept_manual_clock_capture(rt,text,NULL,NULL,true);
+    return KATMED_CONFIG_OK;
 }
 
 static void restore_manual_clock_after_boot(Runtime *rt, esp_reset_reason_t reason)
@@ -1600,14 +1607,12 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
         /* Main is the sole owner of this path; keep the AppState copy off its stack. */
         static AppState previous_state;
         if(mode!=STORE_NETWORK_ONLINE) {
-            bool restore_failed=false;
             previous_state=rt->state;
-            manual_clock_marker=0;
-            if(!accept_manual_clock_capture(rt,request->setup.local_datetime,&previous_wall,&restore_failed,false)) {
+            const KatmedConfigStatus clock_status=
+                accept_manual_clock(rt,request->setup.local_datetime,&previous_wall,false);
+            if (clock_status!=KATMED_CONFIG_OK) {
                 memset(&p,0,sizeof(p));
-                if (!restore_failed) manual_clock_marker=previous_marker;
-                response->status=restore_failed || rt->store.uncertain ?
-                    KATMED_CONFIG_COMMIT_UNKNOWN : KATMED_CONFIG_TIME_UNAVAILABLE;
+                response->status=clock_status;
                 return;
             }
         }
@@ -1715,13 +1720,9 @@ static void config_execute(void *context, const KatmedConfigRequest *request,
             else { response->status=KATMED_CONFIG_INVALID; return; }
             break;
         case KATMED_CONFIG_SYSTEM_DATETIME:
-            if(strlen(request->value)!=sizeof(ui_request.value.local_datetime)-1u) {
-                response->status=KATMED_CONFIG_INVALID;return;
-            }
-            ui_request.kind=UI_REQUEST_SET_SYSTEM_TIME;
-            memcpy(ui_request.value.local_datetime,request->value,
-                   sizeof(ui_request.value.local_datetime));
-            break;
+            response->status=accept_manual_clock(rt,request->value,NULL,true);
+            if (response->status==KATMED_CONFIG_OK) config_snapshot(rt,&response->snapshot);
+            return;
         case KATMED_CONFIG_BRIGHTNESS: {
             unsigned value=0;size_t length=strlen(request->value);
             if(length<1 || length>3){response->status=KATMED_CONFIG_INVALID;return;}

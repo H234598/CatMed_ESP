@@ -812,7 +812,9 @@
     } catch (error) {
       if (!state.config || state.bootstrap !== bootstrap) return;
       $("save-status").textContent = tr("Speichern nicht bestätigt.");
-      await handleFailure(error, true);
+      if (field === "system_datetime" && error.status === 503 && error.code === "commit_unknown")
+        notice(tr("Status unbekannt."), true);
+      else await handleFailure(error, true);
     } finally {
       setBusy(form, false);
       if (field === "next_due_hhmm" && !state.preview) $("save-due").disabled = true;

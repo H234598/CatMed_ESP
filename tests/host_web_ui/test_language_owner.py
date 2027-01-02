@@ -127,6 +127,7 @@ int main(int argc,char **argv){
  else if(!strcmp(argv[1],"preview"))preview=true;
  else if(!strcmp(argv[1],"stale"))owner_status=KATMED_CONFIG_STALE;
  else if(!strcmp(argv[1],"unknown"))owner_status=KATMED_CONFIG_COMMIT_UNKNOWN;
+ else if(!strcmp(argv[1],"unavailable"))owner_status=KATMED_CONFIG_TIME_UNAVAILABLE;
  else if(!strcmp(argv[1],"pending"))owner_status=KATMED_CONFIG_PENDING;
  else if(!strcmp(argv[1],"other")){field_name="clock_style";value.valuestring="analog";}
  else assert(!strcmp(argv[1],"success"));
@@ -134,7 +135,14 @@ int main(int argc,char **argv){
  if(!authorized){assert(!owner_calls && !acknowledged[0] && !status_text);return 0;}
  if(!valid_keys || preview){assert(!owner_calls && !acknowledged[0] && !strcmp(status_text,"422 Unprocessable Entity"));return 0;}
  assert(owner_calls==1);
- if(owner_status!=KATMED_CONFIG_OK){assert(!acknowledged[0] && error && strcmp(status_text,"200 OK"));return 0;}
+ if(owner_status!=KATMED_CONFIG_OK){
+   assert(!acknowledged[0] && error && strcmp(status_text,"200 OK"));
+   if(owner_status==KATMED_CONFIG_COMMIT_UNKNOWN)
+     assert(!strcmp(status_text,"503 Service Unavailable") && !strcmp(error,"commit_unknown"));
+   if(owner_status==KATMED_CONFIG_TIME_UNAVAILABLE)
+     assert(!strcmp(status_text,"503 Service Unavailable") && !strcmp(error,"time_unavailable"));
+   return 0;
+ }
  assert(!strcmp(status_text,"200 OK"));
  if(!strcmp(field_name,"system_datetime"))assert(captured.field==KATMED_CONFIG_SYSTEM_DATETIME && !strcmp(captured.value,value.valuestring) && !strcmp(acknowledged,value.valuestring));
  else assert(captured.field==KATMED_CONFIG_CLOCK_STYLE && !acknowledged[0]);
@@ -164,7 +172,7 @@ class SystemTimeOwnerHTTP(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_real_time_route_requires_positive_owner_ack(self):
-        for case in ["success", "denied", "keys", "preview", "stale", "unknown", "pending", "other"]:
+        for case in ["success", "denied", "keys", "preview", "stale", "unknown", "unavailable", "pending", "other"]:
             with self.subTest(case=case):
                 execute_tls_callback([str(self.binary), case])
 

@@ -184,6 +184,7 @@ elif [[ "$mode" == host ]]; then
     python3 -m unittest discover -s tests/host_web_ui -p 'test_ap_host.py'
     node tests/host_web_ui/check_async_buttons.js
     node tests/host_web_ui/check_async_buttons.js setup_time_source
+    node tests/host_web_ui/check_async_buttons.js system_datetime
     node tests/host_web_ui/check_async_buttons.js runtime_setup_save
     node tests/host_web_ui/check_async_buttons.js runtime_setup_exit
     node tests/host_i18n/check_web_locale.js

@@ -613,7 +613,7 @@ static void initialize_offline_runtime_at(const char *local_time)
     assert(submit_ui(&runtime,&images)==UI_SUBMIT_COMMITTED);
     StoreProvision offline={0};offline.configured=true;offline.network_mode=STORE_NETWORK_OFFLINE;
     assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
-    assert(accept_manual_clock(&runtime,local_time));
+    assert(accept_manual_clock(&runtime,local_time,NULL,true)==KATMED_CONFIG_OK);
     assert(runtime.utc_source==3 && !runtime.mesh_started &&
            clock_sample(runtime.boot_domain).quality==CLOCK_HOLDOVER);
 }
@@ -2094,7 +2094,7 @@ static void setup_with_existing_manual_marker(KatmedConfigRequest *save)
     assert(store_save_setup(&runtime.store,&offline)==STORE_OK);
     assert(store_request_setup(&runtime.store)==STORE_OK);
     assert(start_runtime_network(&runtime) && runtime.setup_ap);
-    assert(accept_manual_clock(&runtime,"2026-10-23T12:00") &&
+    assert(accept_manual_clock(&runtime,"2026-10-23T12:00",NULL,true)==KATMED_CONFIG_OK &&
            manual_clock_marker==MANUAL_CLOCK_MARKER && runtime.utc_source==3);
     fake_microseconds+=1000000;
     KatmedConfigRequest get={.operation=KATMED_CONFIG_SETUP_GET};
@@ -2435,7 +2435,7 @@ static void test_independent_system_datetime(void)
     fake_microseconds+=1000000;
     runtime.time_sequence=runtime.time_sequence_end;
     fail_commit=true;config_execute(&runtime,&set,&reply);fail_commit=false;
-    assert(reply.status==KATMED_CONFIG_INVALID && writes==failure_writes+1 &&
+    assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==failure_writes+1 &&
            runtime.store.backend_commit_failures==failure_trace+1 &&
            runtime.store.uncertain && fake_wall_sets==failure_wall_sets+2 &&
            fake_wall.tv_sec==previous_wall.tv_sec &&
@@ -2466,7 +2466,7 @@ static void test_independent_system_datetime_failed_rollback(void)
     probe_setup_marker=true;
     config_execute(&runtime,&set,&reply);
     probe_setup_marker=false;fail_commit_on_write=0;fail_wall_set_on=0;
-    assert(reply.status==KATMED_CONFIG_INVALID && writes==before+1 &&
+    assert(reply.status==KATMED_CONFIG_COMMIT_UNKNOWN && writes==before+1 &&
            runtime.store.backend_commit_failures==before_failures+1 &&
            runtime.store.uncertain && fake_wall_sets==before_wall+2 &&
            fake_wall.tv_sec!=old_wall.tv_sec &&
@@ -2476,10 +2476,42 @@ static void test_independent_system_datetime_failed_rollback(void)
     assert_sw_boot_skips_untrusted_wall();
 }
 
+static void test_independent_system_datetime_unavailable(void)
+{
+    committed_length=0;fail_commit=false;fail_commit_on_write=0;
+    fake_microseconds=1000000;fake_wall_sets=0;
+    fake_wall=(struct timeval){.tv_sec=1600000000};
+    manual_clock_marker=0;
+    initialize_runtime();katmed_time_init(&runtime.time,runtime.boot_domain);
+    const KatmedConfigRequest get={.operation=KATMED_CONFIG_GET};
+    KatmedConfigResponse reply={0};config_execute(&runtime,&get,&reply);
+    assert(reply.status==KATMED_CONFIG_OK);
+    KatmedConfigRequest set={.operation=KATMED_CONFIG_SAVE,.field=KATMED_CONFIG_SYSTEM_DATETIME};
+    snprintf(set.revision,sizeof(set.revision),"%s",reply.snapshot.revision);
+    snprintf(set.value,sizeof(set.value),"2026-10-23T14:25");
+    const unsigned before=writes;
+    fail_wall_set_on=1;
+    config_execute(&runtime,&set,&reply);
+    fail_wall_set_on=0;
+    assert(reply.status==KATMED_CONFIG_TIME_UNAVAILABLE && writes==before &&
+           fake_wall.tv_sec==1600000000 && !clock_sample(runtime.boot_domain).utc_valid &&
+           manual_clock_marker==0 && runtime.utc_source==0 && !runtime.reboot_required);
+    UiRequest display={.kind=UI_REQUEST_SET_SYSTEM_TIME};
+    snprintf(display.value.local_datetime,sizeof(display.value.local_datetime),"%s","2026-10-23T14:25");
+    fail_wall_set_on=2;
+    assert(submit_ui(&runtime,&display)==UI_SUBMIT_UNAVAILABLE && writes==before);
+    fail_wall_set_on=0;
+    config_execute(&runtime,&set,&reply);
+    assert(reply.status==KATMED_CONFIG_OK &&
+           !strcmp(reply.snapshot.system_datetime,"2026-10-23T14:25"));
+    puts("manual clock: clock unavailable distinguished from invalid input on web and display");
+}
+
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"system_datetime")){
         test_independent_system_datetime();
+        test_independent_system_datetime_unavailable();
         test_independent_system_datetime_failed_rollback();return 0;
     }
     if(argc==2 && !strcmp(argv[1],"setup_save_clock")){
